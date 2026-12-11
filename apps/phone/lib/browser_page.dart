@@ -14,10 +14,12 @@ class BrowserPage extends StatefulWidget {
     super.key,
     required this.port,
     required this.restart,
+    required this.pairingUri,
   });
 
   final int port;
   final Future<void> Function() restart;
+  final String pairingUri;
 
   @override
   State<BrowserPage> createState() => _BrowserPageState();
@@ -30,6 +32,42 @@ class _BrowserPageState extends State<BrowserPage> {
 
   Uri get _page => Uri.http('127.0.0.1:${widget.port}', '/', {'view': 'phone'});
 
+  static const _connectionTrigger = """
+(() => {
+  if (document.getElementById('phone-connection')) return;
+  const meta = document.getElementById('head-meta');
+  if (!meta) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'phone-connection';
+  button.setAttribute('aria-label', 'Connection options');
+  button.title = 'Connection options';
+  const dot = document.createElement('span');
+  dot.style.display = 'block';
+  dot.style.width = '8px';
+  dot.style.height = '8px';
+  dot.style.borderRadius = '50%';
+  dot.style.background = '#0D6B57';
+  dot.style.boxShadow = '0 0 0 3px rgba(13,107,87,.18)';
+  button.appendChild(dot);
+  button.style.display = 'inline-flex';
+  button.style.alignItems = 'center';
+  button.style.justifyContent = 'center';
+  button.style.width = '24px';
+  button.style.height = '24px';
+  button.style.padding = '0';
+  button.style.marginLeft = '6px';
+  button.style.border = '0';
+  button.style.borderRadius = '50%';
+  button.style.background = 'transparent';
+  button.style.cursor = 'pointer';
+  button.style.flex = 'none';
+  button.style.verticalAlign = 'middle';
+  button.addEventListener('click', () => { if (window.PhoneBridge) window.PhoneBridge.postMessage('connection'); });
+  meta.appendChild(button);
+})();
+""";
+
   @override
   void initState() {
     super.initState();
@@ -38,6 +76,12 @@ class _BrowserPageState extends State<BrowserPage> {
       ..setBackgroundColor(cream)
       ..setVerticalScrollBarEnabled(false)
       ..setHorizontalScrollBarEnabled(false)
+      ..addJavaScriptChannel(
+        'PhoneBridge',
+        onMessageReceived: (message) {
+          if (message.message == 'connection') _showConnection();
+        },
+      )
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (_) {
@@ -50,6 +94,7 @@ class _BrowserPageState extends State<BrowserPage> {
           onPageFinished: (_) {
             if (!mounted) return;
             setState(() => _loading = false);
+            unawaited(_installConnectionTrigger());
           },
           onWebResourceError: (error) {
             if (!(error.isForMainFrame ?? true)) return;
@@ -75,6 +120,14 @@ class _BrowserPageState extends State<BrowserPage> {
     unawaited(_open());
   }
 
+  Future<void> _installConnectionTrigger() async {
+    try {
+      await _controller.runJavaScript(_connectionTrigger);
+    } catch (_) {
+      // The page still works without the header control.
+    }
+  }
+
   Future<void> _open() async {
     try {
       await _controller.enableZoom(false);
@@ -86,6 +139,117 @@ class _BrowserPageState extends State<BrowserPage> {
         _error = 'Could not open the page.';
       });
     }
+  }
+
+  void _showConnection() {
+    final page = context;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: surface,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheet) {
+        Widget row({
+          required String label,
+          String? meta,
+          Color? color,
+          required VoidCallback onTap,
+        }) {
+          return InkWell(
+            onTap: onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 15),
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: line)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: TextStyle(fontSize: 15, color: color ?? ink),
+                    ),
+                  ),
+                  Text(
+                    meta ?? '›',
+                    style: TextStyle(fontSize: 16, color: color ?? ink2),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        void closeAnd(String action) {
+          Navigator.of(sheet).pop();
+          Navigator.of(page).pop(action);
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Connection',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: const BoxDecoration(
+                        color: green,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 9),
+                    const Text(
+                      'Connected',
+                      style: TextStyle(fontSize: 14),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'through the relay',
+                      style: TextStyle(fontSize: 12, color: ink2),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                row(
+                  label: 'Scan a new code',
+                  onTap: () => closeAnd('scan'),
+                ),
+                row(
+                  label: 'Copy pairing link',
+                  onTap: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: widget.pairingUri),
+                    );
+                    if (!page.mounted) return;
+                    Navigator.of(sheet).pop();
+                    ScaffoldMessenger.of(page).showSnackBar(
+                      const SnackBar(content: Text('Pairing link copied.')),
+                    );
+                  },
+                ),
+                row(
+                  label: 'Disconnect',
+                  color: Theme.of(page).colorScheme.error,
+                  onTap: () => closeAnd('disconnect'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
