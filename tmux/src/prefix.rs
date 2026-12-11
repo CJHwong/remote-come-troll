@@ -85,10 +85,10 @@ impl Control {
 }
 impl Drop for Control {
     fn drop(&mut self) {
-        if let Err(error) = self.child.kill() {
-            if error.kind() != io::ErrorKind::InvalidInput {
-                rt::log(&format!("Stop control client: {error}"));
-            }
+        if let Err(error) = self.child.kill()
+            && error.kind() != io::ErrorKind::InvalidInput
+        {
+            rt::log(&format!("Stop control client: {error}"));
         }
         if let Err(error) = self.child.wait() {
             rt::log(&format!("Wait for control client: {error}"));

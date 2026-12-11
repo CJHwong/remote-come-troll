@@ -1,7 +1,9 @@
 [package]
 name = "rc-troll-pipe"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
 
 [lib]
 name = "rc_troll_pipe"
@@ -20,8 +22,5 @@ ndk-context = "0.1"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-strip = true
+[lints]
+workspace = true

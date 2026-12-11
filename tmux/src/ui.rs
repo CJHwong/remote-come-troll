@@ -216,14 +216,14 @@ impl View {
         if collapsing {
             self.collapsed.insert(window.to_owned());
         }
-        if collapsing && was_child {
-            if let Some(index) = self
+        if collapsing
+            && was_child
+            && let Some(index) = self
                 .matches()
                 .iter()
                 .position(|entry| entry.group && entry.window == window)
-            {
-                self.selected = index;
-            }
+        {
+            self.selected = index;
         }
     }
 

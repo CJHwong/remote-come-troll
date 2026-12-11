@@ -5,7 +5,7 @@
 //! MainActivity, then runs the same connect-tcp loop as dumbpipe: bind a local
 //! TCP port and forward every accepted connection to the ticket's endpoint.
 
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
@@ -13,12 +13,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use iroh::{
-    endpoint::{presets, Connection},
     Endpoint, EndpointAddr, SecretKey,
+    endpoint::{Connection, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
-use jni::objects::JObject;
 use jni::JNIEnv;
+use jni::objects::JObject;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
@@ -26,7 +26,7 @@ mod log;
 mod protocol;
 mod relay;
 
-use protocol::{transport, ALPN, HANDSHAKE};
+use protocol::{ALPN, HANDSHAKE, transport};
 
 struct Pipe {
     token: CancellationToken,
@@ -40,7 +40,7 @@ static INIT: Once = Once::new();
 ///
 /// # Safety
 /// The secret must be null-terminated and the output must hold 64 bytes.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rct_pipe_device_key(secret: *const c_char, output: *mut u8) -> c_int {
     if secret.is_null() || output.is_null() {
         return -1;
@@ -60,7 +60,7 @@ pub unsafe extern "C" fn rct_pipe_device_key(secret: *const c_char, output: *mut
 }
 
 /// Store the Java VM and application context that iroh's Android resolver needs.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_hoss_remote_1come_1troll_1phone_MainActivity_nativeInit(
     env: JNIEnv,
     _this: JObject,
@@ -94,7 +94,7 @@ pub extern "system" fn Java_com_hoss_remote_1come_1troll_1phone_MainActivity_nat
 ///
 /// # Safety
 /// Non-null pointers must refer to valid, null-terminated strings for this call.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rct_pipe_start(
     ticket: *const c_char,
     port: u16,
@@ -155,7 +155,7 @@ pub unsafe extern "C" fn rct_pipe_start(
 }
 
 /// Stop the listener and shut its runtime down. Safe to call more than once.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn rct_pipe_stop() {
     let pipe = PIPE.lock().ok().and_then(|mut slot| slot.take());
     if let Some(pipe) = pipe {
@@ -305,11 +305,11 @@ impl Studio {
     /// A new stream to the studio, on the shared connection, or on a new one when that has closed.
     async fn open(&self) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
         let mut slot = self.connection.lock().await;
-        if self.awake.take_pause(now_ms()) {
-            if let Some(connection) = slot.take() {
-                log::line("the app was paused, reconnecting");
-                connection.close(0u32.into(), b"paused");
-            }
+        if self.awake.take_pause(now_ms())
+            && let Some(connection) = slot.take()
+        {
+            log::line("the app was paused, reconnecting");
+            connection.close(0u32.into(), b"paused");
         }
         if let Some(connection) = slot.as_ref() {
             match connection.close_reason() {
@@ -356,7 +356,7 @@ async fn forward(tcp: tokio::net::TcpStream, studio: &Studio) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{asker_left, Awake, PAUSED_AFTER_MS};
+    use super::{Awake, PAUSED_AFTER_MS, asker_left};
 
     #[test]
     fn a_gap_between_ticks_marks_one_pause() {

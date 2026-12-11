@@ -1,7 +1,8 @@
 [package]
 name = "rc-troll-config"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 publish = false
 
 [dependencies]
@@ -12,3 +13,6 @@ shellexpand = "3"
 tempfile = "3"
 
 notify = "8.2"
+
+[lints]
+workspace = true

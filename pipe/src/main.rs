@@ -15,13 +15,13 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
-use iroh::{endpoint::presets, Endpoint, PublicKey, SecretKey};
+use anyhow::{Context, Result, bail};
+use iroh::{Endpoint, PublicKey, SecretKey, endpoint::presets};
 use iroh_tickets::endpoint::EndpointTicket;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 
-use protocol::{transport, ALPN, HANDSHAKE};
+use protocol::{ALPN, HANDSHAKE, transport};
 
 fn secret_text() -> Result<String> {
     let text = std::env::var("IROH_SECRET").context("IROH_SECRET is not set")?;

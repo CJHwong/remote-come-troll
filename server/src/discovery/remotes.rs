@@ -176,7 +176,7 @@ impl Remote {
             .await?;
         rows.extend(codex);
         probe.receipts.refresh();
-        let now = chrono::Utc::now().timestamp() as f64;
+        let now = super::now_secs();
         for row in &mut rows {
             if let Some(event) = events.latest.get(&row.session_id) {
                 overlay(row, event, now, &probe.receipts, hostname);

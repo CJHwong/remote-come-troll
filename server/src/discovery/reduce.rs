@@ -83,7 +83,7 @@ impl Event {
         if self.needs_input() {
             return Some(("needs_you", self.blocking));
         }
-        let now = chrono::Utc::now().timestamp() as f64;
+        let now = crate::discovery::now_secs();
         match self.state(now, None) {
             "working" => Some(("busy", "")),
             "done" => Some(("idle", "finished")),

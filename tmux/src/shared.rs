@@ -454,20 +454,19 @@ impl Service {
                 if request.input == "mouse-double" {
                     return Ok(false);
                 }
-                if request.input == "Escape" {
-                    if let Some(pane) = self.drag_pane.take() {
-                        if let Some(sidebar) = self.sidebars.get_mut(&pane) {
-                            sidebar.cancel_drag();
-                            sidebar.draw(options)?;
-                            if let Err(error) = model::tmux(
-                                &options.socket,
-                                &["set-option", "-s", "@sidebar_dragging", "0"],
-                            ) {
-                                rt::log(&format!("Sidebar drag flag: {error}"));
-                            }
-                            return Ok(true);
-                        }
+                if request.input == "Escape"
+                    && let Some(pane) = self.drag_pane.take()
+                    && let Some(sidebar) = self.sidebars.get_mut(&pane)
+                {
+                    sidebar.cancel_drag();
+                    sidebar.draw(options)?;
+                    if let Err(error) = model::tmux(
+                        &options.socket,
+                        &["set-option", "-s", "@sidebar_dragging", "0"],
+                    ) {
+                        rt::log(&format!("Sidebar drag flag: {error}"));
                     }
+                    return Ok(true);
                 }
                 let event = shared_input::event(&request.input)?;
                 if request.input.starts_with("mouse-drag:") {

@@ -30,16 +30,15 @@ pub fn shell(options: &Options) -> io::Result<()> {
         return Err(io::Error::other("Missing shell layout settings"));
     }
     let prepare = settings[1].is_empty() && (settings[2] != "0" || settings[3] == "1");
-    if prepare {
-        if let Err(error) = sidebars(options, "attach") {
-            // A layout error must leave a usable terminal rather than block the shell.
-            rt::log(&format!("Shell layout: {error}"));
-        }
+    if prepare && let Err(error) = sidebars(options, "attach") {
+        // A layout error must leave a usable terminal rather than block the shell.
+        rt::log(&format!("Shell layout: {error}"));
     }
-    if settings[3] == "1" && settings[4].parse::<u16>().map_err(io::Error::other)? > 2 {
-        if let Err(error) = crate::focus::run(options, false) {
-            rt::log(&format!("Shell focus layout: {error}"));
-        }
+    if settings[3] == "1"
+        && settings[4].parse::<u16>().map_err(io::Error::other)? > 2
+        && let Err(error) = crate::focus::run(options, false)
+    {
+        rt::log(&format!("Shell focus layout: {error}"));
     }
     if let Err(error) = size_shell(options, pane) {
         rt::log(&format!("Shell terminal size: {error}"));

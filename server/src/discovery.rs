@@ -11,7 +11,6 @@ use crate::{
     terminal::{list_panes, process_table},
     transport::Host,
 };
-use chrono::NaiveDateTime;
 use events::{Event, Reader};
 use remotes::Remote;
 use scan::{Origin, Rollouts};
@@ -24,6 +23,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use time::{PrimitiveDateTime, macros::format_description};
 use tokio::sync::Mutex;
 
 #[derive(Clone, Default, Debug)]
@@ -79,6 +79,13 @@ struct Local {
     receipts: acknowledgements::Receipts,
     rollouts: HashMap<PathBuf, (Instant, Rollouts)>,
 }
+pub(crate) fn now_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
 #[derive(Clone)]
 pub struct Discovery {
     config: Arc<Config>,
@@ -180,7 +187,7 @@ impl Discovery {
         }
         let mut rows = local.rows.clone();
         local.receipts.refresh();
-        let now = chrono::Utc::now().timestamp() as f64;
+        let now = now_secs();
         for s in &mut rows {
             if let Some(e) = local.reader.events.latest.get(&s.session_id) {
                 overlay(s, e, now, &local.receipts, &self.hostname);
@@ -366,7 +373,10 @@ impl Discovery {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let Ok(start) = NaiveDateTime::parse_from_str(&text, "%a %b %e %H:%M:%S %Y") else {
+        let format = format_description!(
+            "[weekday repr:short] [month repr:short] [day padding:none] [hour]:[minute]:[second] [year]"
+        );
+        let Ok(start) = PrimitiveDateTime::parse(&text, &format) else {
             return false;
         };
         let threads: HashSet<_> = events
@@ -376,7 +386,7 @@ impl Discovery {
                 e.agent == "codex"
                     && e.pid == s.agent_pid
                     && !e.ended()
-                    && e.pid_ts >= start.and_utc().timestamp() as f64
+                    && e.pid_ts >= start.assume_utc().unix_timestamp() as f64
             })
             .map(|e| &e.id)
             .collect();
@@ -634,7 +644,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("rc-troll-events-{:016x}", rand::random::<u64>()));
         fs::create_dir(&root).unwrap();
-        let path = root.join(format!("test-{}.jsonl", chrono::Local::now().date_naive()));
+        let path = root.join("test.jsonl");
         let mut f = fs::File::create(&path).unwrap();
         writeln!(f,"{}",json!({"session":"a","agent":"codex","event":"SessionStart","ts":10,"title":"named","agent_pid":20})).unwrap();
         write!(f,"{}",json!({"session":"a","agent":"codex","event":"PermissionRequest","ts":11,"agent_pid":20})).unwrap();

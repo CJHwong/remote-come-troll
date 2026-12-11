@@ -58,10 +58,10 @@ pub async fn watch_paths(connection: Connection, name: String) {
 
 #[cfg(target_os = "android")]
 fn write(text: &str) {
-    use std::ffi::{c_char, c_int, CString};
+    use std::ffi::{CString, c_char, c_int};
 
     #[link(name = "log")]
-    extern "C" {
+    unsafe extern "C" {
         fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
     }
     const INFO: c_int = 4;

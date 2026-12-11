@@ -153,10 +153,10 @@ impl Drop for Sandbox {
             }
         }
         std::thread::sleep(Duration::from_millis(150));
-        if let Err(error) = fs::remove_dir_all(&self.root) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("Remove isolated files: {error}");
-            }
+        if let Err(error) = fs::remove_dir_all(&self.root)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("Remove isolated files: {error}");
         }
     }
 }
@@ -3518,10 +3518,10 @@ impl Client {
 }
 impl Drop for Client {
     fn drop(&mut self) {
-        if let Err(error) = self.child.kill() {
-            if error.kind() != std::io::ErrorKind::InvalidInput {
-                eprintln!("Stop test client: {error}");
-            }
+        if let Err(error) = self.child.kill()
+            && error.kind() != std::io::ErrorKind::InvalidInput
+        {
+            eprintln!("Stop test client: {error}");
         }
         self.child.wait().expect("reap test client");
     }

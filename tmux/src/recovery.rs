@@ -601,10 +601,10 @@ pub fn monitor(options: &Options) -> io::Result<()> {
     let mut seen = false;
     let mut availability = None;
     while running() && session_identity(options).ok().as_deref() == Some(identity.as_str()) {
-        if crate::shared::enabled(options)? {
-            if let Err(error) = crate::shared::start(options) {
-                rt::log(&format!("Shared service: {error}"));
-            }
+        if crate::shared::enabled(options)?
+            && let Err(error) = crate::shared::start(options)
+        {
+            rt::log(&format!("Shared service: {error}"));
         }
         match save_for_session(options, &mut reader, seen, &identity) {
             Ok(snapshot) => seen |= recoverable(&snapshot),

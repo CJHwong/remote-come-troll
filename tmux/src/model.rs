@@ -258,10 +258,10 @@ fn parse_entries(
             entry.active = entry.window_active && entry.pane == pane;
         }
     }
-    if !result.iter().any(|entry| entry.active) {
-        if let Some(entry) = result.iter_mut().find(|entry| entry.window_active) {
-            entry.active = true;
-        }
+    if !result.iter().any(|entry| entry.active)
+        && let Some(entry) = result.iter_mut().find(|entry| entry.window_active)
+    {
+        entry.active = true;
     }
     result.sort_by_key(|entry| entry.index);
     result
@@ -736,10 +736,10 @@ pub fn join_pane(socket: &str, pane: &str, window: &str) -> io::Result<()> {
         socket,
         &["join-pane", "-d", "-s", pane, "-t", target.id.as_str()],
     )?;
-    if let Some(rail) = rail {
-        if row || column {
-            grid_content(socket, window, &rail)?;
-        }
+    if let Some(rail) = rail
+        && (row || column)
+    {
+        grid_content(socket, window, &rail)?;
     }
     Ok(())
 }
