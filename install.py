@@ -392,6 +392,17 @@ def state_block(
     return f'\n[hooks.state."{key}"]\nenabled = true\ntrusted_hash = "{digest}"\n'
 
 
+def remove_state_block(text: str, key: str) -> str:
+    """Drop one trust block before replacing it. Profiles may share a hooks file."""
+    kept = []
+    for block in split_toml_blocks(text):
+        header = STATE_HEADER.match(block[0].rstrip("\n"))
+        if header and header.group("key") == key:
+            continue
+        kept.append(block)
+    return "".join("".join(b) for b in kept)
+
+
 # --------------------------------------------------------------------------
 # the job
 # --------------------------------------------------------------------------
@@ -490,7 +501,7 @@ def main() -> int:
     claude_path = config_dir("--claude-config", ".claude") / "settings.json"
     codex_home = config_dir("--codex-home", ".codex")
     codex_hooks = codex_home / "hooks.json"
-    codex_config = codex_home / "config.toml"
+    codex_config = Path(os.path.realpath(codex_home / "config.toml"))
 
     deployed = script if native else deploy_script(script, target, apply)
     deployed_bridge = (
@@ -560,6 +571,8 @@ def main() -> int:
         hook = group["hooks"][0]
         matcher = None if label in CODEX_NO_MATCHER else group.get("matcher")
         digest = codex_trusted_hash(label, matcher, hook)
+        key = f"{canonical}:{label}:{gi}:0"
+        text = remove_state_block(text, key)
         text += state_block(canonical, label, gi, 0, digest)
     b = backup(codex_config, stamp)
     codex_config.write_text(text)
