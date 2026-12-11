@@ -1,0 +1,314 @@
+//! Exercise the actual controls against the private tmux server created by Try.command.
+use super::*;
+use objc2::Message;
+use objc2::runtime::Sel;
+use std::{thread, time::Duration};
+
+fn button(root: &NSView, action: Sel) -> Option<Retained<NSButton>> {
+    for child in root.subviews().iter() {
+        if let Some(button) = child.downcast_ref::<NSButton>()
+            && button.action() == Some(action)
+        {
+            return Some(button.retain());
+        }
+        if let Some(found) = button(&child, action) {
+            return Some(found);
+        }
+    }
+    None
+}
+fn click(c: &Controller, action: Sel) {
+    let root = c.state().panel.contentView().expect("content view");
+    unsafe {
+        button(&root, action)
+            .expect("panel action")
+            .performClick(None);
+    }
+}
+fn check_icon(c: &Controller) {
+    let state = c.state();
+    let button = state.item.button(c.mtm()).expect("status bar button");
+    assert_eq!(button.title().to_string(), " 1");
+    let mut frames = Vec::new();
+    for row in 0..3 {
+        state.icon.update(&button, row, 1);
+        let image = button.image().expect("status icon");
+        assert!(image.isTemplate());
+        assert_eq!(image.size(), NSSize::new(18., 16.));
+        assert_eq!(button.imagePosition(), NSCellImagePosition::ImageLeading);
+        assert_eq!(
+            NSAccessibility::accessibilityLabel(&*button).as_deref(),
+            Some(&*NSString::from_str("Remote Come Troll"))
+        );
+        let raster = image.TIFFRepresentation().expect("rendered status icon");
+        assert!(raster.length() > 0 && !frames.contains(&raster));
+        frames.push(raster);
+    }
+    state.icon.update(&button, 0, 1);
+
+    let (tx, rx) = mpsc::channel();
+    let _observer = status_icon::ScreenNotifications::watch(c.mtm(), tx);
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // Workspace notifications posted to this process-local center only exercise this check.
+    for (name, expected) in unsafe {
+        [
+            (NSWorkspaceScreensDidSleepNotification, false),
+            (NSWorkspaceScreensDidWakeNotification, true),
+        ]
+    } {
+        unsafe {
+            center.postNotificationName_object(name, None);
+        }
+        assert!(matches!(rx.try_recv(), Ok(worker::Request::Awake(value)) if value == expected));
+    }
+}
+pub(super) fn isolated_options() -> Result<MenuOptions, String> {
+    let dir = std::env::var("AGENT_STAT_CHECK_DIR").map_err(|_| "use Try.command --check")?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    Ok(MenuOptions {
+        host: "127.0.0.1".into(),
+        port: listener.local_addr().map_err(|e| e.to_string())?.port(),
+        port_override: Some(listener.local_addr().map_err(|e| e.to_string())?.port()),
+        config: Some(std::path::Path::new(&dir).join("config.toml")),
+        check: true,
+    })
+}
+
+fn click_menu(state: server::Status, label: &'static str) {
+    on_main(move |c| {
+        let menu = c.build_menu(state);
+        let index = menu.indexOfItemWithTitle(&NSString::from_str(label));
+        assert!(index >= 0, "missing menu item {label}");
+        menu.performActionForItemAtIndex(index);
+    });
+}
+
+fn wait_server(observer: &mut server::Server, wanted: server::Status) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while observer.status()? != wanted {
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("menu did not reach {wanted:?}"));
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+    Ok(())
+}
+fn check_server_ownership(options: MenuOptions) -> Result<(), String> {
+    use crate::server::{Server, Status};
+    let mut owner = Server::new(options.clone())?;
+    let mut observer = Server::new(options.clone())?;
+    owner.restore()?;
+    assert_eq!(owner.status()?, Status::Off);
+    owner.start_and_remember()?;
+    owner.shutdown();
+    let mut reopened = Server::new(options.clone())?;
+    reopened.restore()?;
+    assert_eq!(reopened.status()?, Status::Owned);
+    observer.restore()?;
+    assert_eq!(observer.status()?, Status::External);
+    observer.shutdown();
+    reopened.stop_and_remember()?;
+    owner.restore()?;
+    assert_eq!(owner.status()?, Status::Off);
+    assert_eq!(owner.status()?, Status::Off);
+    owner.start()?;
+    assert_eq!(owner.status()?, Status::Owned);
+    assert_eq!(observer.status()?, Status::External);
+    observer.start()?;
+    assert_eq!(observer.status()?, Status::External);
+    assert!(observer.stop().is_err());
+    observer.shutdown();
+    assert_eq!(observer.status()?, Status::External);
+    owner.stop()?;
+    assert_eq!(owner.status()?, Status::Off);
+    owner.start()?;
+    owner.shutdown();
+    assert_eq!(observer.status()?, Status::Off);
+    click_menu(Status::Off, "Start server");
+    wait_server(&mut observer, Status::External)?;
+    click_menu(Status::Owned, "Stop server");
+    wait_server(&mut observer, Status::Off)?;
+    on_main(|c| {
+        let external = c.build_menu(Status::External);
+        let edit = external
+            .itemWithTitle(&NSString::from_str("Open config file"))
+            .expect("config menu item");
+        assert_eq!(edit.action(), Some(sel!(openConfig:)));
+        assert!(external.indexOfItemWithTitle(&NSString::from_str("Open web console")) >= 0);
+        assert_eq!(
+            external.indexOfItemWithTitle(&NSString::from_str("Stop server")),
+            -1
+        );
+    });
+    println!("Verified server start, readiness, stop, quit, and independent ownership.");
+    Ok(())
+}
+fn until(mut observed: impl FnMut() -> bool, description: &str) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while !observed() {
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("Timed out checking {description}"));
+        }
+        thread::sleep(Duration::from_millis(60));
+    }
+    Ok(())
+}
+
+fn check_reload(options: &MenuOptions) -> Result<(), String> {
+    use std::{fs, path::Path};
+    let path = options.config.as_deref().ok_or("missing check config")?;
+    let root =
+        Path::new(&std::env::var("AGENT_STAT_CHECK_DIR").map_err(|e| e.to_string())?).to_owned();
+    if path.parent() != Some(root.as_path()) {
+        return Err("using a non-fixture config during check".into());
+    }
+    let source = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let pidfile = root.join("stream-pid");
+    let command = serde_json::json!([
+        "/bin/sh",
+        "-c",
+        r#"echo $$ > "$1"; exec /bin/sleep 60"#,
+        "fixture",
+        pidfile
+    ]);
+    let config = format!("{source}\n[routes.reload-test]\nevents = {command}\ntab = \"first\"\n");
+    let save = |text: &str| -> Result<(), String> {
+        let temp = root.join("edit.toml");
+        fs::write(&temp, text)
+            .and_then(|_| fs::rename(temp, path))
+            .map_err(|e| e.to_string())
+    };
+    let tab = || {
+        crate::settings().and_then(|s| {
+            s.peers
+                .routes(None)
+                .get("reload-test")
+                .map(|r| r.tab.clone())
+        })
+    };
+    save(&config)?;
+    until(
+        || tab().as_deref() == Some("first") && pidfile.exists(),
+        "first config edit",
+    )?;
+    let pid: i32 = fs::read_to_string(&pidfile)
+        .map_err(|e| e.to_string())?
+        .trim()
+        .parse()
+        .map_err(|_| "invalid helper PID")?;
+    save(&config.replace("first", "second"))?;
+    until(|| tab().as_deref() == Some("second"), "changed tab route")?;
+    let expected = pid.to_string();
+    if fs::read_to_string(&pidfile)
+        .map_err(|e| e.to_string())?
+        .trim()
+        != expected
+    {
+        return Err("Unchanged remote stream was restarted".into());
+    }
+    save("version = ?")?;
+    until(
+        || {
+            let (tx, rx) = mpsc::channel();
+            on_main(move |c| {
+                let _ = tx.send(c.state().config_error.borrow().is_some());
+            });
+            rx.recv_timeout(Duration::from_secs(1)).unwrap_or(false)
+        },
+        "bad config notice",
+    )?;
+    if tab().as_deref() != Some("second") {
+        return Err("Invalid config dropped previous settings".into());
+    }
+    save(&source)?;
+    until(
+        || tab().is_none() && unsafe { libc::kill(pid, 0) } < 0,
+        "removed event stream",
+    )?;
+    fs::remove_file(pidfile).map_err(|e| e.to_string())?;
+    for directory in ["remote/reload-test/hosts", "remote/reload-test", "remote"] {
+        fs::remove_dir(root.join(directory)).map_err(|e| e.to_string())?;
+    }
+    let other = root.join("next-event-root");
+    let change_root = source.replace(
+        &format!("agentstat_dir = \"{}\"", root.display()),
+        &format!("agentstat_dir = \"{}\"", other.display()),
+    );
+    save(&change_root)?;
+    until(
+        || crate::settings().is_some_and(|settings| settings.events == other),
+        "event directory change",
+    )?;
+    save(&source)?;
+    until(
+        || crate::settings().is_some_and(|settings| settings.events == root),
+        "event directory restoration",
+    )?;
+    fs::remove_dir(other).map_err(|e| e.to_string())?;
+    println!("Verified atomic config saves, invalid-edit recovery and retained stream PID.");
+    Ok(())
+}
+pub fn run(options: MenuOptions) {
+    let dir = std::env::var("AGENT_STAT_CHECK_DIR").expect("use Try.command --check");
+    assert_eq!(std::env::var("AGENT_STAT_DIR").as_deref(), Ok(dir.as_str()));
+    assert_eq!(
+        std::env::var("AGENT_STAT_MEMORY").unwrap(),
+        format!("{dir}/memory.json")
+    );
+    thread::spawn(move || {
+        if let Err(err) = check_reload(&options)
+            .and_then(|()| server::check_address_reload())
+            .and_then(|()| check_server_ownership(options))
+        {
+            eprintln!("Menu check failed: {err}");
+            std::process::exit(1);
+        }
+        for step in 0..160 {
+            on_main(move |c| advance(c, step));
+            thread::sleep(Duration::from_millis(125));
+        }
+        eprintln!("Timed out waiting for the panel check");
+        std::process::exit(1);
+    });
+}
+thread_local! { static PHASE: Cell<u8> = const { Cell::new(0) }; }
+fn advance(c: &Controller, _: usize) {
+    let s = c.state();
+    let Some((count, attention)) = s.snapshot.borrow().as_ref().map(|snap| {
+        assert!(
+            snap.groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .all(|r| r.id == "panel-check")
+        );
+        (
+            snap.groups.iter().map(|g| g.rows.len()).sum::<usize>(),
+            snap.attention,
+        )
+    }) else {
+        return;
+    };
+    PHASE.with(|phase| match phase.get() {
+        0 if count == 1 && attention == 1 => {
+            check_icon(c);
+            c.open();
+            assert!(s.panel.isVisible() && !s.panel.isKeyWindow());
+            assert_eq!(s.panel.frame().size.width,WIDTH);
+            view::check_row_text(c.mtm(), c, &s.snapshot.borrow().as_ref().unwrap().groups[0].rows[0]);
+            click(c,sel!(jump:));
+            phase.set(1);
+        }
+        1 if attention == 0 && s.picker.borrow().is_some() => {
+            assert_eq!(s.item.button(c.mtm()).unwrap().title().to_string(), "");
+            click(c,sel!(cancel:));
+            assert!(s.picker.borrow().is_none());
+            click(c,sel!(dismiss:));
+            phase.set(2);
+        }
+        2 if count == 0 => {
+            println!("Verified three icon frames, attention digits, sleep and wake notifications, panel size, focus, row click, attach picker, acknowledgement, cancel, and dismissal.");
+            NSApplication::sharedApplication(c.mtm()).terminate(None);
+        }
+        _ => (),
+    });
+}

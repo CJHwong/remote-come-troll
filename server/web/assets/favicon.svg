@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Remote Come Troll</title>
+  <defs>
+    <linearGradient id="tile" x1="124" y1="54" x2="876" y2="1012" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#254437"/>
+      <stop offset="1" stop-color="#10241D"/>
+    </linearGradient>
+    <linearGradient id="skin" x1="403" y1="244" x2="609" y2="612" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B0C47F"/>
+      <stop offset="1" stop-color="#819B59"/>
+    </linearGradient>
+    <linearGradient id="shell" x1="507" y1="565" x2="524" y2="798" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF2D4"/>
+      <stop offset="1" stop-color="#DFC799"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#tile)"/>
+  <rect x="2" y="2" width="1020" height="1020" rx="222" fill="none" stroke="#D0DCA4" stroke-opacity=".15" stroke-width="4"/>
+
+  <g transform="translate(512 512) scale(1.08) translate(-512 -512)">
+    <path fill="#101D16" d="M147 304c43-13 105-7 162 16 24-65 72-103 132-119l-7-34c40 1 71 15 96 35 20-14 44-21 74-20l-7 34c58 18 99 59 118 104 55-28 110-42 162-36-10 103-67 173-153 184-9 46-30 89-61 120 57-7 101 20 124 65 27 13 44 40 44 70 0 35-17 63-42 78-10 25-34 41-61 41-47 0-82-27-118-64H414c-38 38-75 64-123 64-28 0-52-17-61-43-25-16-40-43-40-76 0-31 17-58 46-72 24-45 67-70 123-64-32-31-53-72-63-117-78-5-138-72-149-166Z"/>
+
+    <path fill="#849F5F" d="M340 361c-54-33-114-44-164-38 21 68 70 112 135 117Zm342 0c53-35 107-52 163-54-19 73-67 119-132 131Z"/>
+    <path fill="#4E6D48" d="M218 352c31 4 63 15 93 34l-5 23c-35-6-65-27-88-57Zm586-12c-30 6-61 20-91 40l5 26c37-11 65-35 86-66Z"/>
+
+    <path fill="url(#skin)" d="M316 385c0-76 55-137 143-158l-10-43c30 8 56 23 77 43 17-15 36-25 59-29l-9 40c81 19 132 76 132 147v42c0 107-79 173-196 173s-196-66-196-173Z"/>
+    <path fill="#829C5C" d="M316 398c13 78 68 148 196 148 101 0 164-48 196-121v2c0 107-79 173-196 173s-196-66-196-173Z"/>
+    <path fill="#D1DCA0" fill-opacity=".58" d="M362 335c22-48 73-80 142-84-39 16-67 33-86 54-23 5-42 15-56 30Z"/>
+
+    <path fill="#19271A" d="M350 402c19-44 66-56 112-30l-7 20-29-4c2 16-9 31-26 31-14 0-25-9-28-21Zm204-29c38-33 88-39 119-10l-19 9c-2 19-14 34-34 34-15 0-26-10-30-21l-29 9Z"/>
+    <path fill="#BED091" d="M478 413c7-21 20-32 38-32 16 0 27 11 32 28l11 26c-11 13-28 19-47 19-24 0-41-9-48-22Z"/>
+    <path fill="#35482D" d="M480 435c17 7 46 8 66-1-4 15-17 23-34 23-16 0-28-7-32-22Z"/>
+    <path fill="#19271A" d="M407 469c49 28 133 33 211-10 9 42-38 80-107 80-51 0-91-22-104-70Z"/>
+    <path fill="#FFF0CD" d="M570 507c3-14 8-29 16-42 7 9 12 19 14 29-9 6-19 10-30 13Z"/>
+
+    <path fill="url(#shell)" stroke="#101D16" stroke-width="22" stroke-linejoin="round" d="M372 565c43 0 67 23 100 23h80c33 0 57-23 100-23 52 0 88 29 105 77l35 108c14 45-10 73-44 73-42 0-75-42-111-70-12-9-25-14-40-14H427c-15 0-28 5-40 14-36 28-69 70-111 70-34 0-58-28-44-73l35-108c17-48 53-77 105-77Z"/>
+    <path fill="#293D2D" d="M382 608h27q9 0 9 9v24h24q9 0 9 9v27q0 9-9 9h-24v24q0 9-9 9h-27q-9 0-9-9v-24h-24q-9 0-9-9v-27q0-9 9-9h24v-24q0-9 9-9Z"/>
+    <circle cx="620" cy="643" r="22" fill="#293D2D"/>
+    <circle cx="673" cy="681" r="24" fill="#925024"/>
+
+    <path fill="#ADC981" stroke="#101D16" stroke-width="18" stroke-linejoin="round" d="M256 657c24 1 46 15 51 33 5 16-7 30-26 30h-20c-2 22-12 45-33 45-23 0-32-23-29-49 3-32 25-61 57-59Zm512 0c-24 1-46 15-51 33-5 16 7 30 26 30h20c2 22 12 45 33 45 23 0 32-23 29-49-3-32-25-61-57-59Z"/>
+  </g>
+</svg>

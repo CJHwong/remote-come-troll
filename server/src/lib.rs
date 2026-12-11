@@ -1,0 +1,90 @@
+//! Remote Come Troll, standalone server.
+mod config;
+mod connect;
+mod discovery;
+mod enrollment;
+mod error;
+mod files;
+mod reload;
+mod terminal;
+mod transcripts;
+mod transport;
+mod web;
+
+use clap::Parser;
+use config::Args;
+use discovery::{Discovery, Session};
+use std::sync::Arc;
+use tokio::sync::{Mutex, mpsc, watch};
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
+    let args = Args::parse_from(std::iter::once("rc-troll serve".to_owned()).chain(arguments));
+    let (notify, changes) = mpsc::channel(1);
+    let _watcher = if args.discover {
+        None
+    } else {
+        Some(rc_troll_config::ConfigWatcher::new(
+            args.config.as_deref(),
+            move || {
+                let _ = notify.try_send(());
+            },
+        )?)
+    };
+    let config = reload::load(&args)?;
+    let discovery = Discovery::new(config.clone());
+    if args.discover {
+        let sessions = discovery.sessions(true).await;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&sessions.iter().map(Session::public).collect::<Vec<_>>())
+                .unwrap()
+        );
+        return Ok(());
+    }
+    let socket = reload::bind(&config).await?;
+    let (stop, stopping) = watch::channel(false);
+    let mut connect = connect::Connect::new(&config, !args.no_connect);
+    if config.connect.enabled && !args.no_connect {
+        match connect.start().await {
+            Ok(v) => {
+                if args.qr
+                    && let Some(uri) = v["pairUri"].as_str()
+                    && let Ok(code) = qrcode::QrCode::new(uri)
+                {
+                    println!(
+                        "{}",
+                        code.render::<char>()
+                            .dark_color('█')
+                            .light_color(' ')
+                            .module_dimensions(2, 1)
+                            .build()
+                    )
+                }
+            }
+            Err(e) => eprintln!("Remote access: {}", e.message),
+        }
+    }
+    let app = Arc::new(web::App {
+        runtime: watch::channel(Arc::new(web::Runtime { config, discovery })).0,
+        config_error: watch::channel(String::new()).0,
+        transcripts: Default::default(),
+        sharing: Mutex::new(web::Sharing::new(connect)),
+        stop: stopping,
+    });
+    let address = socket.local_addr().map_err(|e| e.to_string())?;
+    println!("Remote Come Troll (Rust) on http://{address}/");
+    if args.open {
+        let bin = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        tokio::process::Command::new(bin)
+            .arg(format!("http://{address}/"))
+            .status()
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    reload::run(socket, app, args, changes, stop).await
+}

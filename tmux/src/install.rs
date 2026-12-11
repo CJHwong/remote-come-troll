@@ -72,8 +72,7 @@ fn remote(host: &str, flags: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn run() -> io::Result<()> {
-    let given: Vec<String> = env::args().skip(2).collect();
+pub fn run(given: Vec<String>) -> io::Result<()> {
     if let Some(at) = given.iter().position(|argument| argument == "--remote") {
         let host = given.get(at + 1).cloned().unwrap_or_default();
         let flags: Vec<String> = given
@@ -97,7 +96,7 @@ pub fn run() -> io::Result<()> {
     let mut restart = false;
     let mut shared = false;
     let mut socket = None;
-    let mut arguments = env::args().skip(2);
+    let mut arguments = given.into_iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--home" => {

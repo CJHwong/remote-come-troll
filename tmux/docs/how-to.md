@@ -16,8 +16,8 @@ Use these guides for a specific task. For a first installation, follow the [tuto
 From the updated repository root, run:
 
 ```sh
-cargo build --release --locked --manifest-path tmux/Cargo.toml
-tmux/target/release/agent-stat-tmux install --shared --apply --reload --restart
+cargo build --release --locked -p agent-stat-tmux
+target/release/agent-stat-tmux install --shared --apply --reload --restart
 ```
 
 The installer replaces sidebar processes and monitors while preserving content panes and their processes.

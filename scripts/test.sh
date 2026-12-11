@@ -4,12 +4,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$HERE/.build/unit-tests"
 HOOK="$HERE/hooks/agent-stat-hook.sh"
-
-mkdir -p "$HERE/.build"
-# Tests and probes log through the app code. Keep that out of the real log.
-export AGENT_STAT_LOG="$HERE/.build/test.log"
 
 # Guard every deployed script before anything else. One implementation, in a
 # script, because the commit hook runs the same rule.
@@ -112,61 +107,16 @@ echo "  hook: records the tty of a session that has one, and none when it does n
 rm -r "$PROBE"
 echo
 
-swiftc -o "$BIN" \
-    "$HERE/tests/main.swift" \
-    "$HERE/tests/watcher.swift" \
-    "$HERE/tests/matching.swift" \
-    "$HERE/tests/navigation.swift" \
-    "$HERE/tests/icon.swift" \
-    "$HERE/tests/failure.swift" \
-    "$HERE/tests/subagents.swift" \
-    "$HERE/tests/transport.swift" \
-    "$HERE/tests/titles.swift" \
-    "$HERE/tests/review-regressions.swift" \
-    "$HERE/tests/start-sources.swift" \
-    "$HERE/src/PanelModel.swift" \
-    "$HERE/src/CodexTitles.swift" \
-    "$HERE/src/FileStamp.swift" \
-    "$HERE/src/Record.swift" \
-    "$HERE/src/Session.swift" \
-    "$HERE/src/SessionStore.swift" \
-    "$HERE/src/Liveness.swift" \
-    "$HERE/src/EventReader.swift" \
-    "$HERE/src/Placement.swift" \
-    "$HERE/src/Routes.swift" \
-    "$HERE/src/StatusIcon.swift" \
-    "$HERE/src/TickClock.swift" \
-    "$HERE/src/EventWatcher.swift" \
-    "$HERE/src/StatusMenu.swift" \
-    "$HERE/src/LoginItem.swift" \
-    "$HERE/src/PanelMemory.swift" \
-    "$HERE/src/Jump.swift" \
-    "$HERE/src/CommandRunner.swift" \
-    "$HERE/src/JumpRemote.swift" \
-    "$HERE/src/JumpAttach.swift" \
-    "$HERE/src/JumpLocal.swift" \
-    "$HERE/src/JumpQueue.swift" \
-    "$HERE/src/TmuxTargeting.swift" \
-    "$HERE/src/Paths.swift" \
-    "$HERE/src/RemoteCache.swift"
-
-"$BIN"
-python3 "$HERE/tests/tmux-jump-probe.py"
-python3 "$HERE/tests/navigation-actions-probe.py"
 python3 -m unittest discover -s "$HERE/tests" -p 'test_*.py'
-python3 "$HERE/tests/stream-lifecycle-probe.py" --quick
-if command -v cargo >/dev/null 2>&1; then
-    cargo test --locked --manifest-path "$HERE/tmux/Cargo.toml" --bin agent-stat-tmux --quiet
-    cargo test --locked --manifest-path "$HERE/tmux/Cargo.toml" --test remote_install --quiet
-    if command -v tmux >/dev/null 2>&1; then
-        cargo test --locked --manifest-path "$HERE/tmux/Cargo.toml" --test native --quiet -- --test-threads=2
-    else
-        echo "SKIP: terminal integration checks require tmux"
-    fi
+cargo test --locked --manifest-path "$HERE/tmux/Cargo.toml" --lib --quiet
+cargo test --locked --manifest-path "$HERE/tmux/Cargo.toml" --test remote_install --quiet
+if command -v tmux >/dev/null 2>&1; then
+    cargo test --locked --manifest-path "$HERE/tmux/Cargo.toml" --test native --quiet -- --test-threads=2
 else
-    echo "SKIP: optional terminal checks require Cargo"
+    echo "SKIP: terminal integration checks require tmux"
 fi
 
 echo
+cargo test --locked --manifest-path "$HERE/Cargo.toml" --workspace --exclude agent-stat-tmux
 echo "building the app"
 "$HERE/build.sh"

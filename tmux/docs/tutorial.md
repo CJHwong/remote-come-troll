@@ -7,15 +7,15 @@ Start in the repository root, in a terminal outside tmux.
 ## 1. Build the binary
 
 ```sh
-cargo build --release --locked --manifest-path tmux/Cargo.toml
+cargo build --release --locked -p agent-stat-tmux
 ```
 
-The binary appears at `tmux/target/release/agent-stat-tmux`.
+The binary appears at `target/release/agent-stat-tmux`.
 
 ## 2. Inspect the installation
 
 ```sh
-tmux/target/release/agent-stat-tmux install
+target/release/agent-stat-tmux install
 ```
 
 This preview prints the executable and configuration paths without changing files.
@@ -24,7 +24,7 @@ Installation enables the mouse and hides the native status bar; see [configurati
 ## 3. Install the sidebar
 
 ```sh
-tmux/target/release/agent-stat-tmux install --shared --apply --reload --restart
+target/release/agent-stat-tmux install --shared --apply --reload --restart
 ```
 
 The installer prints a backup path and preserves running content processes.

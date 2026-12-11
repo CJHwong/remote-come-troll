@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -188,6 +189,9 @@ def hook_command(script: Path, agent: str) -> str:
        where this repo may not exist, and a bare absolute path there would spray
        a hook error into every session on that machine.
     """
+    if script.name == "rc-troll":
+        path = shlex.quote(str(script))
+        return f"[ -x {path} ] && AGENT_HOOK_AGENT_PID=$PPID {path} hook {agent}; exit 0 # rc-troll-managed-hook"
     path = f"'{script}'"
     return f"[ -x {path} ] && AGENT_HOOK_AGENT_PID=$PPID {path} {agent}; exit 0"
 
@@ -237,8 +241,13 @@ def deploy_script(script: Path, target: Path, apply: bool) -> Path:
     return destination
 
 
+def is_our_handler(handler: dict) -> bool:
+    command = str(handler.get("command", ""))
+    return HOOK_TOKEN in command or command.endswith("# rc-troll-managed-hook")
+
+
 def is_our_group(group: dict) -> bool:
-    return any(HOOK_TOKEN in str(h.get("command", "")) for h in group.get("hooks", []))
+    return any(is_our_handler(h) for h in group.get("hooks", []))
 
 
 def strip_our_groups(hooks: dict) -> None:
@@ -253,9 +262,7 @@ def strip_our_groups(hooks: dict) -> None:
                 kept.append(group)
                 continue
             group["hooks"] = [
-                h
-                for h in group.get("hooks", [])
-                if HOOK_TOKEN not in str(h.get("command", ""))
+                h for h in group.get("hooks", []) if not is_our_handler(h)
             ]
             if group["hooks"]:
                 kept.append(group)
@@ -456,9 +463,9 @@ def main() -> int:
         if extra:
             raise SystemExit(f"--remote takes only --apply, not: {' '.join(extra)}")
         return install_remote(host, apply)
-    taken = {"--apply", "--claude-config", "--codex-home"}
+    taken = {"--apply", "--claude-config", "--codex-home", "--native-binary"}
     unknown = [a for a in sys.argv[1:] if a not in taken]
-    for flag in ("--claude-config", "--codex-home"):
+    for flag in ("--claude-config", "--codex-home", "--native-binary"):
         if flag in sys.argv[1:]:
             at = sys.argv.index(flag)
             if at + 1 < len(sys.argv) and sys.argv[at + 1] not in taken:
@@ -467,9 +474,12 @@ def main() -> int:
         raise SystemExit(f"unknown argument: {' '.join(unknown)}")
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    script = hook_script()
-    bridge = bridge_script()
-    for path in (script, bridge):
+    native = "--native-binary" in sys.argv
+    script = config_dir("--native-binary", "").resolve() if native else hook_script()
+    bridge = script if native else bridge_script()
+    if native and (script.name != "rc-troll" or not os.access(script, os.X_OK)):
+        raise SystemExit("--native-binary must name the executable rc-troll")
+    for path in () if native else (script, bridge):
         if not path.exists():
             raise SystemExit(f"script missing: {path}")
         preflight(path)
@@ -482,8 +492,10 @@ def main() -> int:
     codex_hooks = codex_home / "hooks.json"
     codex_config = codex_home / "config.toml"
 
-    deployed = deploy_script(script, target, apply)
-    deployed_bridge = deploy_script(bridge, target, apply)
+    deployed = script if native else deploy_script(script, target, apply)
+    deployed_bridge = (
+        f"{script} run-end" if native else deploy_script(bridge, target, apply)
+    )
     deployed_stream = deploy_script(
         repo_dir() / "scripts" / "stream-events.py", target, apply
     )
@@ -531,7 +543,8 @@ def main() -> int:
         print("dry run. nothing written. re-run with --apply")
         return 0
 
-    preflight(deployed)
+    if not native:
+        preflight(deployed)
     with open(codex_hooks) as fh:
         codex_doc = json.load(fh)
     canonical = Path(os.path.realpath(codex_hooks))

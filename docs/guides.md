@@ -7,22 +7,21 @@ For the terminal interface, see the [tmux guide](../tmux/README.md).
 
 ## Build or update the macOS app
 
-Use macOS 14 or later and the Swift compiler from Xcode or its Command Line Tools.
+Use macOS 14 or later with Rust, Cargo, and the Xcode Command Line Tools.
 The shared hooks require `jq`. Use Python 3.11 or later for installation and tests.
 The optional tmux component is not a build dependency.
 
 1. Open a terminal in the repository root.
 2. Run `bash build.sh`.
 3. If Agent Board is running, quit it from its menu bar icon.
-4. Run `open ".build/Agent Board.app"`.
+4. Run `open ".build/Remote Come Troll.app"`.
 5. Check that its icon appears in the menu bar.
 
-The build compiles `src/*.swift` with `swiftc` and creates `.build/Agent Board.app`.
-It needs no Xcode project or separate package installation.
-It uses an available Apple Development signing identity, or attempts local signing.
+The build packages the unified `rc-troll` executable in `.build/Remote Come Troll.app`.
+The builder uses an available Apple Development signing identity or signs locally.
 Set `CODESIGN_IDENTITY` to choose a signing identity.
 
-For first use, inspect `python3 install.py`, then run `python3 install.py --apply`.
+For native hooks, preview `rc-troll install-hooks` before running `rc-troll install-hooks --apply`.
 Run the installer again when shared hook scripts change.
 Restart Codex sessions after hook changes so they load the new configuration.
 Rebuilding the app does not install hooks or update the tmux component.
@@ -86,43 +85,13 @@ outliving the session it was about.
 
 ## Reach a session on another machine
 
-A route says how to run tmux on that machine, so a click can select the pane there. Write
-one per machine in `~/.config/agent-stat/routes.json`, from `routes.example.json` in this
-repo:
+List the SSH aliases you want the app to monitor in `~/.config/remote-come-troll/config.toml`:
 
-```json
-{
-  "laptop": {
-    "tmux": [
-      "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
-      "-o", "ClearAllForwardings=yes", "-o", "ControlMaster=auto",
-      "-o", "ControlPersist=30", "-o", "ControlPath=~/.local/state/agent-stat/ssh-%C",
-      "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
-      "laptop", "/opt/homebrew/bin/tmux"
-    ],
-    "tab": "laptop"
-  }
-}
+```toml
+remotes = ["laptop", "office"]
 ```
 
-- The key is the host name the events file carries, matched as written, never by prefix.
-- `tmux` is the argument array that reaches tmux there. The panel appends the tmux subcommand, so
-  the last element is tmux itself. An empty list means tmux on this machine.
-- `tab` is a Ghostty tab title substring to bring forward. Leave it out and the click
-  still selects on the other machine, then says where.
-- The tmux route reuses one SSH connection for the few commands in a click.
-  Keep `ControlPath` and `ControlPersist` set, or every command pays a new handshake.
-- `attach` is optional. It is the argument array a new tab runs to attach to a session there,
-  for example mosh: `["/Users/you/.local/bin/mosh-tailcat", "laptop", "--", "/opt/homebrew/bin/tmux"]`.
-  Name the program by full path, because Ghostty starts the tab with only the system PATH. The panel appends
-  the tmux subcommand unquoted, because mosh-tailcat quotes it for the other shell. When that command
-  exits 69, which mosh-tailcat uses for "could not set up a session", the tab runs the `tmux` route
-  over ssh instead. A tab running that program to the host counts as that host's tab.
-
-A route file is read on every click, so navigation changes take effect at once.
-It lives outside synced folders because its tab names belong to this machine.
-An optional `events` command receives remote status independently of navigation.
-See the second machine guide below.
+The app uses your SSH configuration for the connection and reads the event hostname from the remote machine. The menu uses SSH for events and tmux navigation. Configure a custom route if you need a particular terminal tab, attach command, or event source. Existing installations can import their routes with `rc-troll migrate-config`.
 
 For a local tmux pane, the panel finds its attached client and selects the Ghostty tab with the same terminal identifier.
 If several tabs contain clients, the panel shows a tab picker.
@@ -153,10 +122,7 @@ Navigation runs in click order and ignores outdated results.
 An existing jump can take up to ten seconds before the latest click runs.
 Each jump shares one deadline across its commands.
 
-Two things measured on a real second machine, both of which the example above handles: a
-non-interactive ssh has no `tmux` on its `PATH`, so the absolute path is required; and a
-select from a shell with no `TMUX` moves the client attached to that machine, so the pane
-comes up in the tab you already have attached.
+SSH navigation selects the pane on the remote machine. If tmux has a custom installation path, set the host’s tmux override once.
 
 ## Close a run an orchestrator finished
 
@@ -205,39 +171,10 @@ Quit it with a right click on the icon, or `killall AgentStat`.
    install over ssh on the second machine, which needs no checkout. Run it again after a
    change to `hooks/` or `scripts/stream-events.py`.
    If you use the tmux sidebar there, also run
-   `tmux/target/release/agent-stat-tmux install --remote <host> --shared --apply`.
+   `target/release/agent-stat-tmux install --remote <host> --shared --apply`.
 2. Install hooks for each additional Claude or Codex profile that you use.
-3. Add an `events` command to that host's route on the receiving machine.
-4. Relaunch the receiving app. Check that it receives events from the second machine.
-
-For example:
-
-```json
-{
-  "laptop": {
-    "events": [
-      "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
-      "-o", "ClearAllForwardings=yes", "-o", "ServerAliveInterval=5",
-      "-o", "ServerAliveCountMax=3", "-o", "ControlMaster=auto",
-      "-o", "ControlPersist=no", "-o", "ControlPath=~/.local/state/agent-stat/ssh-%C",
-      "laptop",
-      "python3 .local/state/agent-stat/bin/stream-events.py"
-    ]
-  }
-}
-```
-
-The route key must match the host name in that machine's event files exactly.
-The final command runs from the remote home directory.
-If remote Python is elsewhere, use its absolute path.
-Add the `tmux` and `tab` fields from the navigation example if you also want remote clicks.
-The app never derives the event command from those fields.
-
-The examples share one Secure Shell (SSH) connection through the same `ControlPath`.
-The event stream creates the connection. Each click opens a command channel on it.
-If the stream is unavailable, a click opens a direct connection.
-The socket lives outside synced folders and closes with the stream.
-`%C` gives each server and remote user a separate socket name.
+3. Add the host’s SSH alias to `remotes` in the receiving machine’s configuration.
+4. Save the config and check the session list. The running menu and server pick up valid changes automatically.
 
 Each host writes events locally under `~/.local/state/agent-stat`.
 Each host also installs its own scripts there, including `bin/stream-events.py`.

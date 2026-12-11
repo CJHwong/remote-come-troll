@@ -1,4 +1,4 @@
-# Navigation performance
+# Navigation performance of the retired Swift app
 
 Measured on macOS on 2026-11-05, before and after the six performance fixes.
 The initial measurements cover the working navigation changes and the committed baseline, `bf05b78`.
@@ -165,17 +165,8 @@ Source inspection shows that Ghostty enumeration runs only while the panel is op
 Navigation performs additional live reads when the user clicks.
 This pass does not measure total application processor use or memory use.
 
-## Evidence and repeat runs
+## Historical evidence
 
 The raw results and synthetic probes reside under the local state directory:
 `agent-stat/audits/2026-11-05-navigation/performance/`.
-Run `measure.py`, `focus.py`, and `full.py` from the repository root.
-The scripts require Swift, tmux, Ghostty, and existing Automation permission.
-The main probe also requires the configured SSH route.
-It writes its results under `/tmp/agent-stat-performance/`; create that directory before a repeat run.
-
-Run `python3 tests/performance-probe.py` to repeat the background reader benchmark.
-Run `python3 tests/navigation-performance-probe.py --output /tmp/navigation-performance.json` to repeat component measurements.
-Add `--ssh` for read-only measurements through the configured SSH route.
-Add `--baseline bf05b78` to compare the committed baseline.
-The complete local probes and raw before-and-after results remain in the local audit directory.
+These measurements describe the November 2026 Swift implementation.

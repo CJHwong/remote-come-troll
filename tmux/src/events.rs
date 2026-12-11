@@ -30,9 +30,7 @@ pub fn acknowledge(root: &Path, host: &str, session: &str, attention: &str) -> i
 }
 
 fn acknowledgement(session: &str, attention: &str, now: i64) -> io::Result<String> {
-    let (file, offset) = attention
-        .rsplit_once(':')
-        .and_then(|(file, offset)| Some((file, offset.parse::<u64>().ok()?)))
+    let (file, offset) = agent_stat_session::marker_parts(attention)
         .ok_or_else(|| io::Error::other(format!("Invalid attention position: {attention}")))?;
     let record = serde_json::json!({
         "ts": now,
@@ -88,7 +86,7 @@ pub struct Record {
 /// sends no stop at all. Without a limit, one lost stop keeps the row working for
 /// the life of the session. A teammate starts again on every message, so each
 /// start renews it. The menu bar panel uses the same limit.
-const CHILD_LIMIT: f64 = 2.0 * 60.0 * 60.0;
+const CHILD_LIMIT: f64 = agent_stat_session::SUBAGENT_TTL_SECONDS as f64;
 
 #[derive(Default)]
 struct Session {
@@ -96,7 +94,7 @@ struct Session {
     agent: String,
     pid: u32,
     started: String,
-    state: String,
+    phase: Option<agent_stat_session::State>,
     /// Running subagents by id, with the time of the latest start.
     children: HashMap<String, f64>,
     sequence: u64,
@@ -116,7 +114,8 @@ impl Session {
             return;
         }
         self.children.remove(&child);
-        if self.children.is_empty() && self.state == "done" {
+        // The sidebar acknowledges the last child's completion. The menu keeps the parent's Stop position.
+        if self.children.is_empty() && self.phase == Some(agent_stat_session::State::Idle) {
             self.completion = completion.into();
             self.attention = completion.into();
         }
@@ -268,24 +267,11 @@ impl Reader {
         if let Some(started) = record.agent_start {
             session.started = started.split_whitespace().collect::<Vec<_>>().join(" ");
         }
-        let state = match record.event.as_str() {
-            "SessionStart" => "idle",
-            "UserPromptSubmit" | "PreToolUse" => "working",
-            "PostToolUse" if session.state == "waiting" => "working",
-            "PermissionRequest" => "waiting",
-            "Stop" => "done",
-            "StopFailure" => "failed",
-            "Interrupt" => "interrupted",
-            "SessionEnd" | "RunEnd"
-                if session.agent == "codex"
-                    && matches!(session.state.as_str(), "working" | "waiting") =>
-            {
-                "failed"
-            }
-            "SessionEnd" | "RunEnd" if session.state != "failed" => "closed",
-            _ => return,
-        };
-        session.state = state.into();
+        let previous = session.phase.unwrap_or_default();
+        let next = previous.after(&record.event, &session.agent, session.phase.is_some());
+        if next != previous || record.event == "SessionStart" {
+            session.phase = Some(next);
+        }
     }
 
     pub fn agents(
@@ -341,6 +327,7 @@ impl Reader {
                 entry.attention = record.attention.clone();
                 entry.unread = matches!(entry.state.as_str(), "done" | "waiting")
                     && !record.attention.is_empty()
+                    // tmux marks this exact pane token as seen. Stored menu receipts cover a range.
                     && entry.seen != record.attention;
                 if entry.state == "done" && !entry.unread {
                     entry.state = "idle".into();
@@ -362,7 +349,7 @@ fn valid(record: &Session, root: u32, processes: &HashMap<u32, Process>) -> bool
 /// sends no record that could expire its start, so only the clock can.
 fn state(record: &Session, active: bool, now: f64) -> &str {
     let running = |started: &f64| now - started < CHILD_LIMIT;
-    match record.state.as_str() {
+    match record.phase.map_or("", |phase| phase.label()) {
         "done" if record.children.values().any(running) => "working",
         "done" if active => "idle",
         other => other,
@@ -393,7 +380,7 @@ mod tests {
         let mut reader = Reader::new(root.clone(), "test".into());
         reader.refresh().expect("initial read");
         assert_eq!(reader.sessions.len(), 1);
-        assert_eq!(reader.sessions["s"].state, "working");
+        assert_eq!(reader.sessions["s"].phase.unwrap().label(), "working");
         let previous = reader.sequence;
         reader.refresh().expect("unchanged read");
         assert_eq!(reader.sequence, previous);
@@ -404,7 +391,7 @@ mod tests {
             .write_all(b"\"Stop\"}\n")
             .expect("complete line");
         reader.refresh().expect("incremental read");
-        assert_eq!(reader.sessions["s"].state, "done");
+        assert_eq!(reader.sessions["s"].phase.unwrap().label(), "done");
         fs::write(
             &path,
             b"{\"session\":\"replacement\",\"event\":\"SessionStart\"}\n",
@@ -412,7 +399,10 @@ mod tests {
         .expect("rotation");
         reader.refresh().expect("rotated read");
         assert!(!reader.sessions.contains_key("s"));
-        assert_eq!(reader.sessions["replacement"].state, "idle");
+        assert_eq!(
+            reader.sessions["replacement"].phase.unwrap().label(),
+            "idle"
+        );
         fs::remove_dir_all(root).expect("test cleanup");
     }
 
@@ -440,7 +430,7 @@ mod tests {
         let sequence = reader.sequence;
         acknowledge(&root, "test", "s", &attention).expect("acknowledgement");
         reader.refresh().expect("acknowledged read");
-        assert_eq!(reader.sessions["s"].state, "waiting");
+        assert_eq!(reader.sessions["s"].phase.unwrap().label(), "waiting");
         assert_eq!(reader.sessions["s"].attention, attention);
         assert_eq!(reader.sequence, sequence);
         let written = fs::read_to_string(&path).expect("history");
@@ -486,7 +476,7 @@ mod tests {
                 ..Record::default()
             });
         }
-        assert_eq!(reader.sessions["s"].state, "failed");
+        assert_eq!(reader.sessions["s"].phase.unwrap().label(), "failed");
     }
     #[test]
     fn finished_parent_stays_working_until_children_stop() {
@@ -505,8 +495,11 @@ mod tests {
             event: "SubagentStop".into(),
             session: Some("parent".into()),
             agent_id: Some("child".into()),
+            position: "day.jsonl:12".into(),
             ..Record::default()
         });
+        assert_eq!(reader.sessions["parent"].attention, "day.jsonl:12");
+        assert_eq!(reader.sessions["parent"].completion, "day.jsonl:12");
         assert_eq!(state(&reader.sessions["parent"], false, 0.0), "done");
         assert_eq!(state(&reader.sessions["parent"], true, 0.0), "idle");
     }

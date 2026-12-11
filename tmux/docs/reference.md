@@ -11,7 +11,7 @@ For procedures, see the [how-to guides](how-to.md). For a first session, use the
 | Deployed sidebar | One Rust binary; no Python runtime or running macOS panel. |
 | Optional status hooks | Python 3.11 or later and `jq` for the separate shared hook installation. |
 
-The macOS panel builds separately with `bash build.sh`; it does not require Cargo.
+The macOS panel builds separately with Cargo through `bash build.sh`.
 
 Use `install --shared --apply --reload --restart` to share one renderer across the server.
 See the [shared renderer and memory measurements](shared-render-experiment.md) for controls, recovery, and measured memory use.
@@ -140,7 +140,7 @@ An empty `default-command` receives the shell launcher; existing custom commands
 
 ## Installer flags
 
-Run `tmux/target/release/agent-stat-tmux install [FLAGS]` from the repository root.
+Run `target/release/agent-stat-tmux install [FLAGS]` from the repository root.
 
 | Flag | Effect |
 |---|---|
@@ -188,9 +188,9 @@ Snapshots use format V1 and retain compatibility with the retired implementation
 Run these commands from the repository root:
 
 ```sh
-cargo test --locked --manifest-path tmux/Cargo.toml -- --test-threads=2
-cargo clippy --locked --manifest-path tmux/Cargo.toml --all-targets -- -D warnings
-cargo fmt --manifest-path tmux/Cargo.toml --check
+cargo test --locked -p agent-stat-tmux -- --test-threads=2
+cargo clippy --locked -p agent-stat-tmux --all-targets -- -D warnings
+cargo fmt -p agent-stat-tmux --check
 ```
 
 Integration checks require tmux and rustc. They use private homes, separate servers, compiled worker fixtures, and pseudo terminals.

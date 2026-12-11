@@ -11,8 +11,8 @@ Popups run separately so they cannot block the other sidebars.
 Install the shared renderer with:
 
 ```sh
-cargo build --release --locked --manifest-path tmux/Cargo.toml
-tmux/target/release/agent-stat-tmux install --shared --apply --reload --restart
+cargo build --release --locked -p agent-stat-tmux
+target/release/agent-stat-tmux install --shared --apply --reload --restart
 ```
 
 Keep `--shared` on subsequent upgrades.
@@ -77,13 +77,13 @@ The empty event storage does not represent a full day of live agent events.
 1. Build the release executable.
 
    ```sh
-   cargo build --release --locked --manifest-path tmux/Cargo.toml
+   cargo build --release --locked -p agent-stat-tmux
    ```
 
 2. Run the probe from the repository root.
 
    ```sh
-   python3 tests/shared-render-probe.py --binary tmux/target/release/agent-stat-tmux --windows 1 8 32 --seconds 10
+   python3 tests/shared-render-probe.py --binary target/release/agent-stat-tmux --windows 1 8 32 --seconds 10
    ```
 
 The probe creates separate servers and removes them after each case.
@@ -120,7 +120,7 @@ This adds one tmux query per left click. It adds no idle queries.
 Save the previous release executable before rebuilding, then run:
 
 ```sh
-python3 tests/shared-performance-probe.py --binary tmux/target/release/agent-stat-tmux --baseline /tmp/agent-stat-previous --windows 8 32 --seconds 10
+python3 tests/shared-performance-probe.py --binary target/release/agent-stat-tmux --baseline /tmp/agent-stat-previous --windows 8 32 --seconds 10
 ```
 
 The probe checks titles, renames, the narrow arrow, and resized content before each sample.

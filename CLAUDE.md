@@ -7,24 +7,20 @@ changing the code. Keep that split.
 
 | Command | What it does |
 |---|---|
+| `bash build.sh` | Build and sign the native macOS app. |
+| `macos/Try.command --check` | Exercise the native panel and its controls against an isolated tmux server. |
+| `macos/Try.command --snapshot` | Print the session snapshot from the current event store. |
 | `bash scripts/test.sh` | The unit tests, then the app build. Run it before you claim anything. |
-| `python3 tests/ghostty-jump-probe.py` | Check split focus, stale choices, and a verified local tmux jump in temporary Ghostty windows. |
-| `cargo test --locked --manifest-path tmux/Cargo.toml -- --test-threads=2` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
-| `cargo clippy --locked --manifest-path tmux/Cargo.toml --all-targets -- -D warnings` | Native terminal lint checks. |
-| `cargo build --release --locked --manifest-path tmux/Cargo.toml` | Build the terminal executable. The Swift app does not require Cargo. |
-| `tmux/target/release/agent-stat-tmux install` | Preview terminal deployment without writes. |
-| `tmux/target/release/agent-stat-tmux install --shared --apply --reload --restart` | Deploy one shared renderer per server and replace sidebar processes. |
-| `tmux/target/release/agent-stat-tmux install --remote <host> --shared --apply` | The same install over ssh on a host with no checkout. Same flags, except `--home` and `--socket`. |
+| `cargo test --locked -p agent-stat-tmux -- --test-threads=2` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
+| `cargo clippy --locked -p agent-stat-tmux --all-targets -- -D warnings` | Native terminal lint checks. |
+| `cargo build --release --locked -p agent-stat-tmux` | Build the terminal executable. |
+| `target/release/agent-stat-tmux install` | Preview terminal deployment without writes. |
+| `target/release/agent-stat-tmux install --shared --apply --reload --restart` | Deploy one shared renderer per server and replace sidebar processes. |
+| `target/release/agent-stat-tmux install --remote <host> --shared --apply` | The same install over ssh on a host with no checkout. Same flags, except `--home` and `--socket`. |
 | `python3 -m unittest discover -s tests -p 'test_stream_events.py'` | Tests the stream helper with isolated event files. |
-| `python3 tests/stream-probe.py` | Tests the actual Swift connection with a separate local writer. |
-| `python3 tests/stream-probe.py --ssh <peer>` | Runs the same checks with isolated source files on a second machine. |
-| `python3 tests/stream-lifecycle-probe.py` | Checks blocked input, forced helper shutdown, and slow replay against the real watchdog. |
 | `python3 tests/codex-title-probe.py` | Checks name capture and renames through real Codex hooks in an isolated profile. |
-| `python3 tests/startup-probe.py` | Checks actual app startup with an isolated remote cache and saved row memory. |
-| `python3 tests/tty-match-probe.py` | Compares folder matching against tty matching, on the live sessions and the running Ghostty. Run it after changing the matching rules. |
-| `python3 tests/shared-render-probe.py --binary tmux/target/release/agent-stat-tmux` | Compare renderer memory in isolated tmux servers. |
-| `python3 tests/shared-performance-probe.py --binary tmux/target/release/agent-stat-tmux --baseline <saved-binary>` | Compare shared renderer processor use and tmux launches in isolated servers. |
-| `python3 tests/performance-probe.py` | Measures history reads, idle polls, and repeated name reads in isolated files. Use `--binary <path>` to save a build, then `--compare <path>` to compare it with the current code. |
+| `python3 tests/shared-render-probe.py --binary target/release/agent-stat-tmux` | Compare renderer memory in isolated tmux servers. |
+| `python3 tests/shared-performance-probe.py --binary target/release/agent-stat-tmux --baseline <saved-binary>` | Compare shared renderer processor use and tmux launches in isolated servers. |
 | `python3 scripts/migrate-storage.py` | Checks existing storage and profiles without changes. Requires Python 3.11 or later. |
 | `python3 install.py` | Dry run of the hook install. |
 | `python3 install.py --apply` | Deploy the hooks and stream helper locally, merge the config entries, write the Codex trust hashes. Run on each host. |
@@ -32,8 +28,6 @@ changing the code. Keep that split.
 | `python3 tests/live-probe.py` | A real `claude` and a real `codex` against throwaway config trees. Points `HOME` at a temp tree. |
 | `python3 tests/close-probe.py [claude\|codex]` | What a closed session reports, under a real pty. |
 | `python3 scripts/demo-events.py /tmp/demo` | A synthetic events tree covering every state, plus a second machine. |
-| `".build/Agent Board.app/Contents/MacOS/AgentStat" --render out.png` | Draw the panel to a PNG. The system material does not draw offscreen, so it comes out opaque. |
-| `".build/Agent Board.app/Contents/MacOS/AgentStat" --plan-jump <folder> [tty]` | Print what a click would do, without touching anything. Add the tty to see the exact match a new record produces. |
 
 ## Rules that are not style
 
@@ -54,9 +48,7 @@ changing the code. Keep that split.
    command through ssh, and ssh hands the other end to a shell. A space splits an
    argument and a leading `#` starts a comment; both were measured, and a test now
    refuses any argument a shell would break.
-6. **A route's program must be startable.** `Process` wants a file, not a name, so
-   a bare `ssh` was read as `/ssh` and no route ran. Bare names go through
-   `/usr/bin/env`.
+6. **A route's program must be startable.** Resolve bare executable names using the process search path.
 7. **Keep AgentStat storage outside synced folders.** The default is
    `~/.local/state/agent-stat`. It holds local events, deployed scripts, and remote
    caches. Routes and row acknowledgements remain in `~/.config/agent-stat`.
@@ -76,30 +68,20 @@ with `prek run --all-files`, and never bypass it.
 | `ruff check`, `ruff format` | The Python files. |
 | `shellcheck -x` | The shell scripts, following sources. |
 | `hook scripts parse, with no apostrophe in a comment` | The two scripts in `hooks/`, through `scripts/guard-hooks.sh`. |
-| `swiftlint --strict` | The Swift sources and tests, configured by `.swiftlint.yml` and `tests/.swiftlint.yml`. |
 | `commitlint` | The commit message, at the commit-msg stage, judged by `@commitlint/config-conventional` through `.commitlintrc.yaml`. The convention is `type(scope): subject` in lower case, with a `[why]` and a `[how]` body. |
 | The hygiene hooks | Trailing whitespace, end of file, mixed line endings, JSON validity, merge conflicts, large files, private keys. |
 | The pre-push stage | `scripts/test.sh`, so a push carries passing tests and a building app. |
 
 `scripts/test.sh` also runs the stream and migration tests. Python 3.11 or later is required for migration tests.
-It runs native terminal tests when Cargo is available.
-The terminal integration tests use isolated servers and skip when tmux is unavailable.
-It also checks blocked helper input and forced shutdown. The full lifecycle probe additionally checks the real watchdog delay.
-Use isolated event folders
-and separate writer processes for a real stream probe before migrating live storage.
-
-Two formatters are deliberately not in the gate. `swift-format` would rewrite every
-Swift file to a two space indent, and `shfmt` expands the compact failure guards the
-shell scripts use. Their lint halves are in: `shellcheck` and `swiftlint` both report
-nothing here.
+It runs the native terminal and macOS panel tests. The terminal integration tests require tmux.
+Use isolated event folders and separate writer processes for a stream probe before migrating live storage.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `src/` | The app. `Session` and `SessionStore` are the model and hold no SwiftUI, no file access and no timers, so the tests drive them directly. |
+| `macos/src/` | The macOS app, session model, event reader, native controls, and navigation. |
 | `tmux/` | The optional terminal interface, its installer, configuration template, and tests. It reads the shared events without adding hooks. |
-| `src/main.swift` | The menu bar item, the panel window, the 1 second tick, and the two development flags. |
 | `hooks/` | Two shell scripts: the hook every agent event calls, and the bridge an orchestrator calls when a run ends. |
 | `install.py` | Deploys the scripts and merges the two config files. |
 | `scripts/` | The test gate and the demo event generator. |

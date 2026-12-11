@@ -2,14 +2,16 @@
   <img src="docs/assets/agent-stat-icon.webp" width="96" height="96" alt="agent-stat icon: three terminal rows with status dots">
 </p>
 
-<h1 align="center">agent-stat</h1>
+<h1 align="center">Remote Come Troll</h1>
 
 <p align="center"><strong>Know which agent needs you.</strong></p>
 
 <p align="center">Claude Code and Codex status, in your menu bar and your terminal.</p>
 
-agent-stat shows which sessions are working, waiting for you, or finished.
+Remote Come Troll shows which sessions are working, waiting for you, or finished.
 Use the macOS menu bar panel across machines, or keep the optional tmux sidebar beside your work.
+
+The `rc-troll` executable includes the macOS app, web server, tmux sidebar, and native hook recorder. The phone app connects to the web server. Session state and configuration live in shared Rust crates.
 
 <table>
   <tr>
@@ -39,36 +41,47 @@ The hooks write events and agent-stat reads them. It does not modify or wrap Cla
 
 ## Build and run the macOS app
 
-Use macOS 14 or later with the Swift compiler from Xcode or its Command Line Tools.
-The shared hooks require `jq`. Use Python 3.11 or later for installation and tests.
-Run these commands from the repository root:
+Use macOS 14 or later with Rust, Cargo, and the Xcode Command Line Tools.
+Build and open the signed app from the repository root.
 
 ```sh
-bash build.sh
-open ".build/Agent Board.app"
+./build.sh
+open ".build/Remote Come Troll.app"
 ```
 
-The build uses `swiftc` directly. It needs no Xcode project.
-The tmux component is optional and is not required to build or run the app.
+Right-click the menu icon to start the server. Open the web interface on port 8787. Quit the app to stop a server it started. Use `rc-troll serve` for an independently managed server. Use **Connect** in the web interface to enable phone access.
 
-1. Run `python3 install.py` to inspect the shared hook installation.
-2. Run `python3 install.py --apply` to install the hooks on this machine.
-3. Codex reads its hooks at session start, so start a new Codex session. Claude Code
-   re-reads its settings at once.
-4. Click the icon. Rows appear as your sessions report.
+In the web console, open **Terminal** and click the output to type into the displayed pane. On a phone, tap **Keyboard** to type with the native keyboard. The toolbar provides Esc, Tab, arrows, Enter, and a one-shot Ctrl modifier. Paste inserts clipboard text without adding Enter. After a connection error, check the pane before typing again.
 
-For updates, quit the running app, rebuild it, and open the new bundle.
-See the [app build guide](docs/guides.md#build-or-update-the-macos-app) for signing and login-item details.
+### Configuration
 
-The installer merges its entries into `~/.claude/settings.json` and
-`~/.codex/hooks.json`, leaves every other hook alone, backs up both files first, and
-writes the trust entries Codex needs. To remove it later, delete the entries whose
-command contains `agent-stat`.
+The menu and server read `~/.config/remote-come-troll/config.toml`. Right-click the menu icon and select **Open config file** to edit it in the default text editor. Saving the file updates the running menu and server. Invalid settings keep the previous configuration active. Port changes take effect only after the new listener opens. Changing the sharing configuration can reconnect phone clients.
 
-Events and deployed scripts live in `~/.local/state/agent-stat`, outside synced folders.
-Run the installer on each machine, or from here with `--remote <host>`. Add an `events` command to a remote route to receive
-events over Secure Shell (SSH). Event delivery and script deployment require no Syncthing.
-See [the second machine guide](docs/guides.md#report-from-a-second-machine).
+Local sessions work without a config file. To monitor a machine you already reach with `ssh office`, add its alias:
+
+```toml
+remotes = ["office"]
+```
+
+Add more aliases to the same list. Each host needs working SSH access. Install the event hooks and stream helper on hosts whose sessions you want in the menu bar.
+
+To import an existing server configuration, preview the migration first. Supply the path to your previous `rc-troll.toml`.
+
+```sh
+./target/release/rc-troll migrate-config --server /path/to/rc-troll.toml
+```
+
+Review the summary. Repeat with `--apply` to write the configuration. The import retains device identity paths and navigation routes. To test separately, pass an alternate `--config PATH` to migration, menu, and server commands.
+
+### Native hooks
+
+Existing hooks continue to supply session events. To switch to native hooks, install the app in its permanent location first. Use the executable inside that bundle to preview the registration.
+
+```sh
+"/Applications/Remote Come Troll.app/Contents/MacOS/rc-troll" install-hooks
+```
+
+Repeat with `--apply` to register the hook commands. The installer needs Python 3.11 or later. Each hook invocation executes native code. Events stay in `~/.local/state/agent-stat`. Orchestrators can report a completed run with `rc-troll run-end SESSION_ID`.
 
 ## Terminal interface
 
@@ -80,6 +93,8 @@ The terminal component is a Rust binary with no Python runtime dependency.
 Use `--shared` when installing or upgrading it to share one renderer across each tmux server.
 Follow [your first sidebar session](tmux/docs/tutorial.md) to build, install, and try it.
 Shared hooks are optional when you do not need agent status dots.
+
+See the [server guide](server/README.md) for server options and dependencies. The [phone app](apps/phone/README.md) uses the existing Tailcat protocol.
 
 ## Documentation
 

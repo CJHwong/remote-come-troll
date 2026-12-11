@@ -4,12 +4,6 @@
 # nothing is pinned and nothing is downloaded. The one exception is commitlint, which
 # is a Node hook and is pinned on purpose.
 #
-# The two formatters stay out on purpose, and not because they are noisy:
-# swift-format would rewrite every Swift file to a two space indent, and shfmt
-# expands the compact failure guards the shell scripts use by hand. Their lint halves
-# are in: shellcheck reports nothing here, and swiftlint reports nothing under
-# --strict.
-
 default_install_hook_types: [pre-commit, pre-push, commit-msg]
 
 repos:
@@ -22,6 +16,7 @@ repos:
       - id: check-json
       - id: check-merge-conflict
       - id: check-added-large-files
+        exclude: ^apps/phone/android/app/src/main/jniLibs/arm64-v8a/libtailcat\.so$
       - id: detect-private-key
 
   # Conventional Commits at the commit-msg stage, via commitlint itself rather than a
@@ -67,27 +62,21 @@ repos:
         types: [shell]
       - id: rustfmt
         name: rustfmt
-        entry: cargo fmt --manifest-path tmux/Cargo.toml --check
+        entry: cargo fmt --all --check
         language: system
-        files: ^tmux/.*\.rs$
+        files: \.rs$
         pass_filenames: false
       - id: clippy
         name: clippy
-        entry: cargo clippy --locked --manifest-path tmux/Cargo.toml --all-targets -- -D warnings
+        entry: cargo clippy --locked --workspace --all-targets -- -D warnings
         language: system
-        files: ^tmux/(.*\.rs|Cargo\.(toml|lock))$
+        files: (\.rs|Cargo\.(toml|lock))$
         pass_filenames: false
       - id: hook-guards
         name: hook scripts parse, with no apostrophe in a comment
         entry: scripts/guard-hooks.sh
         language: system
         files: ^hooks/.*\.sh$
-        pass_filenames: false
-      - id: swiftlint
-        name: swiftlint
-        entry: swiftlint lint --strict --quiet
-        language: system
-        files: \.swift$
         pass_filenames: false
       - id: unit-tests
         name: unit tests and a build

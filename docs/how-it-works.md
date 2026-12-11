@@ -7,8 +7,7 @@ were measured, not assumed.
 
 The macOS panel and optional tmux sidebar read the events written by the same hooks.
 The terminal installer adds no agent hooks, and the sidebar needs no running macOS panel.
-The app build still compiles only `src/*.swift`.
-Its build command remains `bash build.sh`.
+Run `bash build.sh` to package the Rust panel from `macos/`.
 
 The sidebar lives under `tmux/` and has one Rust executable with a built-in installer.
 With `--shared`, one renderer serves all enabled windows and sessions on each tmux server.

@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Verify desktop and mobile browser input with playwright-cli and a private tmux server.
+
+Build rc-troll, then run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll`.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import socket
+import subprocess
+import tempfile
+import time
+from urllib.request import urlopen
+
+
+def browser(root, session, *args):
+    result = subprocess.run(
+        ["playwright-cli", f"-s:{session}", *args],
+        cwd=root,
+        text=True,
+        capture_output=True,
+        timeout=75,
+    )
+    if result.returncode or "### Error" in result.stdout:
+        raise AssertionError(result.stdout + result.stderr)
+
+
+def wait_for_pane(origin, pane, process):
+    for _ in range(100):
+        if process.poll() is not None:
+            raise AssertionError("The private server exited before serving the pane.")
+        try:
+            with urlopen(origin + "/api/sessions/probe/screen", timeout=3) as response:
+                if json.load(response)["paneId"] == pane:
+                    return
+        except OSError:
+            time.sleep(0.05)
+    raise AssertionError("The private terminal did not appear.")
+
+
+def exercise_browser(root, origin, capture):
+    code = Path(__file__).with_name("terminal-keyboard-browser.js").read_text()
+    script = root / "exercise.js"
+    session = f"rct-keyboard-{os.getpid()}"
+    try:
+        browser(root, session, "open", "about:blank")
+        for mobile in (False, True):
+            offset = capture.stat().st_size
+            script.write_text(
+                code.replace("VIEWPORT", json.dumps(mobile)).replace("ORIGIN", origin)
+            )
+            browser(root, session, "run-code", f"--filename={script}")
+            expected = (b"mb" if mobile else b"pc") + b"\x1b[D" + "台灣".encode()
+            expected += b"\x1b[200~line1\nline2\x1b[201~\x03\rXR"
+            for _ in range(50):
+                received = capture.read_bytes()[offset:]
+                if received == expected:
+                    break
+                time.sleep(0.02)
+            assert received == expected, (received, expected)
+            print(
+                f"{'Mobile touch emulation' if mobile else 'Desktop'} passed exact terminal bytes and reconnect."
+            )
+    finally:
+        browser(root, session, "close")
+
+
+def check(binary, root):
+    home = root / "home"
+    home.mkdir()
+    env = dict(os.environ, HOME=str(home), TMUX_TMPDIR=str(root))
+    for key in (
+        "TMUX",
+        "TMUX_PANE",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "AGENT_STAT_DIR",
+        "AGENT_STAT_MEMORY",
+    ):
+        env.pop(key, None)
+
+    def tmux(*args):
+        return subprocess.check_output(["tmux", *args], env=env, text=True).strip()
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    config = root / "config.toml"
+    config.write_text(f"version=1\n[server]\nport={port}\n")
+    capture = root / "input"
+    command = (
+        f"stty raw -echo; printf '\\033[?2004h'; exec cat > {shlex.quote(str(capture))}"
+    )
+    info = tmux(
+        "-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_id} #{pane_pid}", command
+    )
+    try:
+        pane, pid = info.split()
+        directory = home / ".claude/sessions"
+        directory.mkdir(parents=True)
+        (directory / f"{pid}.json").write_text(
+            json.dumps(
+                {
+                    "sessionId": "probe",
+                    "pid": int(pid),
+                    "cwd": str(root),
+                    "tmux": pane,
+                    "status": "idle",
+                }
+            )
+        )
+        process = subprocess.Popen(
+            [binary, "serve", "--no-connect", "--config", config],
+            env=env,
+            stdout=subprocess.DEVNULL,
+        )
+        try:
+            origin = f"http://127.0.0.1:{port}"
+            wait_for_pane(origin, pane, process)
+            exercise_browser(root, origin, capture)
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+    finally:
+        tmux("kill-server")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    with tempfile.TemporaryDirectory(prefix="rct-keyboard-") as directory:
+        check(parser.parse_args().binary.resolve(), Path(directory))

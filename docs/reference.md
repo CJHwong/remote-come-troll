@@ -100,7 +100,7 @@ This fills names for quiet sessions and detects renames without a new hook event
 If profiles contain the same session, the newest valid `updated_at` selects its name.
 Profiles that share an index through a symbolic link read that index once.
 The receiver caches names beside the remote logs in `titles.json`.
-It also keeps the last liveness answer in `alive.json`, so `--render` draws the rows the live panel shows.
+It also keeps the last liveness answer in `alive.json` for session snapshots.
 Name updates preserve session status, event timestamps, and attention counts.
 The hook limits indexed names to 200 characters and replaces line breaks with spaces.
 If the index is missing or unreadable, the hook still writes the event without a name.
@@ -114,9 +114,9 @@ If the index is missing or unreadable, the hook still writes the event without a
 | `~/.local/state/agent-stat/bin/stream-events.py` | The helper that streams this host's events and process status. |
 | `~/.local/state/agent-stat/hosts/<host>-<date>.jsonl` | Local events, one writer per file per day. |
 | `~/.local/state/agent-stat/remote/<host>/hosts/` | The receiver's cache of that remote host's events. |
-| `~/.config/agent-stat/routes.json` | Optional routes to other machines. |
+| `~/.config/remote-come-troll/config.toml` | Shared settings, SSH aliases, and optional custom routes. |
+| `~/.config/agent-stat/routes.json` | Legacy navigation routes accepted by the migration command. |
 | `~/.config/agent-stat/memory.json` | Hidden rows and successful navigation acknowledgements. A restart keeps both. |
-| `~/Library/Logs/agent-stat.log` | Startup lines, and why a click failed. |
 | `~/.agents/tmux/agent-stat-tmux` | The native terminal executable and installer. |
 | `~/.config/tmux/window-sidebar.conf` | Generated terminal configuration and bindings. |
 | `~/.local/state/tmux-sidebar/` | Private terminal recovery state and installation backups. |
@@ -125,19 +125,17 @@ If the index is missing or unreadable, the hook still writes the event without a
 
 | Name | What it does |
 |---|---|
-| `bash build.sh` | Builds `.build/Agent Board.app`. |
-| `open ".build/Agent Board.app"` | Opens the built macOS app. |
+| `bash build.sh` | Builds `.build/Remote Come Troll.app`. |
+| `open ".build/Remote Come Troll.app"` | Opens the built macOS app. |
 | `python3 install.py --apply` | Installs shared hooks and the stream helper on this host. |
 | `python3 install.py --remote <host> --apply` | Runs the same install over ssh on another host, which needs no checkout. |
-| `tmux/target/release/agent-stat-tmux install` | Prints the terminal installation plan without writes. |
-| `tmux/target/release/agent-stat-tmux install --shared --apply --reload --restart` | Installs one shared renderer per tmux server; preserves running content processes. |
-| `tmux/target/release/agent-stat-tmux install --remote <host> --shared --apply` | Runs the same install over ssh on another host, which needs no checkout. |
+| `target/release/agent-stat-tmux install` | Prints the terminal installation plan without writes. |
+| `target/release/agent-stat-tmux install --shared --apply --reload --restart` | Installs one shared renderer per tmux server; preserves running content processes. |
+| `target/release/agent-stat-tmux install --remote <host> --shared --apply` | Runs the same install over ssh on another host, which needs no checkout. |
 | `bash scripts/test.sh` | Checks the panel, shared helpers, and terminal component, then builds the app. |
 | `AGENT_STAT_DIR` | Point the app at another events directory. |
 | `AGENT_STAT_ROUTES` | Point the app at another routes file. |
 | `AGENT_STAT_MEMORY` | Point the app at another file for what you have dealt with. |
-| `AGENT_STAT_LOG` | Point the app at another log file. The test gate sets it. |
-| `AGENT_STAT_SHOW_PANEL=1` | Show the panel at launch, instead of waiting for a click. |
 | `TMUX_SIDEBAR_STATE_DIR` | Selects another directory for terminal recovery, logs, and runtime state. |
 
 Keep `--shared` on terminal upgrades. Omitting it selects separate renderers.
@@ -148,7 +146,19 @@ Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md)
 
 ## Remote routes
 
-Routes use exact host names as keys. Each route can contain these independent fields:
+Add SSH aliases to the top-level `remotes` list. For example, `remotes = ["office"]` enables the standard event stream and tmux navigation. Use detailed routes for hosts with custom commands or tab preferences. For example, this configuration uses the standard SSH commands but brings a specific Ghostty tab forward when you select a session:
+
+```toml
+remotes = ["office"]
+
+[[remote]]
+name = "office"
+
+[remote.route]
+tab = "Work terminal"
+```
+
+Route overrides support these fields:
 
 | Field | What it does |
 |---|---|
@@ -158,7 +168,7 @@ Routes use exact host names as keys. Each route can contain these independent fi
 | `attach` | An argument array that reaches remote tmux from a new tab, such as `["/Users/you/.local/bin/mosh-tailcat", "laptop", "--", "/opt/homebrew/bin/tmux"]`. Optional. Name the program by full path. Exit status 69 falls back to the `tmux` command over ssh. |
 
 An `events` command does not require a `tmux` command.
-The app never derives one from the other.
+Each custom command has its own argument list.
 The helper serves only its own host's files.
 An offline connection retains its cached records and retries automatically.
 The receiver resumes from the raw byte length and checks the last 4,096 bytes with SHA-256.
@@ -186,7 +196,7 @@ It waits for a complete line before it adds a record to the cache.
 | `visibleWindowSeconds` | 24 hours | After this a session leaves the panel, unless its process is known alive. |
 | `failureWindowSeconds` | 12 hours | A failure leaves after this even if you never clicked it. |
 
-All three are constants at the top of `src/SessionStore.swift`.
+The panel applies these limits in `macos/src/model_session.rs`.
 
 | Stream timing | Seconds |
 |---|---|
