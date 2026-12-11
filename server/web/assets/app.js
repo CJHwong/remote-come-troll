@@ -1393,11 +1393,27 @@ function renderHeader() {
 
 function renderComposer() {
   const session = state.selected;
-  composerEl.disabled = !session || session.id !== ui.selectedId;
+  const selected = Boolean(session && session.id === ui.selectedId);
+  const prompt = selected && needsTerminalInput(session);
+  composerEl.disabled = !selected || prompt;
   composerEl.readOnly = Boolean(ui.sending && ui.sending === ui.selectedId);
-  composerEl.placeholder = session ? "Message the agent..." : "Choose a session to write.";
+  composerEl.placeholder = !session
+    ? "Choose a session to write."
+    : prompt
+      ? "Open Terminal to answer the prompt."
+      : "Message the agent...";
   sendBtn.disabled = composerEl.disabled || !composerEl.value.trim() || ui.sending;
-  composerState.textContent = composerEl.readOnly ? "Sending..." : "";
+  composerState.textContent = prompt
+    ? "Needs you. Open Terminal."
+    : composerEl.readOnly
+      ? "Sending..."
+      : "";
+  const hint = $("#composer-hint-text");
+  if (hint) {
+    hint.textContent = prompt
+      ? "Open Terminal to answer the prompt."
+      : "Enter to send. Shift+Enter for a new line.";
+  }
 }
 
 function captureEarlierAnchor() {
@@ -1808,7 +1824,7 @@ function hideSendError() {
 async function sendMessage() {
   const text = composerEl.value;
   const session = state.selected;
-  if (!text.trim() || !session || session.id !== ui.selectedId || ui.sending) return;
+  if (composerEl.disabled || !text.trim() || !session || session.id !== ui.selectedId || ui.sending) return;
   const sessionId = session.id;
   const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId };
   const controller = new AbortController();
