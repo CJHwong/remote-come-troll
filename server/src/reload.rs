@@ -114,7 +114,7 @@ pub(super) async fn run(
             changed=changes.recv()=>{
                 if changed.is_none(){result=Err("Configuration watcher stopped.".into());break;}
                 let error=listeners.apply(&args,&app).await.err().unwrap_or_default();
-                if !error.is_empty() && *app.config_error.borrow()!=error{eprintln!("Configuration reload failed: {error}");}
+                if !error.is_empty() && *app.config_error.borrow()!=error{tracing::error!(%error, "configuration reload failed");}
                 app.config_error.send_replace(error);
             }
             outcome=listeners.serving.join_next()=>{

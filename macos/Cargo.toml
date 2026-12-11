@@ -21,3 +21,5 @@ objc2-service-management = { version = "0.3", default-features = false, features
 sha2 = "0.10"
 base64 = "0.22"
 agent-stat-session = { path = "../crates/session" }
+rc-troll-logging = { path = "../crates/logging" }
+tracing = "0.1"

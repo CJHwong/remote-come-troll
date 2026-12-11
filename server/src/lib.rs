@@ -2,6 +2,7 @@
 mod config;
 mod connect;
 mod discovery;
+pub mod doctor;
 mod error;
 mod files;
 mod reload;
@@ -31,6 +32,12 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
         )?)
     };
     let config = reload::load(&args)?;
+    let _logging = rc_troll_logging::init(&config.agents.agentstat_dir.join("logs"), "server")?;
+    tracing::info!(
+        host = %config.server.host,
+        port = config.server.port,
+        "server starting"
+    );
     let discovery = Discovery::new(config.clone());
     if args.discover {
         let sessions = discovery.sessions(true).await;
@@ -61,7 +68,7 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
                     )
                 }
             }
-            Err(e) => eprintln!("Remote access: {}", e.message),
+            Err(e) => tracing::warn!(error = %e.message, "remote access did not start"),
         }
     }
     let app = Arc::new(web::App {
@@ -73,6 +80,7 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
     });
     let address = socket.local_addr().map_err(|e| e.to_string())?;
     println!("Remote Come Troll (Rust) on http://{address}/");
+    tracing::info!(%address, "server listening");
     if args.open {
         let bin = if cfg!(target_os = "macos") {
             "open"
@@ -85,5 +93,10 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
             .await
             .map_err(|e| e.to_string())?;
     }
-    reload::run(socket, app, args, changes, stop).await
+    let result = reload::run(socket, app, args, changes, stop).await;
+    match &result {
+        Ok(()) => tracing::info!("server stopped"),
+        Err(error) => tracing::error!(%error, "server stopped with an error"),
+    }
+    result
 }

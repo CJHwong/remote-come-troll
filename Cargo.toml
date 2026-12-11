@@ -1,5 +1,5 @@
 [workspace]
-members = ["macos", "tmux", "server", "pipe", "crates/session", "crates/hooks", "crates/config"]
+members = ["macos", "tmux", "server", "pipe", "crates/session", "crates/hooks", "crates/config", "crates/logging"]
 resolver = "3"
 
 [package]
@@ -13,7 +13,9 @@ agent-stat-tmux = { path = "tmux" }
 rc-troll-server = { path = "server" }
 agent-stat-hooks = { path = "crates/hooks" }
 rc-troll-config = { path = "crates/config" }
+rc-troll-logging = { path = "crates/logging" }
 clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]

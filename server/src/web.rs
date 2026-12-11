@@ -29,7 +29,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Mutex, watch};
-use tower_http::compression::CompressionLayer;
+use tower_http::{catch_panic::CatchPanicLayer, compression::CompressionLayer};
 
 #[derive(RustEmbed)]
 #[folder = "web/assets/"]
@@ -499,6 +499,17 @@ pub fn router(a: Shared) -> Router {
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(headers))
+        .layer(CatchPanicLayer::custom(
+            |payload: Box<dyn std::any::Any + Send + 'static>| {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic".into());
+            tracing::error!(payload = %message, "request handler panicked");
+            ApiError::new(500, "internal", "The server hit an internal error.")
+                .into_response()
+        }))
         .with_state(a)
 }
 

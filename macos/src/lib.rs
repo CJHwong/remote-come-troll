@@ -38,6 +38,7 @@ struct Settings {
     peers: identities::Identities,
     events: std::path::PathBuf,
     codex_home: std::path::PathBuf,
+    logs: std::path::PathBuf,
 }
 use std::sync::{Arc, RwLock};
 static SETTINGS: RwLock<Option<Arc<Settings>>> = RwLock::new(None);
@@ -49,6 +50,7 @@ pub fn configure(config: &rc_troll_config::Config) {
         peers: identities::Identities::new(config),
         events: config.agents.agentstat_dir.clone(),
         codex_home: config.agents.codex_home.clone(),
+        logs: config.agents.agentstat_dir.join("logs"),
     });
     *SETTINGS.write().expect("settings lock") = Some(current);
 }
@@ -170,6 +172,17 @@ define_class!(
                 self.error(format!("Could not open config file: {error}"));
             }
         }
+        #[unsafe(method(openLogs:))]
+        fn open_logs(&self, _: &NSObject) {
+            if let Some(settings) = settings()
+                && let Err(error) = std::process::Command::new("/usr/bin/open")
+                    .arg(&settings.logs)
+                    .spawn()
+            {
+                self.open();
+                self.error(format!("Could not open logs folder: {error}"));
+            }
+        }
         #[unsafe(method(startServer:))]
         fn start_server(&self, _: &NSObject) {self.server_action(server::Action::Start);}
         #[unsafe(method(stopServer:))]
@@ -241,6 +254,12 @@ impl Controller {
                 &NSString::from_str(""),
             );
             edit.setTarget(Some(self));
+            let logs = menu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str("Open logs folder"),
+                Some(sel!(openLogs:)),
+                &NSString::from_str(""),
+            );
+            logs.setTarget(Some(self));
             let status = login::state();
             let login = menu.addItemWithTitle_action_keyEquivalent(
                 &NSString::from_str(login::menu_title(status)),

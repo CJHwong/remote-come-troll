@@ -1,0 +1,13 @@
+[package]
+name = "rc-troll-logging"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"

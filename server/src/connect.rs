@@ -50,6 +50,25 @@ fn device_key(key: &str) -> std::result::Result<String, String> {
     }
 }
 
+pub(crate) fn pipe_program(pipe_path: &str) -> Option<PathBuf> {
+    if !pipe_path.is_empty() {
+        return crate::transport::local_program(pipe_path);
+    }
+    let executable = std::env::current_exe().ok()?;
+    let directory = executable.parent()?;
+    let bundled = directory.join("..").join("Resources").join("rc-troll-pipe");
+    for candidate in [directory.join("rc-troll-pipe"), bundled] {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let local = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join(".local/bin/rc-troll-pipe"));
+    crate::transport::local_program("rc-troll-pipe")
+        .or_else(|| local.and_then(|path| crate::transport::local_program(&path.to_string_lossy())))
+}
+
 impl Connect {
     pub fn new(config: &Config, allowed: bool) -> Self {
         let c = &config.connect;
@@ -68,23 +87,7 @@ impl Connect {
     /// The pipe ships inside the app bundle and is also built next to the server,
     /// so resolve it without assuming a shell path.
     fn program(&self) -> Option<PathBuf> {
-        if !self.pipe_path.is_empty() {
-            return crate::transport::local_program(&self.pipe_path);
-        }
-        let executable = std::env::current_exe().ok()?;
-        let directory = executable.parent()?;
-        let bundled = directory.join("..").join("Resources").join("rc-troll-pipe");
-        for candidate in [directory.join("rc-troll-pipe"), bundled] {
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        let local = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join(".local/bin/rc-troll-pipe"));
-        crate::transport::local_program("rc-troll-pipe").or_else(|| {
-            local.and_then(|path| crate::transport::local_program(&path.to_string_lossy()))
-        })
+        pipe_program(&self.pipe_path)
     }
     fn command(&self) -> Command {
         let binary = self

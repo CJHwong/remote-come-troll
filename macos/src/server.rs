@@ -47,6 +47,7 @@ pub(super) struct Server {
     preference_key: String,
     options: MenuOptions,
     quitting: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    last_output: std::sync::Arc<std::sync::Mutex<String>>,
 }
 
 impl Server {
@@ -70,6 +71,7 @@ impl Server {
             binary: std::env::current_exe().map_err(|e| e.to_string())?,
             options,
             quitting: Default::default(),
+            last_output: Default::default(),
         })
     }
 
@@ -238,6 +240,17 @@ impl Server {
                 self.refresh_address();
                 return Ok(Status::Owned);
             }
+            let status = child
+                .try_wait()
+                .map_err(|e| e.to_string())?
+                .map(|status| status.to_string())
+                .unwrap_or_else(|| "unknown status".into());
+            let last = self
+                .last_output
+                .lock()
+                .map(|line| line.clone())
+                .unwrap_or_default();
+            tracing::error!(status = %status, last, "server exited");
             self.child = None;
         }
         self.refresh_address();
@@ -264,12 +277,29 @@ impl Server {
         if let Some(port) = self.options.port_override {
             command.arg("--port").arg(port.to_string());
         }
-        command.stdin(Stdio::null());
-        self.child = Some(
-            command
-                .spawn()
-                .map_err(|e| format!("Could not start the web server: {e}"))?,
-        );
+        command.stdin(Stdio::null()).stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Could not start the web server: {e}"))?;
+        if let Some(stderr) = child.stderr.take() {
+            let last = self.last_output.clone();
+            thread::spawn(move || {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(stderr)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    tracing::warn!(target: "server", "{line}");
+                    if let Ok(mut slot) = last.lock() {
+                        *slot = line;
+                    }
+                }
+            });
+        }
+        self.child = Some(child);
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(status) = self

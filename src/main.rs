@@ -33,6 +33,13 @@ enum Command {
         #[arg(long)]
         codex_home: Option<PathBuf>,
     },
+    /// Check the local installation and print what needs attention.
+    Doctor {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        port: Option<u16>,
+    },
     /// Preview or import settings into the unified configuration.
     MigrateConfig {
         #[arg(long)]
@@ -73,6 +80,8 @@ fn menu(args: Menu) -> Result<(), String> {
         return agent_stat_macos::login_item(Some(action));
     }
     let config = rc_troll_config::Config::load_with(args.config.as_deref(), args.port, &[])?;
+    let _logging = rc_troll_logging::init(&config.agents.agentstat_dir.join("logs"), "menu")?;
+    tracing::info!(port = config.server.port, "menu starting");
     agent_stat_macos::configure(&config);
     if args.snapshot {
         agent_stat_macos::snapshot();
@@ -154,6 +163,9 @@ fn run() -> Result<(), String> {
             claude_config,
             codex_home,
         }) => install_hooks(apply, claude_config, codex_home),
+        Some(Command::Doctor { config, port }) => {
+            rc_troll_server::doctor::run(config.as_deref(), port)
+        }
         Some(Command::MigrateConfig {
             config,
             server,

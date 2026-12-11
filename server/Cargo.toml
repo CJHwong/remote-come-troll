@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "net", "time", "sync", "signal", "fs"] }
-tower-http = { version = "0.6", features = ["compression-gzip"] }
+tower-http = { version = "0.6", features = ["compression-gzip", "catch-panic"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio","service"] }
 async-stream = "0.3"
@@ -31,3 +31,6 @@ shellexpand = "3"
 rustix = { version = "1", features = ["fs"] }
 agent-stat-session = { path = "../crates/session" }
 rc-troll-config = { path = "../crates/config" }
+rc-troll-logging = { path = "../crates/logging" }
+tracing = "0.1"
+tempfile = "3"

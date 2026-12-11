@@ -68,10 +68,12 @@ dependencies = [
  "objc2-quartz-core",
  "objc2-service-management",
  "rc-troll-config",
+ "rc-troll-logging",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -641,6 +643,21 @@ name = "critical-section"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
+
+[[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crossterm"
@@ -2814,9 +2831,11 @@ dependencies = [
  "agent-stat-tmux",
  "clap",
  "rc-troll-config",
+ "rc-troll-logging",
  "rc-troll-server",
  "serde_json",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -2829,6 +2848,16 @@ dependencies = [
  "shellexpand",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "rc-troll-logging"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2861,6 +2890,7 @@ dependencies = [
  "qrcode",
  "rand 0.8.8",
  "rc-troll-config",
+ "rc-troll-logging",
  "rcgen",
  "regex",
  "rust-embed",
@@ -2870,10 +2900,12 @@ dependencies = [
  "sha2 0.10.9",
  "shellexpand",
  "subtle",
+ "tempfile",
  "tokio",
  "tokio-rustls",
  "toml",
  "tower-http",
+ "tracing",
 ]
 
 [[package]]
@@ -3533,6 +3565,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "symlink"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7973cce6668464ea31f176d85b13c7ab3bba2cb3b77a2ed26abd7801688010a"
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3892,12 +3930,14 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "pin-project-lite",
  "tokio",
  "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",
+ "tracing",
  "url",
 ]
 
@@ -3923,6 +3963,19 @@ dependencies = [
  "pin-project-lite",
  "tracing-attributes",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-appender"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "050686193eb999b4bb3bc2acfa891a13da00f79734704c4b8b4ef1a10b368a3c"
+dependencies = [
+ "crossbeam-channel",
+ "symlink",
+ "thiserror 2.0.21",
+ "time",
+ "tracing-subscriber",
 ]
 
 [[package]]
