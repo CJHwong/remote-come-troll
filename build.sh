@@ -11,6 +11,12 @@ cargo build --manifest-path "$HERE/Cargo.toml" -p rc-troll --bin rc-troll --targ
 cp "$HERE/target/release/rc-troll" "$APP/Contents/MacOS/rc-troll.new"
 mv "$APP/Contents/MacOS/rc-troll.new" "$APP/Contents/MacOS/rc-troll"
 
+# The dumbpipe listener is a second executable. The server looks for it beside
+# its own binary, and signing the app signs this helper too.
+cargo build --manifest-path "$HERE/Cargo.toml" -p rc-troll-pipe --bin rc-troll-pipe --target-dir "$HERE/target" --release --locked
+cp "$HERE/target/release/rc-troll-pipe" "$APP/Contents/MacOS/rc-troll-pipe.new"
+mv "$APP/Contents/MacOS/rc-troll-pipe.new" "$APP/Contents/MacOS/rc-troll-pipe"
+
 # The app icon is the project logo drawn full bleed, because macOS frames an icon
 # that carries its own rounded corners. macOS wants an icns with fixed sizes.
 WORK="$(mktemp -d)"

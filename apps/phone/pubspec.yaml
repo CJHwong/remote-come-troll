@@ -1,5 +1,5 @@
 name: remote_come_troll_phone
-description: A phone shell for Remote Come Troll over tailcat.
+description: A phone shell for Remote Come Troll over tailcat or dumbpipe.
 publish_to: 'none'
 
 version: 0.1.0+1
@@ -17,6 +17,7 @@ dependencies:
   mobile_scanner: ^7.5.0
   flutter_secure_storage: ^11.2.0
   url_launcher: ^6.3.2
+  ffi: ^2.2.0
 
 dev_dependencies:
   flutter_test:

@@ -27,7 +27,8 @@ class _HomePageState extends State<HomePage> {
   static const _storage = FlutterSecureStorage();
   static const _key = 'pairing';
 
-  late final PipeTransport _pipe = widget.transport ?? TailcatTransport();
+  late final TailcatTransport _tailcat = TailcatTransport();
+  late final DumbpipeTransport _dumbpipe = DumbpipeTransport();
   int _connectionVersion = 0;
   Pairing? _pairing;
   bool _loading = true;
@@ -41,6 +42,18 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _load();
+  }
+
+  PipeTransport _pipeFor(Pairing pairing) =>
+      widget.transport ?? (pairing.dumbpipe ? _dumbpipe : _tailcat);
+
+  String _address(Pairing pairing) =>
+      pairing.dumbpipe ? pairing.ticket : pairing.addr;
+
+  Future<void> _stopAll() async {
+    await _tailcat.stop();
+    await _dumbpipe.stop();
+    if (widget.transport != null) await widget.transport!.stop();
   }
 
   Future<void> _showDeviceKey(TailcatTransport transport) async {
@@ -93,7 +106,7 @@ class _HomePageState extends State<HomePage> {
       _problem = '';
     });
     try {
-      await _pipe.start(pairing.addr, pairing.port);
+      await _pipeFor(pairing).start(_address(pairing), pairing.port);
       if (!_current(version)) return;
       final reachable =
           await (widget.probe?.call(pairing.port) ??
@@ -107,7 +120,7 @@ class _HomePageState extends State<HomePage> {
     } catch (error) {
       if (!_current(version)) return;
       if (kDebugMode) debugPrint('Connect failed: $error');
-      await _pipe.stop();
+      await _stopAll();
       if (!_current(version)) return;
       setState(() {
         _connected = false;
@@ -125,7 +138,8 @@ class _HomePageState extends State<HomePage> {
       MaterialPageRoute(
         builder: (_) => BrowserPage(
           port: pairing.port,
-          restart: () => _pipe.start(pairing.addr, pairing.port),
+          restart: () =>
+              _pipeFor(pairing).start(_address(pairing), pairing.port),
         ),
       ),
     );
@@ -133,7 +147,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _lost() async {
-    await _pipe.stop();
+    await _stopAll();
     if (!mounted) return;
     setState(() {
       _connected = false;
@@ -186,7 +200,10 @@ class _HomePageState extends State<HomePage> {
       pairing = await Navigator.of(context).push<Pairing>(
         MaterialPageRoute(
           builder: (_) =>
-              EnrollmentPage(invite: invite, deviceKey: _pipe.deviceKey),
+              EnrollmentPage(
+                invite: invite,
+                deviceKey: (widget.transport ?? _tailcat).deviceKey,
+              ),
         ),
       );
     }
@@ -205,7 +222,7 @@ class _HomePageState extends State<HomePage> {
       _connected = false;
       _problem = '';
     });
-    await _pipe.stop();
+    await _stopAll();
     await _storage.delete(key: _key);
   }
 
@@ -238,7 +255,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _connectionVersion++;
-    _pipe.stop();
+    _stopAll();
     _debugAddr.dispose();
     _debugPort.dispose();
     super.dispose();
@@ -247,7 +264,7 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final pairing = _pairing;
-    final transport = _pipe;
+    final transport = widget.transport ?? _tailcat;
     final theme = Theme.of(context);
     if (_loading) {
       return Scaffold(

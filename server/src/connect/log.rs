@@ -29,6 +29,23 @@ impl Log {
         devices.sort_by_key(|(active, seen, _)| (!*active, *seen));
         devices.into_iter().map(|(_, _, device)| device).collect()
     }
+    /// The pipe reports one line per device transition: `active` while any of
+    /// its connections is open, `idle` when the last one closes.
+    pub(super) fn device(&mut self, id: &str, state: &str) {
+        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return;
+        }
+        let now = Instant::now();
+        let device = self.devices.entry(id.into()).or_insert_with(|| Device {
+            last: now,
+            open: 0,
+            via: String::new(),
+            port: 0,
+        });
+        device.last = now;
+        device.open = usize::from(state == "active");
+        device.via = "dumbpipe".into();
+    }
     fn record(&mut self, line: &str) {
         let opening = line.contains("[conn] open");
         let closing = line.contains("[conn] close");
@@ -79,11 +96,20 @@ pub(super) async fn read(
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if line.trim_start().starts_with('{') {
-            if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && let Some(addr) = value["listenAddr"].as_str().filter(|s| !s.is_empty())
-            {
-                address.send_replace(addr.into());
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                if let Some(addr) = value["listenAddr"].as_str().filter(|s| !s.is_empty()) {
+                    address.send_replace(addr.into());
+                }
+                if value["kind"] == "device"
+                    && let (Some(id), Some(state)) = (value["id"].as_str(), value["state"].as_str())
+                {
+                    log.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .device(id, state);
+                }
             }
+        } else if line.starts_with("endpoint") {
+            address.send_replace(line.trim().into());
         } else {
             log.lock().unwrap_or_else(|p| p.into_inner()).record(&line);
         }

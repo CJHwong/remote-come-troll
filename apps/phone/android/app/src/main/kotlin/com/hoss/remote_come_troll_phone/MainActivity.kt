@@ -10,14 +10,26 @@ import org.json.JSONObject
 class MainActivity : FlutterActivity() {
     private var tailcat: Process? = null
     private var drain: Thread? = null
+    private external fun nativeInit(context: android.content.Context)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // iroh resolves names through Android APIs. A standalone process has no
+        // Java VM, so the pipe runs inside this app and receives both here.
+        nativeInit(applicationContext)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "remote_come_troll/native")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "nativeLibraryDir") {
+                    result.success(applicationInfo.nativeLibraryDir)
+                } else {
+                    result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "remote_come_troll/tailcat")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -109,5 +121,11 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         stopForward()
         super.onDestroy()
+    }
+
+    companion object {
+        init {
+            System.loadLibrary("rc_troll_pipe")
+        }
     }
 }

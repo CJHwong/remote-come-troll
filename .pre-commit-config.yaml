@@ -16,7 +16,7 @@ repos:
       - id: check-json
       - id: check-merge-conflict
       - id: check-added-large-files
-        exclude: ^apps/phone/android/app/src/main/jniLibs/arm64-v8a/libtailcat\.so$
+        exclude: ^apps/phone/android/app/src/main/jniLibs/arm64-v8a/(libtailcat|librc_troll_pipe)\.so$
       - id: detect-private-key
 
   # Conventional Commits at the commit-msg stage, via commitlint itself rather than a

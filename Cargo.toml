@@ -1,5 +1,5 @@
 [workspace]
-members = ["macos", "tmux", "server", "crates/session", "crates/hooks", "crates/config"]
+members = ["macos", "tmux", "server", "pipe", "crates/session", "crates/hooks", "crates/config"]
 resolver = "3"
 
 [package]

@@ -91,6 +91,8 @@ pub struct ConnectConfig {
     pub transport: String,
     pub port: Option<u16>,
     pub tailcat_path: String,
+    pub pipe_path: String,
+    pub pipe_identity: PathBuf,
     pub key_path: PathBuf,
     pub allow: Vec<String>,
     pub fixed_region: bool,
@@ -102,6 +104,8 @@ impl Default for ConnectConfig {
             transport: "tailcat".into(),
             port: None,
             tailcat_path: String::new(),
+            pipe_path: String::new(),
+            pipe_identity: "~/.config/remote-come-troll/dumbpipe.identity".into(),
             key_path: "~/.config/remote-come-troll/rust-preview/tailcat.private.json".into(),
             allow: Vec::new(),
             fixed_region: true,
@@ -286,12 +290,18 @@ impl Config {
         {
             return Err("invalid server or forwarding port".into());
         }
-        if c.connect.transport != "tailcat" {
-            return Err("connect.transport must be tailcat".into());
+        if !matches!(c.connect.transport.as_str(), "tailcat" | "dumbpipe") {
+            return Err("connect.transport must be tailcat or dumbpipe".into());
         }
         c.server.port = port.unwrap_or(c.server.port);
         c.connect.port = Some(c.server.port);
         c.connect.key_path = expand(connect_key.unwrap_or(&c.connect.key_path))?;
+        c.connect.pipe_identity = expand(&c.connect.pipe_identity)?;
+        if !c.connect.pipe_path.is_empty() {
+            c.connect.pipe_path = expand(Path::new(&c.connect.pipe_path))?
+                .to_string_lossy()
+                .into_owned();
+        }
         c.agents.claude_config_dirs.extend_from_slice(profile_dirs);
         let mut seen = HashSet::new();
         c.agents.claude_config_dirs = c

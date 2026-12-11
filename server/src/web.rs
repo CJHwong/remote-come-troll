@@ -514,7 +514,7 @@ async fn connect(
             return qr(v["pairUri"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| ApiError::new(404, "connect", "tailcat is not running"))?);
+                .ok_or_else(|| ApiError::new(404, "connect", "Remote access is not running"))?);
         }
         ("POST", "stop") => {
             s.invite = None;

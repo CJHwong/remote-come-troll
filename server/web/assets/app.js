@@ -2567,15 +2567,17 @@ function renderStoppedConnect(data, previousQr) {
       pairingButton("Cancel", "cancel"));
   } else {
     connectBody.appendChild(el("p", "dialog-note", "Remote access is off."));
-    if (data.hasAllowedDevices) {
+    if (data.canStart) {
       const start = actionButton("Turn on remote access", "btn-primary");
       start.addEventListener("click", () => connectAction("start", start));
       actions.appendChild(start);
     }
-    if (pairing.state === "unavailable") {
-      connectBody.appendChild(el("p", "dialog-note", pairing.message));
-    } else {
-      actions.appendChild(pairingButton("Pair a phone", "start", data.hasAllowedDevices ? "" : "btn-primary"));
+    if (data.transport === "tailcat") {
+      if (pairing.state === "unavailable") {
+        connectBody.appendChild(el("p", "dialog-note", pairing.message));
+      } else {
+        actions.appendChild(pairingButton("Pair a phone", "start", data.hasAllowedDevices ? "" : "btn-primary"));
+      }
     }
   }
   connectBody.appendChild(actions);
@@ -2586,7 +2588,7 @@ function renderConnect() {
   const data = state.connect;
   const pairing = state.pairing;
   // Keep focus on the approval button while polling the same request.
-  const view = JSON.stringify([data?.enabled, data?.running, data?.hasAllowedDevices, data?.error,
+  const view = JSON.stringify([data?.enabled, data?.running, data?.transport, data?.canStart, data?.hasAllowedDevices, data?.error,
     data?.address, pairing?.state, pairing?.invitationId, pairing?.requestId, pairing?.fingerprint]);
   if (ui.connectView === view) return;
   ui.connectView = view;
@@ -2612,7 +2614,11 @@ function renderConnect() {
     return;
   }
 
-  const note = ui.phoneJustPaired ? "Phone paired. Remote access is on." : "Remote access is on. Paired phones can reconnect.";
+  const note = ui.phoneJustPaired
+    ? "Phone paired. Remote access is on."
+    : data.transport === "dumbpipe"
+      ? "Remote access is on. Scan the code to connect a phone."
+      : "Remote access is on. Paired phones can reconnect.";
   connectBody.appendChild(el("p", "dialog-note", note));
   connectBody.appendChild(connectQr(previousQr, "/api/connect/qr.svg", data.address || "running", "Reconnect a paired phone"));
   const devices = el("div", "connect-devices");
@@ -2640,7 +2646,7 @@ async function refreshConnect() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     let pairing = null;
-    if (data.enabled && !data.running) {
+    if (data.enabled && !data.running && data.transport === "tailcat") {
       const request = await fetch("/api/pair/status", { cache: "no-store" });
       if (request.ok) {
         pairing = await request.json();
