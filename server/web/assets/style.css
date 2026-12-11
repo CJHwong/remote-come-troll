@@ -1715,6 +1715,10 @@ body::-webkit-scrollbar,
   .thread {
     min-height: 52px;
   }
+
+  .composer-hint {
+    display: none;
+  }
 }
 
 #tools-toggle {
