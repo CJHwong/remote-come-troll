@@ -88,27 +88,19 @@ impl Default for AgentsConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ConnectConfig {
     pub enabled: bool,
-    pub transport: String,
     pub port: Option<u16>,
-    pub tailcat_path: String,
     pub pipe_path: String,
     pub pipe_identity: PathBuf,
-    pub key_path: PathBuf,
     pub allow: Vec<String>,
-    pub fixed_region: bool,
 }
 impl Default for ConnectConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            transport: "tailcat".into(),
             port: None,
-            tailcat_path: String::new(),
             pipe_path: String::new(),
             pipe_identity: "~/.config/remote-come-troll/dumbpipe.identity".into(),
-            key_path: "~/.config/remote-come-troll/rust-preview/tailcat.private.json".into(),
             allow: Vec::new(),
-            fixed_region: true,
         }
     }
 }
@@ -250,12 +242,11 @@ impl Config {
         routes
     }
     pub fn load(path: Option<&Path>) -> Result<Self, String> {
-        Self::load_with(path, None, None, &[])
+        Self::load_with(path, None, &[])
     }
     pub fn load_with(
         path: Option<&Path>,
         port: Option<u16>,
-        connect_key: Option<&Path>,
         profile_dirs: &[PathBuf],
     ) -> Result<Self, String> {
         let explicit = path.is_some();
@@ -269,14 +260,9 @@ impl Config {
             Err(e) if !explicit && e.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        config.resolve(port, connect_key, profile_dirs)
+        config.resolve(port, profile_dirs)
     }
-    fn resolve(
-        mut self,
-        port: Option<u16>,
-        connect_key: Option<&Path>,
-        profile_dirs: &[PathBuf],
-    ) -> Result<Self, String> {
+    fn resolve(mut self, port: Option<u16>, profile_dirs: &[PathBuf]) -> Result<Self, String> {
         let c = &mut self;
         if c.version != version() {
             return Err(format!("unsupported configuration version {}", c.version));
@@ -290,12 +276,8 @@ impl Config {
         {
             return Err("invalid server or forwarding port".into());
         }
-        if !matches!(c.connect.transport.as_str(), "tailcat" | "dumbpipe") {
-            return Err("connect.transport must be tailcat or dumbpipe".into());
-        }
         c.server.port = port.unwrap_or(c.server.port);
         c.connect.port = Some(c.server.port);
-        c.connect.key_path = expand(connect_key.unwrap_or(&c.connect.key_path))?;
         c.connect.pipe_identity = expand(&c.connect.pipe_identity)?;
         if !c.connect.pipe_path.is_empty() {
             c.connect.pipe_path = expand(Path::new(&c.connect.pipe_path))?

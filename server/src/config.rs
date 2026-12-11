@@ -13,8 +13,6 @@ pub struct Args {
     #[arg(long)]
     pub no_connect: bool,
     #[arg(long)]
-    pub connect_key: Option<PathBuf>,
-    #[arg(long)]
     pub profile_dir: Vec<PathBuf>,
     #[arg(long)]
     pub open: bool,

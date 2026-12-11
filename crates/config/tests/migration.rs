@@ -36,12 +36,6 @@ fn preview_preserves_alias_identity_commands_and_permissions() {
     plan.apply().unwrap();
     let config = Config::load(Some(&f.dest)).unwrap();
     assert_eq!(config.server.port, 8911);
-    assert!(
-        config
-            .connect
-            .key_path
-            .ends_with("test/rust-preview/key.json")
-    );
     assert_eq!(config.remote[0].event_host.as_deref(), Some("Office-Mac"));
     assert_eq!(
         config.routes()["Office-Mac"].events,
@@ -90,14 +84,12 @@ fn two_event_hosts_on_one_ssh_destination_are_not_arbitrarily_merged() {
 }
 
 #[test]
-fn cli_key_override_keeps_its_exact_path() {
+fn cli_port_override_wins_over_the_config() {
     let f = Setup::new();
     f.plan().apply().unwrap();
-    let key = PathBuf::from("/tmp/fixture-key");
-    let config = Config::load_with(Some(&f.dest), Some(9941), Some(&key), &[]).unwrap();
+    let config = Config::load_with(Some(&f.dest), Some(9941), &[]).unwrap();
     assert_eq!(config.server.port, 9941);
     assert_eq!(config.connect.port, Some(9941));
-    assert_eq!(config.connect.key_path, key);
 }
 
 #[test]
@@ -149,8 +141,7 @@ fn verbose_config_compacts_without_changing_commands_or_pairing_identity() {
         .agents
         .claude_config_dirs
         .push("~/.claude-ollama".into());
-    config.connect.key_path = "/tmp/custom/paired.key".into();
-    config.connect.allow = vec!["nodekey:fixture".into()];
+    config.connect.allow = vec!["a".repeat(64)];
     let mut remote = rc_troll_config::RemoteConfig {
         name: "office".into(),
         ssh: "office".into(),
@@ -180,7 +171,6 @@ fn verbose_config_compacts_without_changing_commands_or_pairing_identity() {
     assert!(text.contains("tmux = \"/opt/homebrew/bin/tmux\""));
     let loaded = Config::load(Some(&f.dest)).unwrap();
     assert_eq!(loaded.routes()["Office-Host"], route);
-    assert_eq!(loaded.connect.key_path, config.connect.key_path);
     assert_eq!(loaded.connect.allow, config.connect.allow);
     assert!(loaded.agents.infer_claude_profiles && loaded.remote[0].infer_codex_home);
     let again = f.plan();

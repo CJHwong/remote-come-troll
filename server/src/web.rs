@@ -2,7 +2,6 @@ use crate::{
     config::Config,
     connect::Connect,
     discovery::{Discovery, Session},
-    enrollment::Invite,
     error::{ApiError, Result},
     files, terminal,
     transcripts::Store,
@@ -37,14 +36,10 @@ use tower_http::compression::CompressionLayer;
 struct Assets;
 pub struct Sharing {
     pub connect: Connect,
-    invite: Option<Invite>,
 }
 impl Sharing {
     pub fn new(connect: Connect) -> Self {
-        Self {
-            connect,
-            invite: None,
-        }
+        Self { connect }
     }
     pub async fn reconfigure(
         &mut self,
@@ -79,38 +74,6 @@ impl Sharing {
             return Err(e.message);
         }
         self.connect = replacement;
-        self.invite = None;
-        Ok(())
-    }
-    fn info(&mut self) -> Value {
-        let v = self
-            .invite
-            .as_ref()
-            .map(|i| i.info())
-            .unwrap_or_else(|| json!({"state":"idle"}));
-        if v["state"] == "expired" {
-            self.invite = None;
-            json!({"state":"idle"})
-        } else {
-            v
-        }
-    }
-    async fn permitted(&mut self) -> Result<()> {
-        let s = self.connect.status().await;
-        if s["enabled"] != true {
-            return Err(ApiError::new(
-                403,
-                "pairing_disabled",
-                "Pairing is disabled by --no-connect.",
-            ));
-        }
-        if s["running"] == true {
-            return Err(ApiError::new(
-                403,
-                "pairing_disabled",
-                "Turn off remote access before pairing a phone.",
-            ));
-        }
         Ok(())
     }
 }
@@ -450,52 +413,6 @@ fn qr(data: &str) -> Result<Response> {
     )
         .into_response())
 }
-async fn pair(
-    State(a): State<Shared>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    Path(op): Path<String>,
-    h: HeaderMap,
-    method: axum::http::Method,
-    body: Bytes,
-) -> Result<Response> {
-    operator(&h, addr, true)?;
-    let mut s = a.sharing.lock().await;
-    s.permitted().await?;
-    let info = s.info();
-    match (method.as_str(), op.as_str()) {
-        ("GET", "status") => Ok(Json(info).into_response()),
-        ("GET", "qr.svg") if info["state"] == "ready" => qr(s.invite.as_ref().unwrap().uri()),
-        ("GET", "qr.svg") => Err(ApiError::new(
-            404,
-            "pairing",
-            "No phone invitation is waiting to be scanned.",
-        )),
-        ("POST", "start") => {
-            if info["state"] != "pending" && info["state"] != "ready" {
-                s.connect.preflight().await?;
-                s.invite = Some(Invite::start().await?)
-            }
-            Ok(Json(s.info()).into_response())
-        }
-        ("POST", "cancel") => {
-            s.invite = None;
-            Ok(Json(s.info()).into_response())
-        }
-        ("POST", "approve") => {
-            let data = object(&body)?;
-            let id = data["requestId"].as_str().unwrap_or("");
-            let key = s
-                .invite
-                .as_ref()
-                .ok_or_else(|| ApiError::new(409, "pairing", "No pending request."))?
-                .approval_key(id)?;
-            let uri = s.connect.enroll(&key).await?;
-            s.invite.as_ref().unwrap().finish(uri);
-            Ok(Json(json!({"state":"approved"})).into_response())
-        }
-        _ => Err(ApiError::new(405, "", "unsupported operation")),
-    }
-}
 async fn connect(
     State(a): State<Shared>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -516,28 +433,9 @@ async fn connect(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ApiError::new(404, "connect", "Remote access is not running"))?);
         }
-        ("POST", "stop") => {
-            s.invite = None;
-            s.connect.stop().await?
-        }
-        ("POST", "start" | "rotate") => {
-            if s.info()["state"]
-                .as_str()
-                .is_some_and(|v| matches!(v, "ready" | "pending"))
-            {
-                return Err(ApiError::new(
-                    409,
-                    "pairing",
-                    "Finish or cancel phone pairing first.",
-                ));
-            }
-            if op == "start" {
-                s.connect.start().await?
-            } else {
-                s.invite = None;
-                s.connect.rotate().await?
-            }
-        }
+        ("POST", "stop") => s.connect.stop().await?,
+        ("POST", "start") => s.connect.start().await?,
+        ("POST", "rotate") => s.connect.rotate().await?,
         _ => return Err(ApiError::new(405, "", "unsupported operation")),
     };
     Ok(Json(v).into_response())
@@ -598,7 +496,6 @@ pub fn router(a: Shared) -> Router {
             get(session_get).post(session_post),
         )
         .route("/api/connect/{op}", post(connect).get(connect))
-        .route("/api/pair/{op}", post(pair).get(pair))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(headers))

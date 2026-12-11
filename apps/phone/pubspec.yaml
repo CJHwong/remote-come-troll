@@ -1,5 +1,5 @@
 name: remote_come_troll_phone
-description: A phone shell for Remote Come Troll over tailcat or dumbpipe.
+description: A phone shell for Remote Come Troll over dumbpipe.
 publish_to: 'none'
 
 version: 0.1.0+1

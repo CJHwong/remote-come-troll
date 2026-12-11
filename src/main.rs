@@ -72,7 +72,7 @@ fn menu(args: Menu) -> Result<(), String> {
     if let Some(action) = args.login_item.as_deref() {
         return agent_stat_macos::login_item(Some(action));
     }
-    let config = rc_troll_config::Config::load_with(args.config.as_deref(), args.port, None, &[])?;
+    let config = rc_troll_config::Config::load_with(args.config.as_deref(), args.port, &[])?;
     agent_stat_macos::configure(&config);
     if args.snapshot {
         agent_stat_macos::snapshot();

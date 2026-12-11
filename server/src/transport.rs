@@ -70,7 +70,7 @@ pub fn local_program(name: &str) -> Option<PathBuf> {
             .unwrap_or_else(|| PathBuf::from(name));
         return file(&path).then_some(path);
     }
-    let dirs: Vec<PathBuf> = if matches!(name, "tmux" | "claude" | "codex" | "tailcat") {
+    let dirs: Vec<PathBuf> = if matches!(name, "tmux" | "claude" | "codex") {
         env::split_paths(&local_path()).collect()
     } else {
         env::var_os("PATH")

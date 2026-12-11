@@ -337,8 +337,6 @@ pub(super) fn normalize_for_merge(table: &mut Table) -> Result<(), String> {
             ("agents", "discovery_ttl"),
             ("agents", "transcript_idle_interval"),
             ("connect", "allow"),
-            ("connect", "fixed_region"),
-            ("connect", "tailcat_path"),
             ("safety", "extra_roots"),
             ("safety", "max_file_bytes"),
             ("safety", "max_image_bytes"),

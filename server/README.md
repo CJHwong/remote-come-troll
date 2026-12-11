@@ -17,7 +17,7 @@ The running server watches the configuration file. Removing the default file res
 The server uses tmux for terminal operations and OpenSSH for configured hosts.
 It uses the live process registry and Agent Board events for discovery. Claude
 status checks can still call the CLI. Remote file reads use Python 3 on the SSH
-host, as in the existing deployment. Phone access uses the installed Tailcat binary.
+host, as in the existing deployment. Phone access uses the bundled rc-troll-pipe helper.
 
 ## Crates
 
@@ -40,7 +40,7 @@ host, as in the existing deployment. Phone access uses the installed Tailcat bin
 One run on an M1 Pro with the same configuration and selected remote session.
 Each server started as a fresh process on a separate loopback port. Each phase
 lasted 24 seconds. The client consumed the same server-sent event stream as the
-phone. Tailcat was disabled for this measurement.
+phone. Remote access was disabled for this measurement.
 
 | Workload | Python CPU | Rust CPU | Python memory | Rust memory | Python commands | Rust commands |
 |---|---:|---:|---:|---:|---:|---:|

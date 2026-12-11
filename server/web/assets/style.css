@@ -2163,13 +2163,6 @@ body::-webkit-scrollbar,
   overflow-wrap: anywhere;
 }
 
-.pair-fingerprint {
-  display: block;
-  margin-block: 12px;
-  font: 600 1.2rem var(--font-mono);
-  letter-spacing: 0.08em;
-}
-
 .qr-wrap {
   display: grid;
   place-items: center;

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
-import 'enrollment.dart';
 import 'pairing.dart';
 
 class ScannerPage extends StatefulWidget {
@@ -22,9 +21,7 @@ class _ScannerPageState extends State<ScannerPage> {
     if (_handled) return;
     for (final barcode in capture.barcodes) {
       final raw = barcode.rawValue;
-      if (raw == null ||
-          (Pairing.parse(raw) == null &&
-              EnrollmentInvitation.parse(raw) == null)) {
+      if (raw == null || Pairing.parse(raw) == null) {
         continue;
       }
       _handled = true;

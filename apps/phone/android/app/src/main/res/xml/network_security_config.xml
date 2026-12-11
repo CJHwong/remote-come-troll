@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- The page is reached through the tailcat listener on the phone's own
+    <!-- The page is reached through the pipe listener on the phone's own
          loopback port. Nothing else in this app speaks cleartext. -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>

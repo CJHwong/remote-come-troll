@@ -26,7 +26,7 @@ Future<bool> probePage(
   }
 }
 
-/// Tailcat can accept a local connection before its remote peer is ready.
+/// The local listener can accept before the remote peer answers.
 Future<bool> waitForPage(int port, {required bool Function() current}) async {
   const budget = Duration(seconds: 30);
   const attempt = Duration(seconds: 4);

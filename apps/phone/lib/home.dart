@@ -6,8 +6,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'browser_page.dart';
 import 'palette.dart';
-import 'enrollment.dart';
-import 'enrollment_page.dart';
 import 'pairing.dart';
 import 'probe.dart';
 import 'scanner.dart';
@@ -27,7 +25,6 @@ class _HomePageState extends State<HomePage> {
   static const _storage = FlutterSecureStorage();
   static const _key = 'pairing';
 
-  late final TailcatTransport _tailcat = TailcatTransport();
   late final DumbpipeTransport _dumbpipe = DumbpipeTransport();
   int _connectionVersion = 0;
   Pairing? _pairing;
@@ -35,7 +32,7 @@ class _HomePageState extends State<HomePage> {
   bool _busy = false;
   bool _connected = false;
   String _problem = '';
-  final TextEditingController _debugAddr = TextEditingController();
+  final TextEditingController _debugTicket = TextEditingController();
   final TextEditingController _debugPort = TextEditingController(text: '8787');
 
   @override
@@ -44,41 +41,7 @@ class _HomePageState extends State<HomePage> {
     _load();
   }
 
-  PipeTransport _pipeFor(Pairing pairing) =>
-      widget.transport ?? (pairing.dumbpipe ? _dumbpipe : _tailcat);
-
-  String _address(Pairing pairing) =>
-      pairing.dumbpipe ? pairing.ticket : pairing.addr;
-
-  Future<void> _stopAll() async {
-    await _tailcat.stop();
-    await _dumbpipe.stop();
-    if (widget.transport != null) await widget.transport!.stop();
-  }
-
-  Future<void> _showDeviceKey(TailcatTransport transport) async {
-    String message;
-    try {
-      message = await transport.deviceKey();
-    } catch (error) {
-      debugPrint('Could not get the device public key: $error');
-      message = 'Could not get the device public key.';
-    }
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Device public key'),
-        content: SelectableText(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(MaterialLocalizations.of(context).closeButtonLabel),
-          ),
-        ],
-      ),
-    );
-  }
+  PipeTransport get _pipe => widget.transport ?? _dumbpipe;
 
   Future<void> _load() async {
     Pairing? pairing;
@@ -106,7 +69,7 @@ class _HomePageState extends State<HomePage> {
       _problem = '';
     });
     try {
-      await _pipeFor(pairing).start(_address(pairing), pairing.port);
+      await _pipe.start(pairing.ticket, pairing.port);
       if (!_current(version)) return;
       final reachable =
           await (widget.probe?.call(pairing.port) ??
@@ -120,7 +83,7 @@ class _HomePageState extends State<HomePage> {
     } catch (error) {
       if (!_current(version)) return;
       if (kDebugMode) debugPrint('Connect failed: $error');
-      await _stopAll();
+      await _pipe.stop();
       if (!_current(version)) return;
       setState(() {
         _connected = false;
@@ -138,8 +101,7 @@ class _HomePageState extends State<HomePage> {
       MaterialPageRoute(
         builder: (_) => BrowserPage(
           port: pairing.port,
-          restart: () =>
-              _pipeFor(pairing).start(_address(pairing), pairing.port),
+          restart: () => _pipe.start(pairing.ticket, pairing.port),
         ),
       ),
     );
@@ -147,7 +109,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _lost() async {
-    await _stopAll();
+    await _pipe.stop();
     if (!mounted) return;
     setState(() {
       _connected = false;
@@ -190,24 +152,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _acceptCode(String raw) async {
-    Pairing? pairing = Pairing.parse(raw);
+    final pairing = Pairing.parse(raw);
     if (pairing == null) {
-      final invite = EnrollmentInvitation.parse(raw);
-      if (invite == null) {
-        setState(() => _problem = 'Enter a valid pairing link for this app.');
-        return;
-      }
-      pairing = await Navigator.of(context).push<Pairing>(
-        MaterialPageRoute(
-          builder: (_) =>
-              EnrollmentPage(
-                invite: invite,
-                deviceKey: (widget.transport ?? _tailcat).deviceKey,
-              ),
-        ),
-      );
+      setState(() => _problem = 'Enter a valid pairing link for this app.');
+      return;
     }
-    if (!mounted || pairing == null) return;
+    if (!mounted) return;
     await _storage.write(key: _key, value: pairing.toUri());
     if (!mounted) return;
     setState(() => _pairing = pairing);
@@ -222,7 +172,7 @@ class _HomePageState extends State<HomePage> {
       _connected = false;
       _problem = '';
     });
-    await _stopAll();
+    await _pipe.stop();
     await _storage.delete(key: _key);
   }
 
@@ -239,8 +189,8 @@ class _HomePageState extends State<HomePage> {
       scheme: 'remote-come-troll',
       host: 'pair',
       queryParameters: {
-        'v': '1',
-        'addr': _debugAddr.text.trim(),
+        'v': '3',
+        'ticket': _debugTicket.text.trim(),
         'port': _debugPort.text.trim(),
       },
     ).toString();
@@ -255,8 +205,8 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _connectionVersion++;
-    _stopAll();
-    _debugAddr.dispose();
+    _pipe.stop();
+    _debugTicket.dispose();
     _debugPort.dispose();
     super.dispose();
   }
@@ -264,7 +214,6 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final pairing = _pairing;
-    final transport = widget.transport ?? _tailcat;
     final theme = Theme.of(context);
     if (_loading) {
       return Scaffold(
@@ -349,20 +298,13 @@ class _HomePageState extends State<HomePage> {
                 onPressed: _busy ? null : _paste,
                 child: Text('Paste pairing link'),
               ),
-              if (transport is TailcatTransport)
-                TextButton(
-                  onPressed: _busy ? null : () => _showDeviceKey(transport),
-                  child: const Text('Device public key'),
-                ),
               if (kDebugMode) ...[
                 const SizedBox(height: 40),
                 const Divider(height: 1, color: line),
                 const SizedBox(height: 20),
                 TextField(
-                  controller: _debugAddr,
-                  decoration: const InputDecoration(
-                    labelText: 'Address (debug)',
-                  ),
+                  controller: _debugTicket,
+                  decoration: const InputDecoration(labelText: 'Ticket (debug)'),
                 ),
                 const SizedBox(height: 8),
                 TextField(

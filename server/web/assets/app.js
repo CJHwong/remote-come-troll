@@ -34,7 +34,6 @@ const state = {
   remoteErrors: {},
   remoteLoading: [],
   connect: null,
-  pairing: null,
 };
 
 const ui = {
@@ -55,8 +54,6 @@ const ui = {
   connectOpen: false,
   connectRevision: 0,
   connectView: "",
-  pairingBusy: false,
-  phoneJustPaired: false,
   rotateOpen: false,
   connectTimer: null,
   revealed: false,
@@ -2487,7 +2484,6 @@ async function connectAction(action, button) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     state.connect = data;
-    state.pairing = null;
     renderConnect();
     if (action !== "stop" && !data.running) throw new Error(data.error || "Remote access did not start.");
     toast(
@@ -2507,34 +2503,6 @@ async function connectAction(action, button) {
   }
 }
 
-async function pairAction(action, requestId) {
-  if (ui.pairingBusy) return;
-  ui.pairingBusy = true;
-  ui.connectRevision++;
-  connectBody.querySelectorAll("button").forEach((button) => { button.disabled = true; });
-  try {
-    const options = { method: "POST", headers: { "Content-Type": "application/json" } };
-    options.body = JSON.stringify(requestId ? { requestId } : {});
-    const response = await fetch(`/api/pair/${action}`, options);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Pairing failed.");
-    ui.phoneJustPaired = action === "approve";
-  } catch (error) {
-    toast(error.message || "Pairing failed.", "negative");
-  } finally {
-    ui.pairingBusy = false;
-    ui.connectView = "";
-    await refreshConnect();
-    renderConnect();
-  }
-}
-
-function pairingButton(label, action, variant = "", requestId = null) {
-  const button = actionButton(label, variant);
-  button.addEventListener("click", () => pairAction(action, requestId));
-  return button;
-}
-
 function connectQr(previous, endpoint, identity, description) {
   const wrap = el("div", "qr-wrap");
   const card = el("div", "qr-card");
@@ -2549,47 +2517,19 @@ function connectQr(previous, endpoint, identity, description) {
   return wrap;
 }
 
-function renderStoppedConnect(data, previousQr) {
-  const pairing = state.pairing || {};
+function renderStoppedConnect() {
   const actions = el("div", "actions");
-  if (pairing.state === "ready") {
-    connectBody.append(
-      el("p", "dialog-note", "Connect your phone to the same network and scan this code with Remote Come Troll."),
-      connectQr(previousQr, "/api/pair/qr.svg", `enroll-${pairing.invitationId}`, "Scan to pair this phone"),
-    );
-    actions.appendChild(pairingButton("Cancel", "cancel"));
-  } else if (pairing.state === "pending") {
-    connectBody.append(
-      el("p", "dialog-note", `Allow ${pairing.label || "this phone"} if this code matches the one on your phone.`),
-      el("code", "pair-fingerprint", pairing.fingerprint),
-    );
-    actions.append(pairingButton("Allow this phone", "approve", "btn-primary", pairing.requestId),
-      pairingButton("Cancel", "cancel"));
-  } else {
-    connectBody.appendChild(el("p", "dialog-note", "Remote access is off."));
-    if (data.canStart) {
-      const start = actionButton("Turn on remote access", "btn-primary");
-      start.addEventListener("click", () => connectAction("start", start));
-      actions.appendChild(start);
-    }
-    if (data.transport === "tailcat") {
-      if (pairing.state === "unavailable") {
-        connectBody.appendChild(el("p", "dialog-note", pairing.message));
-      } else {
-        actions.appendChild(pairingButton("Pair a phone", "start", data.hasAllowedDevices ? "" : "btn-primary"));
-      }
-    }
-  }
+  connectBody.appendChild(el("p", "dialog-note", "Remote access is off."));
+  const start = actionButton("Turn on remote access", "btn-primary");
+  start.addEventListener("click", () => connectAction("start", start));
+  actions.appendChild(start);
   connectBody.appendChild(actions);
 }
 
 function renderConnect() {
   if (!ui.connectOpen) return;
   const data = state.connect;
-  const pairing = state.pairing;
-  // Keep focus on the approval button while polling the same request.
-  const view = JSON.stringify([data?.enabled, data?.running, data?.transport, data?.canStart, data?.hasAllowedDevices, data?.error,
-    data?.address, pairing?.state, pairing?.invitationId, pairing?.requestId, pairing?.fingerprint]);
+  const view = JSON.stringify([data?.enabled, data?.running, data?.error, data?.address]);
   if (ui.connectView === view) return;
   ui.connectView = view;
   const previousQr = connectBody.querySelector(".qr-card img");
@@ -2609,17 +2549,11 @@ function renderConnect() {
   }
 
   if (!data.running) {
-    ui.phoneJustPaired = false;
-    renderStoppedConnect(data, previousQr);
+    renderStoppedConnect();
     return;
   }
 
-  const note = ui.phoneJustPaired
-    ? "Phone paired. Remote access is on."
-    : data.transport === "dumbpipe"
-      ? "Remote access is on. Scan the code to connect a phone."
-      : "Remote access is on. Paired phones can reconnect.";
-  connectBody.appendChild(el("p", "dialog-note", note));
+  connectBody.appendChild(el("p", "dialog-note", "Remote access is on. Scan the code to connect a phone."));
   connectBody.appendChild(connectQr(previousQr, "/api/connect/qr.svg", data.address || "running", "Reconnect a paired phone"));
   const devices = el("div", "connect-devices");
   devices.id = "connect-devices";
@@ -2639,27 +2573,14 @@ function renderConnect() {
 }
 
 async function refreshConnect() {
-  if (ui.pairingBusy || !ui.connectOpen) return;
+  if (!ui.connectOpen) return;
   const revision = ++ui.connectRevision;
   try {
     const response = await fetch("/api/connect/status", { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    let pairing = null;
-    if (data.enabled && !data.running && data.transport === "tailcat") {
-      const request = await fetch("/api/pair/status", { cache: "no-store" });
-      if (request.ok) {
-        pairing = await request.json();
-      } else {
-        const message = request.status === 404
-          ? "Restart Remote Come Troll to load phone pairing."
-          : "Open Connect on this computer to pair a phone.";
-        pairing = { state: "unavailable", message };
-      }
-    }
     if (revision !== ui.connectRevision || !ui.connectOpen) return;
     state.connect = data;
-    state.pairing = pairing;
     renderConnect();
     renderConnectDevices(data.devices);
   } catch {
@@ -2686,8 +2607,6 @@ async function openConnect() {
   ui.connectOpen = true;
   ui.connectView = "";
   state.connect = null;
-  state.pairing = null;
-  ui.phoneJustPaired = false;
   openDialog("connect");
   connectBody.innerHTML = `<p class="dialog-note">Reading connection state...</p>`;
   await refreshConnect();

@@ -191,7 +191,6 @@ impl Sources {
         let config = rc_troll_config::Config::load_with(
             options.config.as_deref(),
             options.port_override,
-            None,
             &[],
         )?;
         let old = crate::settings().ok_or("Missing menu settings")?;

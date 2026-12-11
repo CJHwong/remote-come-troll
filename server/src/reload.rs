@@ -11,12 +11,7 @@ use tokio::{
 };
 
 pub(super) fn load(args: &Args) -> Result<Config, String> {
-    Config::load_with(
-        args.config.as_deref(),
-        args.port,
-        args.connect_key.as_deref(),
-        &args.profile_dir,
-    )
+    Config::load_with(args.config.as_deref(), args.port, &args.profile_dir)
 }
 
 pub(super) async fn bind(config: &Config) -> Result<TcpListener, String> {
@@ -212,23 +207,20 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
     #[tokio::test]
-    async fn transport_changes_preserve_manual_mode_and_recover_when_replacement_exits() {
+    async fn share_changes_preserve_manual_mode_and_recover_when_replacement_exits() {
         let root = std::env::temp_dir().join(format!("rct-sharing-{:016x}", rand::random::<u64>()));
         fs::create_dir(&root).unwrap();
-        let identity = root.join("private");
-        script(&identity, "test-only");
+        let identity = root.join("identity");
+        fs::write(&identity, "a".repeat(64)).unwrap();
         fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
-        let good = root.join("tailcat");
+        let good = root.join("pipe");
         let broken = root.join("broken");
-        script(
-            &good,
-            "#!/bin/sh\necho '{\"listenAddr\":\"fixture\"}'\nexec sleep 40\n",
-        );
+        script(&good, "#!/bin/sh\necho endpointfixture\nexec sleep 40\n");
         script(&broken, "#!/bin/sh\nexit 1\n");
         let mut cfg = Config::default();
-        cfg.connect.tailcat_path = good.to_string_lossy().into_owned();
-        cfg.connect.key_path = identity;
-        cfg.connect.allow = vec![format!("nodekey:{}", "a".repeat(64))];
+        cfg.connect.pipe_path = good.to_string_lossy().into_owned();
+        cfg.connect.pipe_identity = identity;
+        cfg.connect.allow = vec!["a".repeat(64)];
         let mut sharing = Sharing::new(Connect::new(&cfg, true));
         sharing.connect.start().await.unwrap();
         let mut routine = cfg.clone();
@@ -236,14 +228,14 @@ mod tests {
         sharing.reconfigure(&cfg, &routine, true).await.unwrap();
         assert!(sharing.connect.running());
         let mut invalid = cfg.clone();
-        invalid.connect.tailcat_path = broken.to_string_lossy().into_owned();
+        invalid.connect.pipe_path = broken.to_string_lossy().into_owned();
         assert!(sharing.reconfigure(&routine, &invalid, true).await.is_err());
-        assert_eq!(sharing.connect.status().await["address"], "fixture");
+        assert_eq!(sharing.connect.status().await["address"], "endpointfixture");
         sharing.connect.stop().await.unwrap();
         let mut disabled = routine.clone();
-        disabled.connect.fixed_region = !disabled.connect.fixed_region;
+        disabled.connect.allow = vec!["b".repeat(64)];
         sharing
-            .reconfigure(&routine, &disabled, true)
+            .reconfigure(&routine, &disabled, false)
             .await
             .unwrap();
         assert!(!sharing.connect.running());

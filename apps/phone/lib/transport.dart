@@ -8,8 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 abstract class PipeTransport {
-  Future<String> deviceKey();
-  Future<void> start(String addr, int port);
+  Future<void> start(String ticket, int port);
   Future<void> stop();
   bool get running;
   String? get error;
@@ -22,83 +21,6 @@ class TransportError implements Exception {
 
   @override
   String toString() => message;
-}
-
-class TailcatTransport implements PipeTransport {
-  static const MethodChannel _channel = MethodChannel(
-    'remote_come_troll/tailcat',
-  );
-
-  bool _running = false;
-  String? _error;
-
-  @override
-  bool get running => _running;
-
-  @override
-  String? get error => _error;
-
-  @override
-  Future<String> deviceKey() async {
-    final key = await _channel.invokeMethod<String>('deviceKey');
-    if (key == null || key.isEmpty) {
-      throw TransportError('Could not get the device public key.');
-    }
-    return key;
-  }
-
-  @override
-  Future<void> start(String addr, int port) async {
-    await stop();
-    _error = null;
-    try {
-      final started = await _channel.invokeMethod<bool>('start', {
-        'addr': addr,
-        'port': port,
-      });
-      if (started != true) {
-        throw TransportError('tailcat did not start.');
-      }
-    } on PlatformException catch (error) {
-      throw TransportError(error.message ?? 'tailcat did not start.');
-    }
-    _running = true;
-    try {
-      await _waitForPort(port);
-    } catch (error) {
-      await stop();
-      _error = '$error';
-      rethrow;
-    }
-  }
-
-  Future<void> _waitForPort(int port) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 8));
-    while (DateTime.now().isBefore(deadline)) {
-      try {
-        final socket = await Socket.connect(
-          InternetAddress.loopbackIPv4,
-          port,
-          timeout: const Duration(seconds: 1),
-        );
-        socket.destroy();
-        return;
-      } on SocketException {
-        await Future<void>.delayed(const Duration(milliseconds: 250));
-      }
-    }
-    throw TransportError('The tailcat forward did not open port $port.');
-  }
-
-  @override
-  Future<void> stop() async {
-    _running = false;
-    try {
-      await _channel.invokeMethod<void>('stop');
-    } on PlatformException {
-      // The activity may already be gone; the process is gone with it.
-    }
-  }
 }
 
 /// The dumbpipe transport runs iroh inside this process. A standalone process
@@ -159,7 +81,6 @@ class DumbpipeTransport implements PipeTransport {
     );
   }
 
-  @override
   Future<String> deviceKey() async {
     await _load();
     final identity = await _identity();
@@ -177,7 +98,7 @@ class DumbpipeTransport implements PipeTransport {
   }
 
   @override
-  Future<void> start(String address, int port) async {
+  Future<void> start(String ticketText, int port) async {
     final generation = ++_generation;
     _stopCurrent();
     _error = null;
@@ -185,7 +106,7 @@ class DumbpipeTransport implements PipeTransport {
     if (generation != _generation) return;
     final identity = await _identity();
     if (generation != _generation) return;
-    final ticket = address.toNativeUtf8();
+    final ticket = ticketText.toNativeUtf8();
     final secret = identity.toNativeUtf8();
     try {
       final code = _start!(ticket, port, secret);

@@ -2,7 +2,6 @@
 mod config;
 mod connect;
 mod discovery;
-mod enrollment;
 mod error;
 mod files;
 mod reload;

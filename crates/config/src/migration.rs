@@ -74,29 +74,13 @@ impl Input {
 pub(super) fn parse_document(text: &str, path: &Path) -> Result<Table, String> {
     let mut table: Table =
         toml::from_str(text).map_err(|e| format!("{}: {}", path.display(), e.message()))?;
-    if !table.contains_key("version") && !table.contains_key("remotes") {
-        // The prior Rust server inserted rust-preview beside the configured key. Record its
-        // effective path explicitly, including for a legacy server with no [connect] section.
-        let connect = table
-            .entry("connect")
-            .or_insert(Value::Table(Table::new()))
-            .as_table_mut()
-            .ok_or("invalid [connect] table")?;
-        let key = connect
-            .get("key_path")
-            .map(|v| v.as_str().ok_or("invalid connect.key_path"))
-            .transpose()?
-            .unwrap_or("~/.config/remote-come-troll/tailcat.private.json");
-        let path = Path::new(key);
-        let resolved = path
-            .parent()
-            .ok_or("invalid connect.key_path")?
-            .join("rust-preview")
-            .join(path.file_name().ok_or("invalid connect.key_path")?);
-        connect.insert(
-            "key_path".into(),
-            Value::String(resolved.to_str().ok_or("invalid connect.key_path")?.into()),
-        );
+    // Configs written for the removed tailcat transport keep these keys. Drop
+    // them before decoding, so an upgrade does not fail on an old file.
+    if let Some(connect) = table.get_mut("connect").and_then(Value::as_table_mut) {
+        connect.remove("transport");
+        connect.remove("tailcat_path");
+        connect.remove("key_path");
+        connect.remove("fixed_region");
     }
     Ok(table)
 }
@@ -161,10 +145,10 @@ impl Migration {
             ));
             import_routes(&mut config, legacy, &mut conflicts);
         }
-        let resolved = config.clone().resolve(None, None, &[])?;
+        let resolved = config.clone().resolve(None, &[])?;
         changes.push(format!(
-            "Identity file: {}",
-            resolved.connect.key_path.display()
+            "Remote identity: {}",
+            resolved.connect.pipe_identity.display()
         ));
         for remote in &config.remote {
             if remote.route.is_some() {

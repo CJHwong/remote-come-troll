@@ -94,7 +94,7 @@ Use `--shared` when installing or upgrading it to share one renderer across each
 Follow [your first sidebar session](tmux/docs/tutorial.md) to build, install, and try it.
 Shared hooks are optional when you do not need agent status dots.
 
-See the [server guide](server/README.md) for server options and dependencies. The [phone app](apps/phone/README.md) uses the existing Tailcat protocol.
+See the [server guide](server/README.md) for server options and dependencies. The [phone app](apps/phone/README.md) connects with a dumbpipe ticket.
 
 ## Documentation
 
