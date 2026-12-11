@@ -118,12 +118,10 @@ impl Connect {
             .mode(0o700)
             .create(parent)
             .map_err(|e| error(e.to_string()))?;
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
         match fs::symlink_metadata(&self.pipe_identity) {
-            Ok(meta)
-                if !meta.is_file()
-                    || meta.uid() != unsafe { libc::getuid() }
-                    || meta.mode() & 0o077 != 0 =>
-            {
+            Ok(meta) if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 => {
                 Err(error(format!(
                     "{} must be owner-only; run chmod 600 on it",
                     self.pipe_identity.display()
@@ -133,6 +131,7 @@ impl Connect {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let path = CString::new(parent.as_os_str().as_bytes())
                     .map_err(|_| error("invalid identity directory"))?;
+                // SAFETY: path is a valid null-terminated C string.
                 if unsafe { libc::access(path.as_ptr(), libc::W_OK) } != 0 {
                     return Err(error(format!("{} is not writable", parent.display())));
                 }
@@ -301,6 +300,7 @@ impl Connect {
                 .is_none()
         {
             if let Some(pid) = child.id() {
+                // SAFETY: the pid came from a live child and SIGTERM has no memory preconditions.
                 unsafe { libc::kill(pid as i32, libc::SIGTERM) };
             }
             match timeout(Duration::from_secs(4), child.wait()).await {

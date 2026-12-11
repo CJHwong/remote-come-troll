@@ -1,3 +1,4 @@
+#![warn(clippy::undocumented_unsafe_blocks)]
 //! The phone side of a dumbpipe connection, in this process.
 //!
 //! A standalone dumbpipe process aborts on Android because iroh needs the Java
@@ -45,6 +46,7 @@ pub unsafe extern "C" fn rct_pipe_device_key(secret: *const c_char, output: *mut
     if secret.is_null() || output.is_null() {
         return -1;
     }
+    // SAFETY: the caller passes a null-terminated string for this call.
     let Ok(secret) = (unsafe { CStr::from_ptr(secret) }).to_str() else {
         return -2;
     };
@@ -55,6 +57,7 @@ pub unsafe extern "C" fn rct_pipe_device_key(secret: *const c_char, output: *mut
     if key.len() != 64 {
         return -3;
     }
+    // SAFETY: the output holds 64 bytes, the key is 64 bytes, and they do not overlap.
     unsafe { std::ptr::copy_nonoverlapping(key.as_ptr(), output, key.len()) };
     0
 }
@@ -79,6 +82,7 @@ pub extern "system" fn Java_com_hoss_remote_1come_1troll_1phone_MainActivity_nat
         // other threads, so keep a global reference for the process lifetime.
         let context_ptr = global.as_raw() as *mut c_void;
         std::mem::forget(global);
+        // SAFETY: both pointers come from the Java VM and a global reference that lives for the process.
         unsafe {
             ndk_context::initialize_android_context(
                 vm.get_java_vm_pointer() as *mut c_void,
@@ -103,12 +107,14 @@ pub unsafe extern "C" fn rct_pipe_start(
     if ticket.is_null() || secret.is_null() {
         return -1;
     }
+    // SAFETY: the caller passes a null-terminated ticket string.
     let Ok(text) = (unsafe { CStr::from_ptr(ticket) }).to_str() else {
         return -2;
     };
     let Ok(ticket) = text.parse::<EndpointTicket>() else {
         return -3;
     };
+    // SAFETY: the caller passes a null-terminated secret string.
     let Ok(secret_text) = (unsafe { CStr::from_ptr(secret) }).to_str() else {
         return -6;
     };

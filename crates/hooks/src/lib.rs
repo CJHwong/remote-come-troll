@@ -1,3 +1,4 @@
+#![warn(clippy::undocumented_unsafe_blocks)]
 //! The hook response stays independent of storage failures. The orchestrator end bridge reports failures.
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -46,9 +47,11 @@ fn clock() -> io::Result<(i64, String)> {
         .map_err(io::Error::other)?
         .as_secs() as libc::time_t;
     let mut tm = std::mem::MaybeUninit::uninit();
+    // SAFETY: now and the MaybeUninit pointer are valid for the call.
     if unsafe { libc::localtime_r(&now, tm.as_mut_ptr()) }.is_null() {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: localtime_r returned a non-null pointer, so tm is initialized.
     let tm = unsafe { tm.assume_init() };
     Ok((
         now as i64,
@@ -63,9 +66,11 @@ fn clock() -> io::Result<(i64, String)> {
 
 fn hostname() -> io::Result<String> {
     let mut buffer = [0; 256];
+    // SAFETY: buffer is writable and its length is passed to the call.
     if unsafe { libc::gethostname(buffer.as_mut_ptr(), buffer.len() - 1) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: gethostname wrote a null-terminated name into buffer.
     let full = unsafe { CStr::from_ptr(buffer.as_ptr()) }
         .to_str()
         .map_err(io::Error::other)?;
@@ -211,11 +216,11 @@ fn profile_metadata(
     let home = configured
         .clone()
         .or_else(|| variable("HOME").map(|p| Path::new(&p).join(default)));
-    let Some(root) = home.filter(|p| {
-        p.is_absolute()
-            && p.metadata()
-                .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() })
-    }) else {
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let Some(root) = home
+        .filter(|p| p.is_absolute() && p.metadata().is_ok_and(|m| m.is_dir() && m.uid() == euid))
+    else {
         return (None, None);
     };
     let transcript = transcript
@@ -256,10 +261,7 @@ fn profile_metadata(
             let contained = data_root
                 .zip(p.canonicalize().ok())
                 .is_some_and(|(root, p)| p.starts_with(root));
-            layout
-                && contained
-                && p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.uid() == unsafe { libc::geteuid() })
+            layout && contained && p.metadata().is_ok_and(|m| m.is_file() && m.uid() == euid)
         })
         .map(Path::to_path_buf);
     (configured.map(|_| root), transcript)
@@ -316,8 +318,9 @@ fn capture(agent: &str, input: impl Read) -> io::Result<()> {
     let payload = serde_json::from_reader::<_, Payload>(BufReader::new(input))?;
     let (ts, day) = clock()?;
     // A non-exec wrapper supplies the agent PID. A direct hook uses its actual parent.
-    let pid = variable("AGENT_HOOK_AGENT_PID")
-        .map_or_else(|| unsafe { libc::getppid() }, |s| s.parse().unwrap_or(0));
+    // SAFETY: getppid has no preconditions.
+    let parent = unsafe { libc::getppid() };
+    let pid = variable("AGENT_HOOK_AGENT_PID").map_or_else(|| parent, |s| s.parse().unwrap_or(0));
     if let Some(record) = hook_record(agent, payload, ts, pid) {
         append(&state_directory()?, &hostname()?, &day, &record)?;
     }

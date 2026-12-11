@@ -17,8 +17,9 @@ pub(super) fn profile_name(home: &Path) -> &str {
     }
 }
 fn mine(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|m| m.uid() == unsafe { libc::geteuid() })
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    path.metadata().is_ok_and(|m| m.uid() == euid)
 }
 pub(super) fn owned_file(root: &Path, file: &Path) -> Option<PathBuf> {
     let base = fs::canonicalize(root).ok()?;

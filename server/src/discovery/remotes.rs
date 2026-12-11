@@ -149,7 +149,8 @@ impl Remote {
             }
         }
         let cache_titles = if synced {
-            std::fs::read(cache.join("titles.json"))
+            tokio::fs::read(cache.join("titles.json"))
+                .await
                 .ok()
                 .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
         } else {

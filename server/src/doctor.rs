@@ -56,10 +56,12 @@ pub fn run(config_path: Option<&Path>, port: Option<u16>) -> Result<(), String> 
     report!(writable(&logs), "logs", format!("{}", logs.display()));
 
     let identity = &config.connect.pipe_identity;
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
     match fs::symlink_metadata(identity) {
         Ok(meta) => {
             use std::os::unix::fs::MetadataExt;
-            let owner = meta.uid() == unsafe { libc::getuid() };
+            let owner = meta.uid() == uid;
             report!(
                 meta.is_file() && owner && meta.mode() & 0o077 == 0,
                 "identity",

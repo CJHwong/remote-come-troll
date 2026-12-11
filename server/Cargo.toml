@@ -38,3 +38,6 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

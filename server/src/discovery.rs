@@ -550,9 +550,11 @@ fn children(dir: &Path) -> Vec<PathBuf> {
 }
 fn hostname() -> String {
     let mut data = [0i8; 256];
+    // SAFETY: data is writable and its length is passed to the call.
     if unsafe { libc::gethostname(data.as_mut_ptr(), 255) } != 0 {
         return "".into();
     }
+    // SAFETY: gethostname wrote a null-terminated name into data.
     unsafe { CStr::from_ptr(data.as_ptr()) }
         .to_string_lossy()
         .trim_end_matches(".local")

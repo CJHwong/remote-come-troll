@@ -1,3 +1,4 @@
+#![warn(clippy::undocumented_unsafe_blocks)]
 //! Remote Come Troll, standalone server.
 mod config;
 mod connect;
@@ -87,11 +88,18 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
         } else {
             "xdg-open"
         };
-        tokio::process::Command::new(bin)
-            .arg(format!("http://{address}/"))
-            .status()
-            .await
-            .map_err(|e| e.to_string())?;
+        let opened = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::process::Command::new(bin)
+                .arg(format!("http://{address}/"))
+                .status(),
+        )
+        .await;
+        match opened {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "could not open the browser"),
+            Err(_) => tracing::warn!("opening the browser timed out"),
+        }
     }
     let result = reload::run(socket, app, args, changes, stop).await;
     match &result {

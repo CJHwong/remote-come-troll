@@ -474,6 +474,16 @@ async fn headers(request: axum::extract::Request<Body>, next: Next) -> Response 
     }
     r
 }
+pub fn panic_response(payload: Box<dyn std::any::Any + Send + 'static>) -> Response {
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic".into());
+    tracing::error!(payload = %message, "request handler panicked");
+    ApiError::new(500, "internal", "The server hit an internal error.").into_response()
+}
+
 pub fn router(a: Shared) -> Router {
     Router::new()
         .route(
@@ -499,23 +509,34 @@ pub fn router(a: Shared) -> Router {
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(headers))
-        .layer(CatchPanicLayer::custom(
-            |payload: Box<dyn std::any::Any + Send + 'static>| {
-            let message = payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "non-string panic".into());
-            tracing::error!(payload = %message, "request handler panicked");
-            ApiError::new(500, "internal", "The server hit an internal error.")
-                .into_response()
-        }))
+        .layer(CatchPanicLayer::custom(panic_response))
         .with_state(a)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_panicking_route_returns_json_500() {
+        use tower::util::ServiceExt;
+        async fn boom() -> &'static str {
+            panic!("boom")
+        }
+        let app = Router::new()
+            .route("/boom", get(boom))
+            .layer(CatchPanicLayer::custom(panic_response));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/boom")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
     #[test]
     fn only_the_local_operator_can_claim_or_approve_devices() {
         let local = "127.0.0.1:12345".parse().unwrap();

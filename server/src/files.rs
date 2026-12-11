@@ -120,15 +120,33 @@ pub async fn exist(c: &Config, s: &Session, paths: &[String]) -> Result<Value> {
     if s.host != "Local" && !s.cwd.is_empty() {
         return remote(c, s, json!({"root":s.cwd,"paths":paths})).await;
     }
-    let roots = roots(c, s);
-    let mut files = serde_json::Map::new();
-    for path in paths {
-        files.insert(
-            path.clone(),
-            Value::Bool(s.host == "Local" && resolve(&roots, clean(path)).is_ok()),
-        );
-    }
+    let c = c.clone();
+    let s = s.clone();
+    let paths = paths.to_vec();
+    let files = tokio::task::spawn_blocking(move || {
+        let roots = roots(&c, &s);
+        let mut files = serde_json::Map::new();
+        for path in paths {
+            files.insert(
+                path.clone(),
+                Value::Bool(s.host == "Local" && resolve(&roots, clean(&path)).is_ok()),
+            );
+        }
+        files
+    })
+    .await
+    .map_err(|e| ApiError::new(500, "files", format!("file lookup failed: {e}")))?;
     Ok(json!({"files":files}))
+}
+
+/// Canonicalize and check a path off the async reactor.
+async fn locate(c: &Config, s: &Session, path: &str) -> Result<(PathBuf, PathBuf)> {
+    let c = c.clone();
+    let s = s.clone();
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || resolve(&roots(&c, &s), &path))
+        .await
+        .map_err(|e| ApiError::new(500, "files", format!("file lookup failed: {e}")))?
 }
 pub async fn read(c: &Config, s: &Session, path: &str) -> Result<Value> {
     let path = clean(path);
@@ -154,7 +172,7 @@ pub async fn read(c: &Config, s: &Session, path: &str) -> Result<Value> {
         )
         .await;
     }
-    let (real, relative) = resolve(&roots(c, s), path)?;
+    let (real, relative) = locate(c, s, path).await?;
     let image = image_type(&real);
     let limit = if image.is_some() {
         c.safety.max_image_bytes
