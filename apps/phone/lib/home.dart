@@ -32,16 +32,15 @@ class _HomePageState extends State<HomePage> {
   bool _busy = false;
   bool _connected = false;
   String _problem = '';
-  final TextEditingController _debugTicket = TextEditingController();
-  final TextEditingController _debugPort = TextEditingController(text: '8787');
+  String _detail = '';
+
+  PipeTransport get _pipe => widget.transport ?? _dumbpipe;
 
   @override
   void initState() {
     super.initState();
     _load();
   }
-
-  PipeTransport get _pipe => widget.transport ?? _dumbpipe;
 
   Future<void> _load() async {
     Pairing? pairing;
@@ -67,6 +66,7 @@ class _HomePageState extends State<HomePage> {
       _busy = true;
       _connected = false;
       _problem = '';
+      _detail = '';
     });
     try {
       await _pipe.start(pairing.ticket, pairing.port);
@@ -75,20 +75,31 @@ class _HomePageState extends State<HomePage> {
           await (widget.probe?.call(pairing.port) ??
               waitForPage(pairing.port, current: () => _current(version)));
       if (!_current(version)) return;
-      if (!reachable) {
-        throw StateError('The page did not answer.');
-      }
-      if (mounted) setState(() => _connected = true);
+      if (!reachable) throw StateError('The page did not answer.');
+      setState(() => _connected = true);
       if (open) await _pushBrowser(pairing);
-    } catch (error) {
+    } on TransportError catch (error) {
+      if (!_current(version)) return;
+      await _pipe.stop();
+      if (!_current(version)) return;
+      setState(() {
+        _connected = false;
+        _problem = error.message.contains('code -3')
+            ? 'The saved ticket is no longer valid.'
+            : 'Could not reach the computer.';
+        _detail = error.message;
+      });
+    } on Object catch (error) {
       if (!_current(version)) return;
       if (kDebugMode) debugPrint('Connect failed: $error');
       await _pipe.stop();
       if (!_current(version)) return;
       setState(() {
         _connected = false;
-        _problem =
-            'Could not reach the page. Check the computer and the connection.';
+        _problem = 'Could not reach the computer.';
+        _detail = error is StateError
+            ? error.message
+            : 'The connection did not answer.';
       });
     } finally {
       if (_current(version)) setState(() => _busy = false);
@@ -97,15 +108,23 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _pushBrowser(Pairing pairing) async {
     if (!mounted) return;
-    final leaveOffline = await Navigator.of(context).push<bool>(
+    final action = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (_) => BrowserPage(
           port: pairing.port,
           restart: () => _pipe.start(pairing.ticket, pairing.port),
+          pairingUri: pairing.toUri(),
         ),
       ),
     );
-    if (leaveOffline == true && mounted) await _lost();
+    if (!mounted) return;
+    if (action == 'scan') {
+      await _scan(resume: pairing);
+    } else if (action == 'disconnect') {
+      await _forget();
+    } else if (action == 'offline' || action == null) {
+      await _lost();
+    }
   }
 
   Future<void> _lost() async {
@@ -114,14 +133,32 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _connected = false;
       _problem = 'The connection ended.';
+      _detail = 'The computer stopped answering.';
     });
   }
 
-  Future<void> _scan() async {
+  Future<void> _cancel() async {
+    _connectionVersion++;
+    await _pipe.stop();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _connected = false;
+      _problem = 'Connection cancelled.';
+      _detail = 'No answer arrived from the computer.';
+    });
+  }
+
+  Future<void> _scan({Pairing? resume}) async {
     final raw = await Navigator.of(
       context,
     ).push<String>(MaterialPageRoute(builder: (_) => const ScannerPage()));
-    if (mounted && raw != null) await _acceptCode(raw);
+    if (!mounted) return;
+    if (raw != null) {
+      await _acceptCode(raw);
+    } else if (resume != null) {
+      await _connect(resume, open: true);
+    }
   }
 
   Future<void> _paste() async {
@@ -129,7 +166,7 @@ class _HomePageState extends State<HomePage> {
     final raw = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Paste pairing link'),
+        title: const Text('Paste pairing link'),
         content: TextField(
           autofocus: true,
           autocorrect: false,
@@ -143,7 +180,7 @@ class _HomePageState extends State<HomePage> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, value),
-            child: Text('Use link'),
+            child: const Text('Use link'),
           ),
         ],
       ),
@@ -154,10 +191,13 @@ class _HomePageState extends State<HomePage> {
   Future<void> _acceptCode(String raw) async {
     final pairing = Pairing.parse(raw);
     if (pairing == null) {
-      setState(() => _problem = 'Enter a valid pairing link for this app.');
+      setState(() {
+        _problem = 'Enter a valid pairing link for this app.';
+        _detail = 'Open Connect on the computer and scan its code again.';
+        _pairing = null;
+      });
       return;
     }
-    if (!mounted) return;
     await _storage.write(key: _key, value: pairing.toUri());
     if (!mounted) return;
     setState(() => _pairing = pairing);
@@ -171,158 +211,17 @@ class _HomePageState extends State<HomePage> {
       _busy = false;
       _connected = false;
       _problem = '';
+      _detail = '';
     });
     await _pipe.stop();
     await _storage.delete(key: _key);
-  }
-
-  Future<void> _open() async {
-    final pairing = _pairing;
-    if (pairing == null || _busy) return;
-    if (!_connected) await _connect(pairing);
-    if (!mounted || _pairing != pairing || !_connected) return;
-    await _pushBrowser(_pairing!);
-  }
-
-  Future<void> _useDebugCode() async {
-    final uri = Uri(
-      scheme: 'remote-come-troll',
-      host: 'pair',
-      queryParameters: {
-        'v': '3',
-        'ticket': _debugTicket.text.trim(),
-        'port': _debugPort.text.trim(),
-      },
-    ).toString();
-    final pairing = Pairing.parse(uri);
-    if (pairing == null) return;
-    await _storage.write(key: _key, value: pairing.toUri());
-    if (!mounted) return;
-    setState(() => _pairing = pairing);
-    await _connect(pairing, open: true);
   }
 
   @override
   void dispose() {
     _connectionVersion++;
     _pipe.stop();
-    _debugTicket.dispose();
-    _debugPort.dispose();
     super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final pairing = _pairing;
-    final theme = Theme.of(context);
-    if (_loading) {
-      return Scaffold(
-        body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(28, 36, 28, 28),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [_brand()],
-            ),
-          ),
-        ),
-      );
-    }
-    return Scaffold(
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(28, 36, 28, 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _brand(),
-              const SizedBox(height: 44),
-              Text(
-                pairing == null ? 'Connect to your lair' : 'Your lair',
-                style: theme.textTheme.headlineMedium,
-              ),
-              const SizedBox(height: 12),
-              if (pairing == null) ...[
-                Text(
-                  _problem.isEmpty
-                      ? 'Scan the pairing code shown in the Connect panel on your computer.'
-                      : _problem,
-                  style: theme.textTheme.bodyLarge?.copyWith(color: ink2),
-                ),
-                const SizedBox(height: 32),
-                FilledButton(
-                  onPressed: _busy ? null : _scan,
-                  child: const Text('Scan the pairing code'),
-                ),
-              ] else ...[
-                _RemoteCard(
-                  label: _busy
-                      ? 'Connecting'
-                      : _connected
-                      ? 'Connected'
-                      : 'Not connected',
-                  busy: _busy,
-                  connected: _connected,
-                  onTap: _busy ? null : _open,
-                ),
-                if (_problem.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    _problem,
-                    style: theme.textTheme.bodySmall?.copyWith(color: ink2),
-                  ),
-                ],
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    TextButton(
-                      onPressed: _busy ? null : _scan,
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                      ),
-                      child: const Text('Scan a new code'),
-                    ),
-                    Container(width: 1, height: 14, color: line),
-                    TextButton(
-                      onPressed: _forget,
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                      ),
-                      child: const Text('Disconnect'),
-                    ),
-                  ],
-                ),
-              ],
-              TextButton(
-                onPressed: _busy ? null : _paste,
-                child: Text('Paste pairing link'),
-              ),
-              if (kDebugMode) ...[
-                const SizedBox(height: 40),
-                const Divider(height: 1, color: line),
-                const SizedBox(height: 20),
-                TextField(
-                  controller: _debugTicket,
-                  decoration: const InputDecoration(labelText: 'Ticket (debug)'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _debugPort,
-                  decoration: const InputDecoration(labelText: 'Port (debug)'),
-                  keyboardType: TextInputType.number,
-                ),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: _useDebugCode,
-                  child: const Text('Use this code'),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   Widget _brand() {
@@ -342,70 +241,293 @@ class _HomePageState extends State<HomePage> {
       ],
     );
   }
-}
 
-class _RemoteCard extends StatelessWidget {
-  const _RemoteCard({
-    required this.label,
-    required this.busy,
-    required this.connected,
-    this.onTap,
-  });
-
-  final String label;
-  final bool busy;
-  final bool connected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Material(
-      color: surface,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: line),
-          ),
-          child: Row(
+  Widget _scaffold({required Widget child}) {
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (busy)
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.6,
-                    color: amber,
-                  ),
-                )
-              else
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: connected ? green : line,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Text(
-                  label,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              if (!busy) const Icon(Icons.chevron_right, size: 20, color: ink2),
+              _brand(),
+              const SizedBox(height: 28),
+              Expanded(child: child),
             ],
           ),
         ),
       ),
     );
+  }
+
+  Widget _onboarding() {
+    final theme = Theme.of(context);
+    return _scaffold(
+      child: Column(
+        children: [
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 380),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Connect to your lair',
+                      style: theme.textTheme.headlineMedium,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      _problem.isNotEmpty
+                          ? _problem
+                          : 'Scan the pairing code shown in the Connect panel on your computer.',
+                      style: theme.textTheme.bodyLarge?.copyWith(color: ink2),
+                      textAlign: TextAlign.center,
+                    ),
+                    if (_detail.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _detail,
+                        style: theme.textTheme.bodySmall,
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                    const SizedBox(height: 28),
+                    FilledButton.icon(
+                      onPressed: _busy ? null : () => _scan(),
+                      icon: const Icon(Icons.qr_code_2, size: 20),
+                      label: const Text('Scan the pairing code'),
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton(
+                      onPressed: _busy ? null : _paste,
+                      child: const Text('Paste a pairing link'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          _stepsCard(),
+        ],
+      ),
+    );
+  }
+
+  Widget _stepsCard() {
+    final theme = Theme.of(context);
+    Widget step(String number, String text) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 18,
+              height: 18,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: line),
+              ),
+              child: Text(
+                number,
+                style: theme.textTheme.bodySmall?.copyWith(fontSize: 10),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(text, style: theme.textTheme.bodySmall)),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      decoration: BoxDecoration(
+        color: surface,
+        border: Border.all(color: line),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'ON THE COMPUTER',
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontSize: 10,
+              letterSpacing: 1.1,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          step('1', 'Open Connect in the menu bar.'),
+          step('2', 'Turn on remote access.'),
+          step('3', 'Scan the code with this phone.'),
+        ],
+      ),
+    );
+  }
+
+  Widget _connecting() {
+    final theme = Theme.of(context);
+    return _scaffold(
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 34,
+              height: 34,
+              child: CircularProgressIndicator(strokeWidth: 2, color: green),
+            ),
+            const SizedBox(height: 24),
+            Text('Connecting to your lair', style: theme.textTheme.bodyLarge),
+            const SizedBox(height: 8),
+            Text(
+              'The first relay connection can take a few seconds.',
+              style: theme.textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            TextButton(onPressed: _cancel, child: const Text('Cancel')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _checklist() {
+    final theme = Theme.of(context);
+    Widget check(String text) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Row(
+          children: [
+            Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                border: Border.all(color: line),
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(text, style: theme.textTheme.bodySmall)),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'CHECK',
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 10,
+            letterSpacing: 1.1,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        check('The Mac is awake.'),
+        check('Remote access is on.'),
+        check('The phone has a network.'),
+      ],
+    );
+  }
+
+  Widget _errorView() {
+    final theme = Theme.of(context);
+    return _scaffold(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Icon(Icons.error_outline, size: 42, color: amber),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      _problem.isEmpty
+                          ? 'Could not reach the computer.'
+                          : _problem,
+                      style: theme.textTheme.headlineMedium?.copyWith(
+                        fontSize: 26,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: surface,
+                        border: Border.all(color: line),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        _detail.isEmpty
+                            ? 'The saved ticket did not work.'
+                            : _detail,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    FilledButton(
+                      onPressed: _busy || _pairing == null
+                          ? null
+                          : () => _connect(_pairing!, open: true),
+                      child: const Text('Retry'),
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton(
+                      onPressed: _busy ? null : () => _scan(),
+                      child: const Text('Scan a new code'),
+                    ),
+                    TextButton(
+                      onPressed: _busy ? null : _forget,
+                      child: const Text('Disconnect'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          _checklist(),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return Scaffold(
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [_brand()],
+            ),
+          ),
+        ),
+      );
+    }
+    if (_pairing == null) return _onboarding();
+    if (_busy || _connected) return _connecting();
+    return _errorView();
   }
 }

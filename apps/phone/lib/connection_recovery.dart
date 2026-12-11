@@ -12,11 +12,13 @@ class ConnectionRecovery extends StatefulWidget {
     required this.offline,
     required this.retry,
     required this.leave,
+    this.onLeave,
   });
 
   final Future<bool> Function() probe;
   final Future<void> Function() restart;
   final String reconnecting, offline, retry, leave;
+  final VoidCallback? onLeave;
 
   @override
   State<ConnectionRecovery> createState() => _ConnectionRecoveryState();
@@ -129,7 +131,7 @@ class _ConnectionRecoveryState extends State<ConnectionRecovery>
                 TextButton(onPressed: _retry, child: Text(widget.retry)),
               if (exhausted)
                 TextButton(
-                  onPressed: () => Navigator.of(context).pop(true),
+                  onPressed: widget.onLeave ?? () => Navigator.of(context).pop(true),
                   child: Text(widget.leave),
                 ),
             ],

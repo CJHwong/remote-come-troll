@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -9,10 +10,16 @@ import 'probe.dart';
 import 'connection_recovery.dart';
 
 class BrowserPage extends StatefulWidget {
-  const BrowserPage({super.key, required this.port, required this.restart});
+  const BrowserPage({
+    super.key,
+    required this.port,
+    required this.restart,
+    required this.pairingUri,
+  });
 
   final int port;
   final Future<void> Function() restart;
+  final String pairingUri;
 
   @override
   State<BrowserPage> createState() => _BrowserPageState();
@@ -83,18 +90,130 @@ class _BrowserPageState extends State<BrowserPage> {
     }
   }
 
+  void _showConnection() {
+    final page = context;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: surface,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheet) {
+        Widget row({
+          required String label,
+          String? meta,
+          Color? color,
+          required VoidCallback onTap,
+        }) {
+          return InkWell(
+            onTap: onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 15),
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: line)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: TextStyle(fontSize: 15, color: color ?? ink),
+                    ),
+                  ),
+                  Text(
+                    meta ?? '›',
+                    style: TextStyle(fontSize: 16, color: color ?? ink2),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        void closeAnd(String action) {
+          Navigator.of(sheet).pop();
+          Navigator.of(page).pop(action);
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Connection',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: const BoxDecoration(
+                        color: green,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 9),
+                    const Text(
+                      'Connected',
+                      style: TextStyle(fontSize: 14),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'through the relay',
+                      style: TextStyle(fontSize: 12, color: ink2),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                row(
+                  label: 'Scan a new code',
+                  onTap: () => closeAnd('scan'),
+                ),
+                row(
+                  label: 'Copy pairing link',
+                  onTap: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: widget.pairingUri),
+                    );
+                    if (!page.mounted) return;
+                    Navigator.of(sheet).pop();
+                    ScaffoldMessenger.of(page).showSnackBar(
+                      const SnackBar(content: Text('Pairing link copied.')),
+                    );
+                  },
+                ),
+                row(
+                  label: 'Disconnect',
+                  color: Theme.of(page).colorScheme.error,
+                  onTap: () => closeAnd('disconnect'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
-        final navigator = Navigator.of(context);
         if (await _controller.canGoBack()) {
           await _controller.goBack();
           return;
         }
-        if (mounted) navigator.pop();
+        // The console is the root experience. Back with no page history
+        // leaves the app instead of showing a launcher behind it.
+        await SystemNavigator.pop();
       },
       child: Scaffold(
         backgroundColor: cream,
@@ -147,7 +266,38 @@ class _BrowserPageState extends State<BrowserPage> {
                 reconnecting: 'Reconnecting…',
                 offline: 'Connection unavailable',
                 retry: 'Try again',
-                leave: 'Back to connections',
+                leave: 'Show options',
+                onLeave: () => Navigator.of(context).pop('offline'),
+              ),
+              Positioned(
+                left: 9,
+                bottom: 88,
+                child: Semantics(
+                  button: true,
+                  label: 'Connection',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _showConnection,
+                    child: SizedBox(
+                      width: 30,
+                      height: 30,
+                      child: Center(
+                        child: Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: green,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: cream.withValues(alpha: 0.9),
+                              width: 1.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
