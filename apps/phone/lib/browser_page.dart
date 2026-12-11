@@ -32,11 +32,15 @@ class _BrowserPageState extends State<BrowserPage> {
 
   Uri get _page => Uri.http('127.0.0.1:${widget.port}', '/', {'view': 'phone'});
 
+  /// The page owns an empty #phone-connection-slot in its header. This script
+  /// fills it with a status dot. A tap posts to PhoneBridge, which opens the
+  /// native connection sheet. The #head-meta fallback keeps an older server
+  /// page working until it is updated.
   static const _connectionTrigger = """
 (() => {
   if (document.getElementById('phone-connection')) return;
-  const meta = document.getElementById('head-meta');
-  if (!meta) return;
+  const slot = document.getElementById('phone-connection-slot') || document.getElementById('head-meta');
+  if (!slot) return;
   const button = document.createElement('button');
   button.type = 'button';
   button.id = 'phone-connection';
@@ -64,7 +68,7 @@ class _BrowserPageState extends State<BrowserPage> {
   button.style.flex = 'none';
   button.style.verticalAlign = 'middle';
   button.addEventListener('click', () => { if (window.PhoneBridge) window.PhoneBridge.postMessage('connection'); });
-  meta.appendChild(button);
+  slot.appendChild(button);
 })();
 """;
 

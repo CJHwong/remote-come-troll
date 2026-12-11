@@ -86,6 +86,9 @@
           <p id="config-error" class="host-errors" role="alert" hidden></p>
           <div class="head-meta" id="head-meta">
             <span id="meta">Sessions on this computer and over SSH appear here.</span><span class="host-chip" id="host" hidden></span>
+            <!-- The phone app fills this slot with a connection status button that
+                 opens its native connection sheet. The browser leaves it empty. -->
+            <span id="phone-connection-slot"></span>
             <button class="jump-user" id="jump-user" type="button" aria-label="Jump to your message" title="Jump to your message" hidden>
               <span class="jump-user-label">You</span>
               <span class="jump-user-text" id="jump-user-text"></span>
