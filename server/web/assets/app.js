@@ -2412,9 +2412,30 @@ function deviceRow(device) {
   dot.setAttribute("aria-hidden", "true");
   row.appendChild(dot);
   row.appendChild(el("span", "device-key", device.id || "unknown"));
-  const seen = device.seen < 5 ? "now" : `${device.seen}s ago`;
-  row.appendChild(el("span", "device-meta", `${device.via || "unknown"} / ${seen}`));
+  const seen = device.seen < 60
+    ? `${device.seen}s`
+    : `${Math.round(device.seen / 60)}m`;
+  const state = device.active ? "active" : `seen ${seen} ago`;
+  row.appendChild(el("span", "device-meta", device.via ? `${device.via} / ${state}` : state));
+  row.title = [device.via, device.port ? `port ${device.port}` : "", state]
+    .filter(Boolean)
+    .join(" / ");
   return row;
+}
+
+function renderConnectDevices(devices) {
+  const host = $("#connect-devices");
+  if (!host) return;
+  const rows = Array.isArray(devices) ? devices : [];
+  const active = rows.filter((device) => device.active).length;
+  const summary = el("p", "device-summary");
+  summary.id = "connect-device-summary";
+  summary.textContent = rows.length
+    ? `${active} connected, ${rows.length} seen`
+    : "No device has connected yet.";
+  const list = el("div", "device-list");
+  for (const device of rows) list.appendChild(deviceRow(device));
+  host.replaceChildren(summary, ...(rows.length ? [list] : []));
 }
 
 async function copyText(text, message) {
@@ -2580,6 +2601,10 @@ function renderConnect() {
   const note = ui.phoneJustPaired ? "Phone paired. Remote access is on." : "Remote access is on. Paired phones can reconnect.";
   connectBody.appendChild(el("p", "dialog-note", note));
   connectBody.appendChild(connectQr(previousQr, "/api/connect/qr.svg", data.address || "running", "Reconnect a paired phone"));
+  const devices = el("div", "connect-devices");
+  devices.id = "connect-devices";
+  connectBody.appendChild(devices);
+  renderConnectDevices(data.devices);
 
   const actions = el("div", "actions");
   const rotate = actionButton("Rotate address", "btn-danger");
@@ -2616,6 +2641,7 @@ async function refreshConnect() {
     state.connect = data;
     state.pairing = pairing;
     renderConnect();
+    renderConnectDevices(data.devices);
   } catch {
     if (!state.connect && ui.connectOpen) {
       connectBody.textContent = "Could not read remote access status.";
@@ -3239,7 +3265,6 @@ function bind() {
     ui.anchorUser = false;
     ui.earlierAnchor = null;
     markUserScroll();
-    showMessageRail();
   }, { passive: true });
   chatEl.addEventListener("pointerdown", () => {
     ui.anchorUser = false;

@@ -2219,6 +2219,18 @@ body::-webkit-scrollbar,
   margin-top: 10px;
 }
 
+.connect-devices {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.device-summary {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .device-list {
   display: flex;
   flex-direction: column;
