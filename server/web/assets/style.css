@@ -1490,7 +1490,7 @@ body::-webkit-scrollbar,
 
 .composer {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px;
   max-width: min(100%, 64rem);
   margin: 0 auto;
@@ -1516,7 +1516,7 @@ body::-webkit-scrollbar,
   color: var(--ink);
   font-size: 15.5px;
   line-height: 1.5;
-  padding: 0 0 8px;
+  padding: 4px 0;
   resize: none;
 }
 
