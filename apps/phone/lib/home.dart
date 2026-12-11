@@ -113,7 +113,6 @@ class _HomePageState extends State<HomePage> {
         builder: (_) => BrowserPage(
           port: pairing.port,
           restart: () => _pipe.start(pairing.ticket, pairing.port),
-          pairingUri: pairing.toUri(),
         ),
       ),
     );
