@@ -194,7 +194,8 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         _problem = 'Enter a valid pairing link for this app.';
         _detail = 'Open Connect on the computer and scan its code again.';
-        _pairing = null;
+        _connected = false;
+        _busy = false;
       });
       return;
     }
