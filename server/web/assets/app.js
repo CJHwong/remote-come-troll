@@ -867,7 +867,6 @@ function renderChat() {
   if (!session) {
     chatInner.innerHTML =
       '<div class="welcome"><div class="mark" aria-hidden="true">&gt;</div><h2>Choose a session</h2><p>Sessions on this computer and over SSH appear in the sidebar.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
-    chatEl.classList.add("is-empty");
     ui.chatStructure = "";
     ui.chatToolState = "";
     ui.railSignature = "";
@@ -950,7 +949,6 @@ function renderChat() {
   if (ui.pending) {
     html += pendingTurnHtml(ui.pending);
   }
-  chatEl.classList.toggle("is-empty", !html);
   chatInner.innerHTML = html || `<div class="welcome"><div class="mark" aria-hidden="true">&gt;</div><h2>No messages yet</h2><p>Write to the agent below. Its reply will appear here.</p></div>`;
   highlightCodeBlocks();
   syncMessageRail();

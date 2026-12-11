@@ -874,19 +874,13 @@ body::-webkit-scrollbar,
   transition: opacity 0.12s ease;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 26px max(68px, env(safe-area-inset-right, 0px)) 10px 20px;
-}
-
-/* The message rail gutter is not needed when the welcome fills the chat.
-   Match the right padding to the left so the welcome centers on the pane. */
-.chat.is-empty {
-  padding-right: max(20px, env(safe-area-inset-right, 0px));
+  padding: 26px max(20px, env(safe-area-inset-right, 0px)) 10px 20px;
 }
 
 .msg-rail {
   position: absolute;
   top: 16px;
-  right: 8px;
+  right: max(4px, env(safe-area-inset-right, 0px));
   bottom: 16px;
   z-index: 4;
   width: 26px;
@@ -1647,11 +1641,7 @@ body::-webkit-scrollbar,
   }
 
   .chat {
-    padding: 18px max(64px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px));
-  }
-
-  .chat.is-empty {
-    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding: 18px max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px));
   }
 
   .working-indicator { padding-inline-start: 34px; }
@@ -1697,10 +1687,6 @@ body::-webkit-scrollbar,
 
   .chat {
     padding-left: max(24px, env(safe-area-inset-left, 0px));
-    padding-right: max(68px, env(safe-area-inset-right, 0px));
-  }
-
-  .chat.is-empty {
     padding-right: max(24px, env(safe-area-inset-right, 0px));
   }
 
