@@ -2155,7 +2155,7 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
         "Third window",
     ]);
     let mut client = Client::attach(&sandbox, "drag");
-    client.drain(Duration::from_millis(200));
+    client.wait_for_rails(&sandbox, "drag", 3);
     let sidebar = sandbox.tmux(&[
         "display-message",
         "-p",
@@ -2906,7 +2906,7 @@ fn move_setup() -> MoveSetup {
         "B pane",
     ]);
     let mut client = Client::attach(&sandbox, "move");
-    client.drain(Duration::from_millis(200));
+    client.wait_for_rails(&sandbox, "move", 2);
     let sidebar = sandbox.tmux(&[
         "display-message",
         "-p",
@@ -3401,6 +3401,28 @@ impl Client {
             }
         }
         output
+    }
+    // A visible row on the current sidebar can precede installation of the
+    // rail in a background window. Join and reorder gestures need both.
+    fn wait_for_rails(&mut self, sandbox: &Sandbox, session: &str, expected: usize) {
+        self.wait("all shared rails are installed", || {
+            sandbox
+                .tmux(&[
+                    "list-panes",
+                    "-s",
+                    "-t",
+                    session,
+                    "-F",
+                    "#{pane_id}:#{@window_sidebar_pane}:#{@shared_sidebar}",
+                ])
+                .lines()
+                .filter(|row| {
+                    let mut fields = row.split(':');
+                    fields.next() == fields.next() && fields.next() == Some("1")
+                })
+                .count()
+                == expected
+        });
     }
     fn wait(&mut self, description: &str, mut predicate: impl FnMut() -> bool) {
         let end = std::time::Instant::now() + SETTLE;
