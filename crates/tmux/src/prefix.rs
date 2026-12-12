@@ -1,6 +1,5 @@
 use crate::{Options, actions, model, runtime as rt, ui};
 use std::{
-    collections::HashSet,
     io::{self, BufRead, BufReader, Write},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     thread,
@@ -73,10 +72,16 @@ impl Control {
             }
         }
     }
-    fn clients(&mut self, session: &str) -> io::Result<Vec<String>> {
+    fn armed_clients(&mut self, session: &str) -> io::Result<Vec<String>> {
+        // Only expand the list of pane roles for clients using the prefix.
+        let armed = "#{||:#{client_prefix},#{==:#{client_key_table},prefix}}";
+        let format = concat!(
+            "#{client_name}\t#{pane_id}\t#{client_control_mode}\t",
+            "#{window_zoomed_flag}\t#{P:#{@window_sidebar}}"
+        );
         writeln!(
             self.input,
-            "list-clients -t {} -F '#{{client_name}}\t#{{client_prefix}}\t#{{client_key_table}}\t#{{pane_id}}\t#{{client_control_mode}}'",
+            "list-clients -t {} -f '{armed}' -F '{format}'",
             rt::quote(session)
         )?;
         self.input.flush()?;
@@ -97,27 +102,30 @@ impl Drop for Control {
 }
 pub fn watch(options: &Options) -> io::Result<()> {
     let mut control = Control::open(options)?;
-    let mut previous = HashSet::new();
     while crate::recovery::running() {
-        let mut current = HashSet::new();
-        for line in control.clients(&options.session)? {
-            let fields: Vec<_> = line.split('\t').collect();
-            if fields.len() != 5 || fields[4] == "1" || !(fields[1] == "1" || fields[2] == "prefix")
-            {
+        for line in control.armed_clients(&options.session)? {
+            // A client can release and re-arm between polls. Check the
+            // current sheet instead of inferring it from the last key state.
+            let mut fields = line.splitn(5, '\t');
+            let (Some(client), Some(pane), Some("0"), Some("0"), Some(roles)) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
                 continue;
-            }
-            current.insert(fields[0].to_owned());
-            if previous.contains(fields[0]) {
+            };
+            if roles.contains('3') {
                 continue;
             }
             let mut target = options.clone();
-            target.pane = Some(fields[3].into());
-            target.client = Some(fields[0].into());
+            target.pane = Some(pane.into());
+            target.client = Some(client.into());
             if let Err(error) = actions::overlay(&target, true) {
                 rt::log(&format!("Open shortcut sheet: {error}"));
             }
         }
-        previous = current;
         thread::sleep(Duration::from_millis(15));
     }
     Ok(())

@@ -2974,7 +2974,7 @@ dependencies = [
  "anyhow",
  "iroh",
  "iroh-tickets",
- "jni 0.21.1",
+ "jni 0.22.4",
  "ndk-context",
  "tokio",
  "tokio-util",
