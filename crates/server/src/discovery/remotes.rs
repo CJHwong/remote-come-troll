@@ -303,6 +303,37 @@ mod tests {
     use std::{fs, io::Write};
 
     #[tokio::test]
+    async fn offline_console_keeps_the_last_verified_remote_pane() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.agents.state_dir = temp.path().into();
+        config.remote.push(RemoteConfig {
+            name: "office".into(),
+            ssh: "unused".into(),
+            ..Default::default()
+        });
+        let discovery = Discovery::new(config);
+        discovery.local.lock().await.scanned = Some(Instant::now());
+        {
+            let mut state = discovery.remotes[0].state.lock().unwrap();
+            state.next = Some(Instant::now() + Duration::from_secs(60));
+            state.error = "offline".into();
+            state.rows.push(Session {
+                session_id: "cached".into(),
+                runtime: "claude".into(),
+                host: "office".into(),
+                agent_pid: 123,
+                pane_id: "%42".into(),
+                ..Default::default()
+            });
+        }
+        let rows = discovery.console_view().await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].connection, "offline");
+        assert_eq!(rows[0].pane_id, "%42");
+    }
+
+    #[tokio::test]
     async fn streamed_events_update_cached_rows_while_ssh_is_busy() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("remote/workstation/hosts");

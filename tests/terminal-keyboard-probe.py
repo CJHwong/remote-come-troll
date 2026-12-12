@@ -5,8 +5,10 @@ Build rc-troll, then run `python3 tests/terminal-keyboard-probe.py target/debug/
 """
 
 import argparse
+import base64
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import socket
@@ -26,6 +28,7 @@ def browser(root, session, *args):
     )
     if result.returncode or "### Error" in result.stdout:
         raise AssertionError(result.stdout + result.stderr)
+    return result.stdout
 
 
 def wait_for_pane(origin, pane, process):
@@ -41,12 +44,30 @@ def wait_for_pane(origin, pane, process):
     raise AssertionError("The private terminal did not appear.")
 
 
+def check_console_scope(origin):
+    for endpoint in ("state", "events"):
+        url = f"{origin}/api/{endpoint}?session=standalone&once=1"
+        with urlopen(url, timeout=5) as response:
+            if endpoint == "events":
+                payload = next(
+                    line[5:] for line in response if line.startswith(b"data:")
+                )
+                data = json.loads(payload)
+            else:
+                data = json.load(response)
+        assert data["selected"] is None
+        assert {s["id"] for s in data["sessions"]} == {"probe"}
+
+
 def exercise_browser(root, origin, capture):
     code = Path(__file__).with_name("terminal-keyboard-browser.js").read_text()
     script = root / "exercise.js"
     session = f"rct-keyboard-{os.getpid()}"
     try:
-        browser(root, session, "open", "about:blank")
+        browser(root, session, "open", origin)
+        offline = Path(__file__).with_name("offline-browser.js").resolve()
+        result = browser(root, session, "run-code", f"--filename={offline}")
+        print(result.split("### Ran")[0].strip())
         for mobile in (False, True):
             offset = capture.stat().st_size
             script.write_text(
@@ -68,7 +89,94 @@ def exercise_browser(root, origin, capture):
         browser(root, session, "close")
 
 
-def check(binary, root):
+def exercise_images(root, origin, capture):
+    code = Path(__file__).with_name("image-composer-browser.js").read_text()
+    script = root / "images.js"
+    session = f"rct-images-{os.getpid()}"
+    try:
+        browser(root, session, "open", "about:blank")
+        for mobile in (False, True):
+            offset = capture.stat().st_size
+            script.write_text(
+                code.replace("VIEWPORT", json.dumps(mobile)).replace("ORIGIN", origin)
+            )
+            result = browser(root, session, "run-code", f"--filename={script}")
+            received = capture.read_bytes()[offset:]
+            match = re.match(
+                rb"\x1b\[200~([^\x1b]+)\x1b\[201~"
+                + (b"" if mobile else rb"\x1b\[200~Review this\x1b\[201~")
+                + rb"\r",
+                received,
+            )
+            assert match, repr(received[:256])
+            file = Path(os.fsdecode(match[1]))
+            assert file.parent.samefile(root / "home/.local/state/rc-troll/images")
+            assert (
+                file.stat().st_size <= 256 * 1024
+                and file.stat().st_mode & 0o777 == 0o600
+            )
+            # Each card is a separate Cmd+V, followed by one final Enter.
+            first = "Build log\n" + "step\t台灣\n" * 9
+            second = "<script>throw Error()</script>" + "z" * 1000
+            expected = [first.encode()]
+            replay = received[match.end() :]
+            parts = re.findall(rb"\x1b\[200~([^\x1b]+)\x1b\[201~", replay)
+            if not mobile:
+                assert len(parts) == 4
+                middle = Path(os.fsdecode(parts[1]))
+                assert middle.parent.samefile(file.parent) and middle.is_file()
+                expected += [parts[1], second.encode(), b"Compare\nthese"]
+            assert parts == expected
+            assert (
+                replay
+                == b"".join(b"\x1b[200~" + block + b"\x1b[201~" for block in expected)
+                + b"\r"
+            )
+            print("Image transfer", result.split("### Ran")[0].strip())
+            print(
+                "Verified pasted text previews, removal, editing and exact tmux input."
+            )
+    finally:
+        browser(root, session, "close")
+
+
+def image_transcript(home):
+    project = home / ".claude/projects/test"
+    project.mkdir(parents=True)
+
+    def screenshot(name):
+        path = Path(__file__).resolve().parents[1] / "docs/assets" / name
+        return {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": base64.b64encode(path.read_bytes()).decode(),
+            },
+        }
+
+    panel = screenshot("macos-panel.png")
+    sidebar = screenshot("tmux-sidebar.png")
+    records = [
+        {"type": "user", "message": {"content": [sidebar]}},
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    panel,
+                    sidebar,
+                    {
+                        "type": "text",
+                        "text": "Compare [Image #1] with [Image #2]. Do the session colors match?",
+                    },
+                ],
+            },
+        },
+    ]
+    (project / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+
+
+def check(binary, root, images=False):
     home = root / "home"
     home.mkdir()
     env = dict(os.environ, HOME=str(home), TMUX_TMPDIR=str(root))
@@ -112,6 +220,52 @@ def check(binary, root):
                 }
             )
         )
+        if images:
+            image_transcript(home)
+            other, opid = tmux(
+                "new-window", "-dP", "-F", "#{pane_id} #{pane_pid}", "sleep 120"
+            ).split()
+            (directory / f"{opid}.json").write_text(
+                json.dumps(
+                    {
+                        "sessionId": "other",
+                        "pid": int(opid),
+                        "tmux": other,
+                        "cwd": str(root),
+                        "status": "idle",
+                    }
+                )
+            )
+            tool = root / "claude-probe"
+            tool.write_text(f"""#!/bin/sh
+printf '['
+cat "{directory}/{pid}.json"
+printf ']'
+""")
+            tool.chmod(0o700)
+            with config.open("a") as f:
+                f.write(f'[agents]\nclaude_bin="{tool}"\n')
+        else:
+            # This Python process is alive, but outside the private tmux server.
+            events = home / ".local/state/rc-troll/hosts"
+            events.mkdir(parents=True)
+            host = socket.gethostname().removesuffix(".local")
+            record = {
+                "session": "standalone",
+                "agent": "codex",
+                "agent_pid": os.getpid(),
+                "event": "Stop",
+                "ts": int(time.time()),
+            }
+            (events / f"{host}-2099-01-01.jsonl").write_text(json.dumps(record) + "\n")
+            all_rows = json.loads(
+                subprocess.check_output(
+                    [binary, "serve", "--config", config, "--discover"],
+                    env=env,
+                    timeout=15,
+                )
+            )
+            assert {s["id"] for s in all_rows} == {"probe", "standalone"}
         process = subprocess.Popen(
             [binary, "serve", "--no-connect", "--config", config],
             env=env,
@@ -120,7 +274,9 @@ def check(binary, root):
         try:
             origin = f"http://127.0.0.1:{port}"
             wait_for_pane(origin, pane, process)
-            exercise_browser(root, origin, capture)
+            if not images:
+                check_console_scope(origin)
+            (exercise_images if images else exercise_browser)(root, origin, capture)
         finally:
             process.terminate()
             try:
@@ -135,5 +291,7 @@ def check(binary, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--images", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rct-keyboard-") as directory:
-        check(parser.parse_args().binary.resolve(), Path(directory))
+        check(args.binary.resolve(), Path(directory), args.images)

@@ -3,6 +3,7 @@ use crate::{
     config::Config,
     discovery::{Discovery, Session},
     error::ApiError,
+    images::{self, Attachment},
     transport::Host,
 };
 use serde_json::{Value, json};
@@ -398,6 +399,46 @@ async fn validate_send(
     Ok(())
 }
 
+pub enum MessagePart {
+    Image(Attachment),
+    Paste(String),
+}
+
+// Count UTF-8 bytes across the whole draft. Each paste will be replayed as
+// terminal input, so apply the same control-character rules as a manual paste.
+fn check_parts(parts: &[MessagePart], text: &str, limit: usize) -> Result<(), ApiError> {
+    if !parts.is_empty() && !text.is_empty() && !valid_input(text, InputMode::Pasted) {
+        return Err(ApiError::new(
+            400,
+            "paste",
+            "The caption contains unsupported control characters.",
+        ));
+    }
+    let mut size = text.len();
+    for part in parts {
+        if let MessagePart::Paste(paste) = part {
+            if paste.trim().is_empty() || !valid_input(paste, InputMode::Pasted) {
+                return Err(ApiError::new(
+                    400,
+                    "paste",
+                    "Pasted text is empty or contains unsupported control characters.",
+                ));
+            }
+            size += paste.len();
+        }
+    }
+    if size > limit {
+        return Err(ApiError::new(
+            413,
+            "too_large",
+            format!(
+                "Message and pasted text total {size} bytes. Shorten them to {limit} bytes or less."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn send(
     config: &Config,
     discovery: &Discovery,
@@ -405,13 +446,12 @@ pub async fn send(
     text: &str,
     expected_host: Option<&str>,
     expected_pane_id: Option<&str>,
+    parts: Vec<MessagePart>,
 ) -> Result<Value, ApiError> {
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && parts.is_empty() {
         return Err(ApiError::new(400, "empty", "the message is empty"));
     }
-    if text.len() > config.safety.max_message_bytes {
-        return Err(ApiError::new(413, "too_large", "the message is too large"));
-    }
+    check_parts(&parts, text, config.safety.max_message_bytes)?;
     let session = discovery
         .find(id, false)
         .await
@@ -423,12 +463,57 @@ pub async fn send(
     if expected_pane_id.is_some_and(|expected| expected != pane) {
         return Err(stale("The selected session moved to another pane."));
     }
+    if session.runtime == "codex"
+        && parts
+            .iter()
+            .any(|part| matches!(part, MessagePart::Paste(s) if is_slash_command(s)))
+    {
+        return Err(ApiError::new(
+            409,
+            "terminal_command",
+            "Run slash commands in the Codex terminal.",
+        ));
+    }
     let (host, binary) = destination(config, &session)?;
     let _guard = lock_pane(&session.host, pane).await;
-    validate_send(config, discovery, &session, text).await?;
-    verify_owner(&host, binary, pane, session.agent_pid).await?;
+    check_message(config, discovery, &session, &host, binary, text).await?;
+    if parts.is_empty() {
+        write_text(&host, binary, pane, text, InputMode::Message).await?;
+    } else {
+        let mut pastes = Vec::with_capacity(parts.len());
+        let mut uploaded = false;
+        for part in parts {
+            pastes.push(match part {
+                MessagePart::Paste(s) => s,
+                MessagePart::Image(image) => {
+                    uploaded = true;
+                    stage_image(config, &session, &host, image).await?
+                }
+            });
+        }
+        // Uploading can take several seconds. Check the same agent, pane,
+        // thread and prompt again while holding the per-pane send lock.
+        if uploaded {
+            check_message(config, discovery, &session, &host, binary, text).await?;
+        }
+        paste_message(&host, binary, pane, &pastes, text).await?;
+    }
+    Ok(json!({"ok":true}))
+}
+
+async fn check_message(
+    config: &Config,
+    discovery: &Discovery,
+    session: &Session,
+    host: &Host,
+    binary: &str,
+    text: &str,
+) -> Result<(), ApiError> {
+    let pane = &session.pane_id;
+    validate_send(config, discovery, session, text).await?;
+    verify_owner(host, binary, pane, session.agent_pid).await?;
     if config.safety.refuse_on_prompt {
-        let screen = capture(&host, binary, pane, false).await?;
+        let screen = capture(host, binary, pane, false).await?;
         if let Some(marker) = prompt(config, &screen) {
             let mut err = ApiError::new(
                 409,
@@ -439,8 +524,94 @@ pub async fn send(
             return Err(err);
         }
     }
-    write_text(&host, binary, pane, text, InputMode::Message).await?;
-    Ok(json!({"ok":true}))
+    Ok(())
+}
+
+async fn stage_image(
+    config: &Config,
+    session: &Session,
+    host: &Host,
+    image: Attachment,
+) -> Result<String, ApiError> {
+    let err = || {
+        ApiError::new(
+            502,
+            "attachment",
+            "Could not save the image. Check the destination runtime in Integrations.",
+        )
+    };
+    if matches!(host, Host::Local) {
+        let path = tokio::task::spawn_blocking(move || {
+            image
+                .stage()?
+                .into_temp_path()
+                .keep()
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|_| err())?
+        .map_err(|_| err())?;
+        return path.into_os_string().into_string().map_err(|_| err());
+    }
+    let remote = config
+        .remote
+        .iter()
+        .find(|r| r.name == session.host)
+        .ok_or_else(err)?;
+    let helper = format!("{}/bin/rc-troll", remote.state_dir.trim_end_matches('/'));
+    let result = host
+        .run(&[&helper, "store-image"], Some(&image.bytes), 20)
+        .await
+        .map_err(|_| err())?;
+    if !result.status.success() {
+        return Err(err());
+    }
+    let raw = std::str::from_utf8(&result.stdout)
+        .map_err(|_| err())?
+        .trim_end_matches('\n');
+    let path = std::path::Path::new(raw);
+    if !path.is_absolute()
+        || raw.chars().any(char::is_control)
+        || !path
+            .parent()
+            .is_some_and(|p| p.ends_with(".local/state/rc-troll/images"))
+        || !images::is_image_name(path)
+    {
+        return Err(err());
+    }
+    Ok(raw.into())
+}
+
+async fn paste_message(
+    host: &Host,
+    binary: &str,
+    pane: &str,
+    pastes: &[String],
+    text: &str,
+) -> Result<(), ApiError> {
+    // Agents recognize an image when its path arrives as its own bracketed
+    // paste. Only the explicit web Send action finishes the draft with Enter.
+    let partial = || {
+        ApiError::new(
+            502,
+            "attachment",
+            "Delivery unconfirmed. Check the terminal draft before retrying.",
+        )
+    };
+    for paste in pastes {
+        write_text(host, binary, pane, paste, InputMode::Pasted)
+            .await
+            .map_err(|_| partial())?;
+    }
+    if !text.trim().is_empty() {
+        write_text(host, binary, pane, text, InputMode::Pasted)
+            .await
+            .map_err(|_| partial())?;
+    }
+    tmux(host, binary, &["send-keys", "-t", pane, "Enter"], None)
+        .await
+        .map_err(|_| partial())?;
+    Ok(())
 }
 
 // Only key names understood by the terminal keyboard UI may reach tmux's key parser.
@@ -556,6 +727,13 @@ pub async fn keys(
     Ok(json!({"ok":true}))
 }
 
+fn valid_input(text: &str, mode: InputMode) -> bool {
+    !text.is_empty()
+        && !text.chars().any(|c| {
+            c.is_control() && !(mode == InputMode::Pasted && matches!(c, '\n' | '\r' | '\t'))
+        })
+}
+
 pub async fn input(
     config: &Config,
     discovery: &Discovery,
@@ -576,11 +754,7 @@ pub async fn input(
             "terminal input is too large",
         ));
     }
-    if text.is_empty()
-        || text.chars().any(|c| {
-            c.is_control() && !(mode == InputMode::Pasted && matches!(c, '\n' | '\r' | '\t'))
-        })
-    {
+    if !valid_input(text, mode) {
         return Err(ApiError::new(
             400,
             "input",
@@ -608,6 +782,32 @@ pub async fn screen(config: &Config, discovery: &Discovery, id: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pasted_text_shares_the_utf8_budget_with_the_caption() {
+        let parts = [
+            MessagePart::Paste("台灣".into()),
+            MessagePart::Paste("a\n\t".into()),
+        ];
+        check_parts(&parts, "ok", 11).unwrap();
+        assert_eq!(check_parts(&parts, "ok", 10).unwrap_err().status, 413);
+    }
+
+    #[test]
+    fn paste_blocks_reject_empty_text_and_terminal_control_sequences() {
+        for s in ["", "  \t\n", "a\x1b[201~b", "abc\0", "a\u{3}"] {
+            let parts = [
+                MessagePart::Paste("first".into()),
+                MessagePart::Paste(s.into()),
+            ];
+            assert_eq!(check_parts(&parts, "", 100).unwrap_err().status, 400);
+        }
+        let parts = [MessagePart::Paste("first".into())];
+        assert_eq!(
+            check_parts(&parts, "a\x1b[201~", 100).unwrap_err().status,
+            400
+        );
+    }
+
     #[test]
     fn terminal_keys_accept_modifiers_without_passing_tmux_options_or_commands() {
         for key in [

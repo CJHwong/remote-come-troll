@@ -1,6 +1,8 @@
 //! Native macOS menu bar client for the rc-troll event store.
 #![warn(clippy::undocumented_unsafe_blocks)]
 mod check;
+mod clipboard;
+pub use clipboard::clipboard_png;
 mod identities;
 mod login;
 mod model;

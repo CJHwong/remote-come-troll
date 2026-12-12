@@ -11,13 +11,14 @@ changing the code. Keep that split.
 | `crates/macos/Try.command --check` | Exercise the native panel and its controls against an isolated tmux server. |
 | `crates/macos/Try.command --snapshot` | Print the session snapshot from the current event store. |
 | `bash scripts/test.sh` | The unit tests, then the app build. Run it before you claim anything. |
-| `cargo test --locked -p rc-troll-tmux -- --test-threads=2` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
+| `cargo test --locked -p rc-troll-tmux -- --test-threads=1` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
 | `cargo clippy --locked -p rc-troll-tmux --all-targets -- -D warnings` | Native terminal lint checks. |
 | `cargo build --release --locked -p rc-troll-tmux` | Build the terminal executable. |
 | `target/release/rc-troll-tmux install` | Preview terminal deployment without writes. |
 | `target/release/rc-troll-tmux install --shared --apply --reload --restart` | Deploy one shared renderer per server and replace sidebar processes. |
 | `target/release/rc-troll-tmux install --remote <host> --shared --apply` | The same install over ssh on a host with no checkout. Same flags, except `--home` and `--socket`. |
 | `python3 -m unittest discover -s tests -p 'test_stream_events.py'` | Run after `cargo build --bin rc-troll` to check the native stream with isolated event files. |
+| `python3 tests/terminal-keyboard-probe.py --images target/debug/rc-troll` | Playwright desktop and mobile checks for image and text cards, including exact ordered pastes into isolated tmux. |
 | `python3 tests/codex-title-probe.py` | Checks name capture and renames through real Codex hooks in an isolated profile. |
 | `python3 tests/shared-render-probe.py --binary target/release/rc-troll-tmux` | Compare renderer memory in isolated tmux servers. |
 | `python3 tests/shared-performance-probe.py --binary target/release/rc-troll-tmux --baseline <saved-binary>` | Compare shared renderer processor use and tmux launches in isolated servers. |
@@ -28,6 +29,19 @@ changing the code. Keep that split.
 | `python3 tests/live-probe.py` | Launch both clients in a disposable home. Review the Codex hooks in the interactive prompt. |
 | `python3 tests/close-probe.py [claude\|codex]` | What a closed session reports, under a real pty. |
 | `python3 scripts/demo-events.py /tmp/demo` | A synthetic events tree covering every state, plus a second machine. |
+
+## Continuous integration
+
+[Project checks](.github/workflows/project-checks.yml) runs on pull requests, pushes to `main` and manual dispatches. Keep the check names in sync with GitHub’s protection settings for `main`.
+
+| Check | Coverage |
+|---|---|
+| `quality` | Actionlint, ShellCheck, Ruff, Rust formatting and dependency policy |
+| `native` | macOS workspace Clippy, tests, signed app build and recorder verification |
+| `linux-x64` and `linux-arm64` | CLI build and Rust tests for the executable and server |
+| `phone` | Locked Flutter dependencies, analysis, tests and an ARM64 Android debug APK |
+
+The x64 Linux job also runs the two browser probes with Chrome and `@playwright/cli@0.1.23`. Run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll` for offline, keyboard and reconnect checks. Add `--images` for attachments. Both use an isolated tmux server.
 
 ## Rules that are not style
 

@@ -1,6 +1,6 @@
 //! One event store shared by discovery, the HTTP handler and the menu worker.
 use super::{
-    Session,
+    Scope, Session,
     events::{Event, Events, Reader},
     scan::Processes,
 };
@@ -215,7 +215,12 @@ impl Board {
         journal.flush(true)
     }
 
-    pub fn select(&self, sessions: Vec<Session>, hosts: BTreeMap<String, String>) -> Vec<Session> {
+    pub fn select(
+        &self,
+        sessions: Vec<Session>,
+        hosts: BTreeMap<String, String>,
+        scope: Scope,
+    ) -> Vec<Session> {
         let mut journal = self.0.lock().unwrap();
         let store = &mut journal.store;
         let now = super::now_secs() as i64;
@@ -234,6 +239,15 @@ impl Board {
         }
         let mut rows = Vec::new();
         for row in store.visible(now) {
+            // Only the process scan establishes tmux ownership. An old hook may
+            // still name a pane. Offline hosts retain their last verified scan.
+            if scope == Scope::Tmux
+                && row
+                    .live
+                    .is_none_or(|s| s.pane_id.is_empty() || s.agent_pid <= 0)
+            {
+                continue;
+            }
             let Some(connection) = row.connection else {
                 continue;
             };
@@ -322,6 +336,7 @@ mod tests {
                     ..Default::default()
                 }],
                 BTreeMap::from([("office".into(), "connected".into())]),
+                Scope::All,
             )
         };
         let board = Board::new(temp.path(), true);
@@ -360,8 +375,11 @@ mod tests {
             agent_pid: 123,
             ..Default::default()
         }];
-        assert_eq!(board.select(rows.clone(), hosts.clone()).len(), 1);
-        assert!(board.select(vec![], hosts).is_empty());
-        assert!(board.select(rows, BTreeMap::new()).is_empty());
+        assert_eq!(
+            board.select(rows.clone(), hosts.clone(), Scope::All).len(),
+            1
+        );
+        assert!(board.select(vec![], hosts, Scope::All).is_empty());
+        assert!(board.select(rows, BTreeMap::new(), Scope::All).is_empty());
     }
 }

@@ -72,6 +72,8 @@ pub struct Record {
     pub session: Option<String>,
     pub agent_id: Option<String>,
     pub agent: Option<String>,
+    pub tool: Option<String>,
+    pub turn: Option<String>,
     pub agent_pid: Option<u32>,
     pub agent_start: Option<String>,
     pub tmux: Option<String>,
@@ -97,6 +99,7 @@ struct Session {
     pid: u32,
     started: String,
     phase: Option<rc_troll_session::State>,
+    questions: rc_troll_session::Questions,
     /// Running subagents by id, with the time of the latest start.
     children: HashMap<String, f64>,
     sequence: u64,
@@ -243,14 +246,10 @@ impl Reader {
             session.child(&record.event, child, record.ts, &record.position);
             return;
         }
-        session.attention = record.position.clone();
         session.updated = session.updated.max(record.ts);
         session.forget_stale_children();
         if let Some(cwd) = record.cwd {
             session.cwd = cwd;
-        }
-        if record.event == "Stop" {
-            session.completion = record.position;
         }
         if let Some(agent) = record.agent {
             session.agent = agent;
@@ -263,14 +262,31 @@ impl Reader {
             // cancelled or crashed one never sends a stop.
             if pid != 0 && session.pid != pid {
                 session.children.clear();
+                session.questions = rc_troll_session::Questions::default();
             }
             session.pid = pid;
         }
         if let Some(started) = record.agent_start {
             session.started = started.split_whitespace().collect::<Vec<_>>().join(" ");
         }
+        let opened = session.questions.update(
+            &session.agent,
+            &record.event,
+            record.tool.as_deref(),
+            record.turn.as_deref(),
+        );
+        if opened || !session.questions.pending() || record.event == "PermissionRequest" {
+            session.attention = record.position;
+        }
+        if record.event == "Stop" {
+            session.completion.clone_from(&session.attention);
+        }
         let previous = session.phase.unwrap_or_default();
-        let next = previous.after(&record.event, &session.agent, session.phase.is_some());
+        let next = if session.questions.pending() {
+            rc_troll_session::State::Waiting
+        } else {
+            previous.after(&record.event, &session.agent, session.phase.is_some())
+        };
         if next != previous || record.event == "SessionStart" {
             session.phase = Some(next);
         }
@@ -514,6 +530,31 @@ mod tests {
             agent_pid: pid,
             ts,
             ..Record::default()
+        }
+    }
+
+    #[test]
+    fn codex_question_keeps_one_attention_marker_across_background_tools() {
+        let mut reader = Reader::new(PathBuf::new(), "test".into());
+        let ask = "request_user_input_async";
+        for (offset, kind, tool, phase, marker) in [
+            (1, "PreToolUse", ask, "waiting", 1),
+            (2, "PostToolUse", ask, "waiting", 1),
+            (3, "PreToolUse", "Bash", "waiting", 1),
+            (4, "PostToolUse", "Bash", "waiting", 1),
+            (5, "UserPromptSubmit", "", "working", 5),
+            (6, "PreToolUse", ask, "waiting", 6),
+            (7, "Stop", "", "done", 7),
+        ] {
+            reader.apply(Record {
+                agent: Some("codex".into()),
+                tool: Some(tool.into()),
+                position: format!("day:{offset}"),
+                ..event(kind, offset as f64, Some(9), None)
+            });
+            let parent = &reader.sessions["parent"];
+            assert_eq!(state(parent, false, 10.), phase);
+            assert_eq!(parent.attention, format!("day:{marker}"));
         }
     }
 

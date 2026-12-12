@@ -1,4 +1,5 @@
 //! Shared executable for the desktop app, HTTP server, agent hooks and tmux.
+mod paste;
 mod setup;
 use clap::{Args, Parser, Subcommand};
 use std::{env, path::PathBuf, process::ExitCode};
@@ -21,11 +22,22 @@ enum Command {
     /// Control the tmux sidebar.
     #[command(disable_help_flag = true)]
     Tmux(Pass),
+    /// Attach to tmux over SSH or Mosh with local Ctrl+V image paste.
+    Attach(paste::Attach),
+    /// Handle a Ctrl+V from a login wrapper.
+    #[command(hide = true)]
+    PasteImage(paste::Paste),
+    /// Confirm the focused terminal agent and receive a compact image.
+    #[command(hide = true)]
+    ReceiveImage(paste::Receive),
     /// Stream this host's events and process status over standard I/O.
     Stream(rc_troll_server::stream::Options),
     /// Serve a single bounded file request over SSH.
     #[command(hide = true)]
     RemoteFiles,
+    /// Stage a compact composer attachment on its destination machine.
+    #[command(hide = true)]
+    StoreImage,
     /// Record one Claude or Codex hook from standard input.
     Hook { agent: String },
     /// Record the end of an orchestrated session.
@@ -143,7 +155,15 @@ fn run() -> Result<(), String> {
         Some(Command::Menu(args)) => menu(args),
         Some(Command::Serve(pass)) => rc_troll_server::serve(pass.args),
         Some(Command::Tmux(pass)) => rc_troll_tmux::run(pass.args).map_err(|e| e.to_string()),
+        Some(Command::Attach(options)) => paste::attach(options),
+        Some(Command::ReceiveImage(options)) => paste::receive(options),
+        Some(Command::PasteImage(options)) => match paste::paste(options) {
+            Ok(true) => Ok(()),
+            Ok(false) => std::process::exit(1),
+            Err(message) => Err(message),
+        },
         Some(Command::Stream(options)) => rc_troll_server::stream::run(options),
+        Some(Command::StoreImage) => rc_troll_server::images::store_stdin(),
         Some(Command::RemoteFiles) => rc_troll_server::remote_files(),
         Some(Command::Hook { agent }) => {
             rc_troll_hooks::hook(&agent);
@@ -197,7 +217,10 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");
-            if env::args().nth(1).as_deref() == Some("run-end") {
+            if matches!(
+                env::args().nth(1).as_deref(),
+                Some("run-end" | "paste-image")
+            ) {
                 ExitCode::from(2)
             } else {
                 ExitCode::FAILURE

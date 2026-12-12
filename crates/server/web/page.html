@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Remote Come Troll</title>
   <link rel="icon" href="/static/favicon.svg?v=113" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=127">
+  <link rel="stylesheet" href="/static/style.css?v=129">
   <script src="/static/theme.js?v=113"></script>
 </head>
 <body>
@@ -87,7 +87,7 @@
           <h1 id="title">No session selected</h1>
           <p id="config-error" class="host-errors" role="alert" hidden></p>
           <div class="head-meta" id="head-meta">
-            <span id="meta">Sessions on this computer and over SSH appear here.</span><span class="host-chip" id="host" hidden></span>
+            <span id="meta">Claude Code and Codex sessions in tmux appear here.</span><span class="host-chip" id="host" hidden></span>
             <button class="jump-user" id="jump-user" type="button" aria-label="Jump to your message" title="Jump to your message" hidden>
               <span class="jump-user-label">You</span>
               <span class="jump-user-text" id="jump-user-text"></span>
@@ -132,8 +132,13 @@
       </div>
 
       <div class="composer-wrap">
-        <div class="send-error" id="send-error" hidden></div>
+        <div class="send-error" id="send-error" role="alert" hidden></div>
         <div class="composer">
+          <div class="attachments" id="attachments" role="group" aria-label="Message attachments" aria-live="polite" hidden></div>
+          <input id="image-picker" type="file" accept="image/*" multiple hidden>
+          <button type="button" id="attach-image" class="attach-image" aria-label="Attach images" title="Attach images" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg>
+          </button>
           <textarea id="composer" rows="1" placeholder="Choose a session to write." aria-label="Message the agent" disabled></textarea>
           <button class="send" id="send" type="button" aria-label="Send message" disabled>
             <svg viewBox="0 0 20 20"><path d="M10 16V4M5 9l5-5 5 5"/></svg>
@@ -217,6 +222,55 @@
   <div class="backdrop" id="backdrop"></div>
   <div class="file-backdrop" id="file-backdrop" hidden></div>
 
+  <template id="paste-card">
+    <button type="button" class="paste-review" aria-haspopup="dialog">
+      <strong>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM12 2v5h4M7 10h6M7 13h4"/></svg>
+        Pasted text
+      </strong>
+      <span class="paste-excerpt" dir="auto"></span>
+      <small></small>
+    </button>
+  </template>
+  <dialog id="image-dialog" aria-label="Image preview">
+    <header>
+      <div id="image-navigation">
+        <button type="button" class="icon-btn" id="image-previous" aria-label="Previous image">
+          <svg viewBox="0 0 20 20"><path d="M13 4l-6 6 6 6"/></svg>
+        </button>
+        <span id="image-position" aria-live="polite"></span>
+        <button type="button" class="icon-btn" id="image-next" aria-label="Next image">
+          <svg viewBox="0 0 20 20"><path d="M7 4l6 6-6 6"/></svg>
+        </button>
+      </div>
+      <span id="image-details"></span>
+      <button type="button" class="icon-btn" id="image-zoom" aria-label="Zoom in">
+        <svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="6"/><path d="M13 13l4.5 4.5M6 8.5h5"/><path class="plus" d="M8.5 6v5"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="image-close" aria-label="Close image" autofocus>
+        <svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>
+      </button>
+    </header>
+    <div id="image-stage" tabindex="0"><img id="image-full" alt=""></div>
+  </dialog>
+
+  <dialog id="paste-dialog" aria-labelledby="paste-title">
+    <header class="dialog-head">
+      <div>
+        <h2 id="paste-title">Pasted text</h2>
+        <p class="dialog-note" id="paste-info"></p>
+      </div>
+      <button type="button" class="icon-btn" id="paste-close" aria-label="Close preview" autofocus>
+        <svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>
+      </button>
+    </header>
+    <pre class="dialog-body" id="paste-content" tabindex="0" dir="auto"></pre>
+    <footer class="dialog-foot">
+      <button type="button" class="btn btn-danger" id="paste-remove">Remove</button>
+      <button type="button" class="btn btn-primary" id="paste-inline">Show in text field</button>
+    </footer>
+  </dialog>
+
   <div class="dialog" id="connect-dialog" hidden>
     <div class="dialog-overlay" data-close="connect"></div>
     <section class="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="connect-title">
@@ -256,6 +310,6 @@
   </div>
 
   <script src="/static/highlight.min.js?v=113"></script>
-  <script type="module" src="/static/app.js?v=129"></script>
+  <script type="module" src="/static/app.js?v=131"></script>
 </body>
 </html>

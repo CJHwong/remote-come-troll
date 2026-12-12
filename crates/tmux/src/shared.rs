@@ -616,6 +616,14 @@ pub fn run(options: &Options) -> io::Result<()> {
         rt::log(&format!("Shared service already running: {pid}"));
         return Ok(());
     }
+    // One detached renderer serves every session on this server. An installer
+    // or monitor may run in a colorless automation shell even on a color terminal.
+    let monochrome = model::tmux(&options.socket, &["show-environment", "-g", "NO_COLOR"])
+        .is_ok_and(|line| {
+            line.strip_prefix("NO_COLOR=")
+                .is_some_and(|s| !s.is_empty())
+        });
+    crossterm::style::force_color_output(!monochrome);
     sweep_endpoints(options)?;
     let path = endpoint(options)?;
     // Record the pid before the socket exists, so a sweep in any other process

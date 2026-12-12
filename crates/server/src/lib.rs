@@ -8,6 +8,7 @@ pub use desktop::{Desktop, Listener, PhoneAction};
 pub mod doctor;
 mod error;
 mod files;
+pub mod images;
 pub use files::remote_files;
 mod reload;
 pub mod stream;

@@ -28,6 +28,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+libc = "0.2"
+signal-hook = "0.3"
+rand = "0.8"
 rc-troll-tmux = { version = "0.1.0", path = "crates/tmux" }
 rc-troll-server = { version = "0.1.0", path = "crates/server" }
 rc-troll-hooks = { version = "0.1.0", path = "crates/hooks" }

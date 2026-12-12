@@ -2188,8 +2188,11 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
         .lines()
         .position(|line| line.contains("Third window"))
         .unwrap() as u16;
+    // Query pane geometry before timing the drag. The user-visible interval
+    // starts when the mouse events reach the terminal.
+    let drag = client.drag_bytes(&sandbox, &sidebar, source, target, 30);
     let started = std::time::Instant::now();
-    client.drag_repeated(&sandbox, &sidebar, source, target, 30);
+    client.send(drag.as_bytes());
     client.wait("window drag inserts the row and shifts the rest", || {
         sandbox.tmux(&[
             "list-windows",
@@ -3337,12 +3340,16 @@ impl Client {
                 Err(error) => panic!("PTY read: {error}"),
             }
         }
-        let queries = regex::Regex::new(
-            r"\x1b(?:\][^\x1b\x07]*(?:\x1b\\|\x07)|P[^\x1b]*\x1b\\|\[[0-?]*[ -/]*[@-~])",
-        )
-        .unwrap();
+        // Polling a terminal is part of the timing harness. Compile the
+        // query matcher only once, outside repeated reads of the PTY.
+        static QUERIES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"\x1b(?:\][^\x1b\x07]*(?:\x1b\\|\x07)|P[^\x1b]*\x1b\\|\[[0-?]*[ -/]*[@-~])",
+            )
+            .unwrap()
+        });
         // Answer terminal queries so tmux does not extend Escape while waiting for replies.
-        for query in queries.find_iter(std::str::from_utf8(&output).unwrap_or_default()) {
+        for query in QUERIES.find_iter(std::str::from_utf8(&output).unwrap_or_default()) {
             if query.as_str() == "\x1b[18t" {
                 self.send(format!("\x1b[8;40;{}t", self.width).as_bytes());
                 continue;
@@ -3481,14 +3488,14 @@ impl Client {
         );
     }
     /// Repeated motion inside one row must not run a helper per event.
-    fn drag_repeated(
-        &mut self,
+    fn drag_bytes(
+        &self,
         sandbox: &Sandbox,
         pane: &str,
         from_row: u16,
         to_row: u16,
         repetitions: usize,
-    ) {
+    ) -> String {
         let (left, top) = self.origin(sandbox, pane);
         let column = 1;
         let x = left + column + 1;
@@ -3498,7 +3505,7 @@ impl Client {
         }
         bytes.push_str(&format!("\x1b[<32;{};{}M", x, top + to_row + 1));
         bytes.push_str(&format!("\x1b[<0;{};{}m", x, top + to_row + 1));
-        self.send(bytes.as_bytes());
+        bytes
     }
     fn resize(&mut self, width: u16) {
         self.width = width;
@@ -4163,7 +4170,14 @@ fn terminal_controls(shared: bool) {
                 .lines()
                 .all(|line| line == "0")
         });
-        client.drain(Duration::from_millis(60));
+        // The prefix flag clears before the previous help pane exits.
+        // A second press while that pane exists intentionally opens nothing.
+        client.wait("shortcut sheet closes before the next prefix", || {
+            !sandbox
+                .tmux(&["list-panes", "-t", &window, "-F", "#{@window_sidebar}"])
+                .lines()
+                .any(|role| role == "3")
+        });
     }
     assert!(
         timings
@@ -5117,6 +5131,59 @@ fn monitor_polling(control: bool) {
             "Monitor did not exit after session closure"
         );
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn shared_dot_colors_follow_the_tmux_server_instead_of_the_launcher() {
+    for monochrome in [false, true] {
+        let sandbox = Sandbox::new();
+        sandbox.start("colors", "sleep 3600");
+        sandbox.tmux(&["set-option", "-g", "@window_sidebar_shared", "1"]);
+        if monochrome {
+            sandbox.tmux(&["set-environment", "-g", "NO_COLOR", "1"]);
+        } else {
+            sandbox.tmux(&["set-environment", "-gu", "NO_COLOR"]);
+        }
+        let pane = sandbox.tmux(&["display-message", "-p", "-t", "colors:", "#{pane_id}"]);
+        let pid: u32 = sandbox
+            .tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}"])
+            .parse()
+            .unwrap();
+        let start = success(
+            Command::new("/bin/ps")
+                .args(["-p", &pid.to_string(), "-o", "lstart="])
+                .output()
+                .unwrap(),
+        );
+        append_event(
+            &event_file(&sandbox),
+            serde_json::json!({"event":"SessionStart","session":"colors","agent":"claude","agent_pid":pid,"agent_start":start,"tmux":pane,"ts":1}),
+        );
+        let mut enable = sandbox.command("colors", "enable");
+        if monochrome {
+            enable.env_remove("NO_COLOR");
+        } else {
+            enable.env("NO_COLOR", "1");
+        }
+        success(enable.output().unwrap());
+        let sidebar = sandbox.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &pane,
+            "#{@window_sidebar_pane}",
+        ]);
+        let mut client = Client::attach(&sandbox, "colors");
+        let capture = || sandbox.tmux(&["capture-pane", "-e", "-p", "-t", &sidebar]);
+        client.wait("status dot is visible", || capture().contains('●'));
+        let output = capture();
+        let row = output.lines().find(|l| l.contains('●')).unwrap();
+        assert_eq!(
+            row.contains("38;5;") || row.contains("48;5;"),
+            !monochrome,
+            "dot colors for server NO_COLOR={monochrome}: {row:?}"
+        );
     }
 }
 

@@ -6,6 +6,7 @@ mod events;
 mod focus;
 mod install;
 mod model;
+pub mod paste;
 mod prefix;
 mod recovery;
 mod recovery_ui;
@@ -102,6 +103,11 @@ fn options(args: Vec<String>) -> io::Result<Options> {
                 "#{session_id}",
             ],
         )?;
+    }
+    // The shortcut sheet needs only the current client and session. Avoid
+    // running hostname discovery on the prefix key path.
+    if result.action == "prefix-help" {
+        return Ok(result);
     }
     result.event_root = env::var_os("RC_TROLL_DIR")
         .map(PathBuf::from)
