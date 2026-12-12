@@ -64,7 +64,10 @@ def exercise_browser(root, origin, capture):
     script = root / "exercise.js"
     session = f"rct-keyboard-{os.getpid()}"
     try:
-        browser(root, session, "open", "about:blank")
+        browser(root, session, "open", origin)
+        offline = Path(__file__).with_name("offline-browser.js").resolve()
+        result = browser(root, session, "run-code", f"--filename={offline}")
+        print(result.split("### Ran")[0].strip())
         for mobile in (False, True):
             offset = capture.stat().st_size
             script.write_text(

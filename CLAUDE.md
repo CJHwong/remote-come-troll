@@ -30,6 +30,19 @@ changing the code. Keep that split.
 | `python3 tests/close-probe.py [claude\|codex]` | What a closed session reports, under a real pty. |
 | `python3 scripts/demo-events.py /tmp/demo` | A synthetic events tree covering every state, plus a second machine. |
 
+## Continuous integration
+
+[Project checks](.github/workflows/project-checks.yml) runs on pull requests, pushes to `main` and manual dispatches. Keep the check names in sync with GitHub’s protection settings for `main`.
+
+| Check | Coverage |
+|---|---|
+| `quality` | Actionlint, ShellCheck, Ruff, Rust formatting and dependency policy |
+| `native` | macOS workspace Clippy, tests, signed app build and recorder verification |
+| `linux-x64` and `linux-arm64` | CLI build and Rust tests for the executable and server |
+| `phone` | Locked Flutter dependencies, analysis, tests and an ARM64 Android debug APK |
+
+The x64 Linux job also runs the two browser probes with Chrome and `@playwright/cli@0.1.23`. Run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll` for offline, keyboard and reconnect checks. Add `--images` for attachments. Both use an isolated tmux server.
+
 ## Rules that are not style
 
 1. **The hook must exit 0 and never hang.** Exit code 2 from a hook means "block
