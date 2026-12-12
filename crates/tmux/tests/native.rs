@@ -3340,12 +3340,16 @@ impl Client {
                 Err(error) => panic!("PTY read: {error}"),
             }
         }
-        let queries = regex::Regex::new(
-            r"\x1b(?:\][^\x1b\x07]*(?:\x1b\\|\x07)|P[^\x1b]*\x1b\\|\[[0-?]*[ -/]*[@-~])",
-        )
-        .unwrap();
+        // Polling a terminal is part of the timing harness. Compile the
+        // query matcher only once, outside repeated reads of the PTY.
+        static QUERIES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"\x1b(?:\][^\x1b\x07]*(?:\x1b\\|\x07)|P[^\x1b]*\x1b\\|\[[0-?]*[ -/]*[@-~])",
+            )
+            .unwrap()
+        });
         // Answer terminal queries so tmux does not extend Escape while waiting for replies.
-        for query in queries.find_iter(std::str::from_utf8(&output).unwrap_or_default()) {
+        for query in QUERIES.find_iter(std::str::from_utf8(&output).unwrap_or_default()) {
             if query.as_str() == "\x1b[18t" {
                 self.send(format!("\x1b[8;40;{}t", self.width).as_bytes());
                 continue;
@@ -4166,7 +4170,14 @@ fn terminal_controls(shared: bool) {
                 .lines()
                 .all(|line| line == "0")
         });
-        client.drain(Duration::from_millis(60));
+        // The prefix flag clears before the previous help pane exits.
+        // A second press while that pane exists intentionally opens nothing.
+        client.wait("shortcut sheet closes before the next prefix", || {
+            !sandbox
+                .tmux(&["list-panes", "-t", &window, "-F", "#{@window_sidebar}"])
+                .lines()
+                .any(|role| role == "3")
+        });
     }
     assert!(
         timings
