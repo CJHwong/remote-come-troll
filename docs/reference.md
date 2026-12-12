@@ -142,7 +142,9 @@ If the index is missing or unreadable, the hook still writes the event without a
 | `rc-troll checkpoint` | Preview event counts and eligible local days. Add `--apply` to save, verify and prune. |
 | `bash build.sh` | Builds `.build/Remote Come Troll.app`. |
 | `open ".build/Remote Come Troll.app"` | Opens the built macOS app. |
-| `rc-troll setup [--remote HOST] [--json]` | Inspect profile registrations, recorder, last events and tmux. |
+| `rc-troll setup [--remote HOST] [--json]` | Inspect installed and available builds, live session hook health, profiles, compatibility and tmux. |
+| `rc-troll setup --component update --apply` | Install this build and refresh an installed sidebar if it differs. |
+| `rc-troll setup --component repair --apply` | Repair the runtime, restart an installed sidebar and recover verified missing compatibility files. |
 | `rc-troll setup --component runtime\|claude\|codex\|tmux --apply` | Deploy one integration locally or with `--remote HOST`. Add `--migrate` to replace an old plugin. |
 | `rc-troll run-end SESSION_ID` | Mark a completed orchestrated run. |
 | `python3 scripts/merge-stores.py --verify` | Check retained local events when both old and new stores exist. |

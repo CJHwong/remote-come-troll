@@ -1,5 +1,7 @@
 //! A single inventory and deployment path for the CLI and the Settings window.
 //! No checkout, agent credentials, or trust records travel over SSH.
+pub(crate) mod compatibility;
+mod health;
 use clap::{Args, ValueEnum};
 use rc_troll_server::{local_path, local_program};
 use serde_json::{Value, json};
@@ -32,6 +34,10 @@ const ASSETS: &[(&str, &[u8])] = &[
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 enum Component {
     Runtime,
+    /// Update the recorder, marketplace and any installed sidebar together.
+    Update,
+    /// Restore verified compatibility files and repair installed components.
+    Repair,
     Claude,
     Codex,
     Tmux,
@@ -273,7 +279,12 @@ fn registration(bin: &Path, profile: &Path, agent: &str) -> Result<Value, String
                     .as_str()
                     .or(row["installPath"].as_str())
                     .unwrap_or_default();
-                v["current"] = json!(id == ID && matching_hooks(Path::new(src)));
+                v["cacheMissing"] = json!(
+                    id == ID
+                        && row["enabled"] == true
+                        && (src.is_empty() || !Path::new(src).join("hooks/hooks.json").is_file())
+                );
+                v["current"] = json!(id == ID && !src.is_empty() && matching_hooks(Path::new(src)));
             }
         }
     } else {
@@ -298,6 +309,9 @@ fn registration(bin: &Path, profile: &Path, agent: &str) -> Result<Value, String
             if id == OLD && enabled {
                 v["legacy"] = json!(id)
             }
+            if id == OLD && !enabled {
+                continue;
+            }
             let marketplace = id.split_once('@').unwrap().1;
             let list: Value = serde_json::from_str(&cli(
                 bin,
@@ -317,6 +331,11 @@ fn registration(bin: &Path, profile: &Path, agent: &str) -> Result<Value, String
                 .join(version);
             v["version"] = json!(version);
             v["enabled"] = json!(enabled && row.is_some_and(|r| r["enabled"] == true));
+            v["cacheMissing"] = json!(
+                id == ID
+                    && enabled
+                    && (version.is_empty() || !dir.join("hooks/hooks.json").is_file())
+            );
             v["current"] = json!(id == ID && matching_hooks(&dir));
             v["plugin"] = json!(id);
         }
@@ -646,42 +665,11 @@ fn codex_reviews(bin: &Path, profile: &Path, id: &str) -> Option<(usize, usize)>
     result
 }
 
-// Metadata only. A recent transcript write long after the last hook is a
-// reason to check the session, not proof that a quiet agent is disconnected.
-fn recent_activity(root: &Path, depth: usize, last: i64, budget: &mut usize) -> bool {
-    let Ok(entries) = fs::read_dir(root) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        if *budget == 0 {
-            break;
-        }
-        *budget -= 1;
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if depth > 0 && kind.is_dir() && recent_activity(&entry.path(), depth - 1, last, budget) {
-            return true;
-        }
-        if depth == 0
-            && kind.is_file()
-            && entry.path().extension().is_some_and(|x| x == "jsonl")
-            && let Ok(modified) = entry.metadata().and_then(|m| m.modified())
-            && modified.elapsed().is_ok_and(|d| d.as_secs() < 120)
-            && modified
-                .duration_since(std::time::UNIX_EPOCH)
-                .is_ok_and(|d| d.as_secs() as i64 > last + 90)
-        {
-            return true;
-        }
-    }
-    false
-}
 fn inventory(home: &Path, state: &Path, exe: &[u8]) -> Value {
     let market = state.join("marketplace");
-    let runtime = fs::read(state.join("bin/rc-troll")).is_ok_and(|b| b == exe);
+
     let mut data = json!({
-        "runtime":runtime, "stream":runtime,
+
         "marketplace":ASSETS.iter().all(|(path,bytes)|fs::read(market.join(path)).is_ok_and(|b|b==*bytes)),
         "version":serde_json::from_slice::<Value>(include_bytes!("../plugins/remote-come-troll/.claude-plugin/plugin.json")).unwrap()["version"],
         "events":last_events(state)
@@ -689,8 +677,7 @@ fn inventory(home: &Path, state: &Path, exe: &[u8]) -> Value {
     for agent in ["claude", "codex"] {
         let bin = local_program(agent);
         let mut profiles = Vec::new();
-        let last = data["events"][agent].as_i64().unwrap_or(0);
-        let mut active = false;
+
         if let Some(bin) = &bin {
             for path in paths(home, agent) {
                 let mut row=registration(bin,&path,agent).unwrap_or_else(|error|json!({"error":error,"profile":path.file_name().unwrap().to_string_lossy()}));
@@ -711,16 +698,10 @@ fn inventory(home: &Path, state: &Path, exe: &[u8]) -> Value {
                         json!("awaiting-review")
                     };
                 }
-                let (folder, depth) = if agent == "claude" {
-                    ("projects", 1)
-                } else {
-                    ("sessions", 3)
-                };
-                active |= recent_activity(&path.join(folder), depth, last, &mut 10000);
                 profiles.push(row);
             }
         }
-        data[agent] = json!({"available":bin.is_some(),"profiles":profiles,"possibleMiss":active});
+        data[agent] = json!({"available":bin.is_some(),"profiles":profiles});
     }
     let tmux = local_program("tmux");
     let windows = tmux
@@ -757,7 +738,10 @@ fn inventory(home: &Path, state: &Path, exe: &[u8]) -> Value {
         })
         .count();
     let sidebar = home.join(".agents/tmux/rc-troll-tmux");
-    data["tmux"] = json!({"available":tmux.is_some(),"installed":sidebar.is_file(),"current":fs::read(sidebar).is_ok_and(|b|b==exe),"windows":windows,"renderers":renderers});
+    data["tmux"] = json!({"available":tmux.is_some(),"installed":sidebar.is_file(),"current":health::executable(&sidebar) && fs::read(&sidebar).is_ok_and(|b|b==exe),"windows":windows,"renderers":renderers});
+    health::versions(&mut data, state, exe);
+    health::sessions(&mut data);
+    compatibility::diagnose(home, state, &mut data);
     data
 }
 fn local(opts: &Options) -> Result<Value, String> {
@@ -765,9 +749,45 @@ fn local(opts: &Options) -> Result<Value, String> {
     let state = home.join(".local/state/rc-troll");
     let market = state.join("marketplace");
     let exe = fs::read(env::current_exe().map_err(err)?).map_err(err)?;
+    let update = matches!(opts.component, Component::Update | Component::Repair);
+    let sidebar = home.join(".agents/tmux/rc-troll-tmux");
+    let refresh_sidebar = opts.component == Component::Tmux
+        || (update
+            && sidebar.is_file()
+            && (opts.component == Component::Repair
+                || !health::executable(&sidebar)
+                || !fs::read(&sidebar).is_ok_and(|b| b == exe)));
     if opts.apply {
-        if opts.component == Component::Tmux {
+        if refresh_sidebar {
             local_program("tmux").ok_or("Install tmux first")?;
+        }
+        if opts.component != Component::Tmux {
+            let path = state.join("bin/rc-troll");
+            if !health::executable(&path) || !fs::read(&path).is_ok_and(|b| b == exe) {
+                deploy(&path, &exe, 0o700)?;
+            }
+            deploy(
+                &state.join("runtime.json"),
+                health::receipt(&exe).to_string().as_bytes(),
+                0o600,
+            )?;
+            for (path, bytes) in ASSETS {
+                deploy(&market.join(path), bytes, 0o600)?;
+            }
+            if matches!(opts.component, Component::Claude | Component::Codex) {
+                let agent = if opts.component == Component::Claude {
+                    "claude"
+                } else {
+                    "codex"
+                };
+                let bin = local_program(agent).ok_or_else(|| format!("Install {agent} first"))?;
+                install_agent(agent, &bin, &paths(&home, agent), &market, opts.migrate)?;
+            }
+            if opts.component == Component::Repair {
+                compatibility::restore(&home, &state)?;
+            }
+        }
+        if refresh_sidebar {
             output(
                 Command::new(env::current_exe().map_err(err)?)
                     .env("PATH", local_path())
@@ -781,23 +801,16 @@ fn local(opts: &Options) -> Result<Value, String> {
                     ]),
                 60,
             )?;
-        } else {
-            deploy(&state.join("bin/rc-troll"), &exe, 0o700)?;
-            for (path, bytes) in ASSETS {
-                deploy(&market.join(path), bytes, 0o600)?;
-            }
-            if opts.component != Component::Runtime {
-                let agent = if opts.component == Component::Claude {
-                    "claude"
-                } else {
-                    "codex"
-                };
-                let bin = local_program(agent).ok_or_else(|| format!("Install {agent} first"))?;
-                install_agent(agent, &bin, &paths(&home, agent), &market, opts.migrate)?;
-            }
         }
     }
-    Ok(inventory(&home, &state, &exe))
+    let data = inventory(&home, &state, &exe);
+    if opts.apply && (update || (opts.component == Component::Codex && opts.migrate)) {
+        if update && data["updateAvailable"] == true {
+            return Err("Component verification failed. Run Diagnostics again.".into());
+        }
+        compatibility::schedule(&home, &state, &data)?;
+    }
+    Ok(data)
 }
 pub fn run(opts: Options) -> Result<(), String> {
     let result = match &opts.remote {
@@ -825,7 +838,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         }
         if !opts.apply {
             println!(
-                "Inspection only. Use setup --component runtime|claude|codex|tmux --apply to install."
+                "Inspection only. Use setup --component runtime|update|repair|claude|codex|tmux --apply to install."
             )
         }
     }

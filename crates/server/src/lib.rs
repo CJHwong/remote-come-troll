@@ -120,3 +120,24 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
     }
     result
 }
+
+/// Read the same live rows as the menu, without polling any configured remotes
+/// or taking ownership of the running server's checkpoint.
+#[tokio::main(flavor = "current_thread")]
+pub async fn local_hook_sessions() -> Result<Vec<Session>, String> {
+    let mut config = rc_troll_config::Config::load(None)?;
+    config.remote.clear();
+    let scan = Discovery::open(config, false);
+    let rows = scan.view(true).await;
+    let errors = scan.diagnostics().await;
+    if errors["discoveryError"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Err("Could not inspect local agent processes".into());
+    }
+    Ok(rows
+        .into_iter()
+        .filter(|row| row.agent_pid > 0 && row.host == "Local")
+        .collect())
+}

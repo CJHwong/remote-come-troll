@@ -218,11 +218,29 @@ already does.
 
 Quit it with a right click on the icon, or `killall rc-troll`.
 
+## Update a machine or repair missing components
+
+Open **Settings → Integrations** and select the machine. **Check Again** compares its installed recorder, stream helper, marketplace files and optional tmux sidebar with this app. The short build fingerprint distinguishes binaries with the same version. Older installations with no verified version record show the fingerprint alone.
+
+Choose **Update Machine** to install this app’s build on the selected machine. It restarts a changed sidebar and keeps regular panes open. The update uses your bundled executable, so the destination must support its OS and architecture. Check the versions before updating a separately managed machine.
+
+In **Diagnostics**, **Repair Components** also restarts an installed sidebar and can restore a missing 0.1.0 Codex cache from a verified local copy. An altered cache needs manual review. **Agents → Details** lists profile issues and the latest hook for each live session. Use **Repair Plugin** for a missing registration or plugin package. Review pending approvals in the agent itself. Reconnect older Mosh clients when convenient to enable native image handling.
+
+Command-line equivalents for a compatible SSH host are below. Omit `--remote peer` for a local installation.
+
+```sh
+rc-troll setup --remote peer --json
+rc-troll setup --remote peer --component update --apply
+rc-troll setup --remote peer --component repair --apply
+```
+
+After migration, update or repair, the installer checks the reviewed Codex profiles and records the processes that could still use the retired plugin. A background worker checks once per minute. Once those processes exit, it verifies the replacement registrations and archives the original 0.1.0 cache under `~/.local/state/rc-troll/backups/retired-codex-0.1.0`. A later update or repair resumes an interrupted cleanup. Unknown packages, changed files and unverified installations stay in place.
+
 ## Install or migrate agent integrations
 
 On a fresh Mac, Guided Setup finds the available command-line tools. You can reopen it from **Settings → General**. In **Integrations**, choose the machine, open **Details**, and check the listed profiles before installing. The installer looks for the default profile plus named `.claude-*` and `.codex-*` folders with agent settings in the account home. It runs each client’s own CLI in user scope. **Check Again** refreshes the report for the selected machine in the background. You can switch machines and browse the last results while a refresh runs. Returning to a machine within 30 seconds reuses its report.
 
-**Recent events** means the machine recorded an event from that agent in the minute before the displayed check time. **Quiet** means the last event was older. An idle agent can be quiet. **Possible gap** means a transcript changed recently without a corresponding event. **Renderer active** means a shared tmux renderer process was running. A warning about two hook sources identifies a profile with both direct settings hooks and an enabled plugin. These can record an event twice.
+**Recent events** means the machine recorded an event from that agent in the minute before the displayed check time. **Quiet** means the last event was older. An idle agent can be quiet. **Possible gap** means that session’s transcript changed in the last two minutes and its last matching hook is missing or more than 90 seconds behind the write. A long-running tool can cause a temporary gap. **Renderer active** means a shared tmux renderer process was running. A warning about two hook sources identifies a profile with both direct settings hooks and an enabled plugin. These can record an event twice.
 
 To install from the command line, point `rct` at the app you built. The first command after the assignment inspects the machine. Run the install command for each agent you use.
 
@@ -235,7 +253,7 @@ rct=".build/Remote Come Troll.app/Contents/MacOS/rc-troll"
 
 Both clients use the same [plugin manifest](../plugins/remote-come-troll/.claude-plugin/plugin.json) and [hook definitions](../plugins/remote-come-troll/hooks/hooks.json). Review commands with `/hooks` in each Codex profile. Start a fresh Claude Code session or run `/reload-plugins`.
 
-The command `rc-troll setup --component runtime --apply` deploys the native recorder, SSH helper and local marketplace only. **Diagnostics → Repair Components** does the same. The marketplace root is `~/.local/state/rc-troll/marketplace`. The agent install actions also deploy these files and run the equivalent of the following commands for their profiles.
+The command `rc-troll setup --component runtime --apply` deploys the native recorder, SSH helper and local marketplace only. The marketplace root is `~/.local/state/rc-troll/marketplace`. The agent install actions also deploy these files and run the equivalent of the following commands for their profiles.
 
 ```sh
 market="$HOME/.local/state/rc-troll/marketplace"

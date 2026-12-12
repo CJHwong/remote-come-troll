@@ -44,6 +44,8 @@ enum Command {
     RunEnd { session: String },
     /// Inspect this machine or install the bundled marketplace and integrations.
     Setup(setup::Options),
+    #[command(hide = true)]
+    RetireCache,
     /// Preview or apply a verified checkpoint and seven-day event retention.
     Checkpoint {
         #[arg(long)]
@@ -171,6 +173,7 @@ fn run() -> Result<(), String> {
         }
         Some(Command::RunEnd { session }) => rc_troll_hooks::run_end(&session),
         Some(Command::Setup(options)) => setup::run(options),
+        Some(Command::RetireCache) => setup::compatibility::retire(),
         Some(Command::Checkpoint {
             config,
             import_remote,

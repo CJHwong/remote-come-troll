@@ -492,17 +492,24 @@ impl Controller {
                 if !w.current().can_install() {
                     return Ok(());
                 }
+                if name == "update" {
+                    self.inspect(Some((name, false)), true);
+                    return Ok(());
+                }
                 let host = w.machine.borrow().clone();
                 let target = if host.is_empty() { "This Mac" } else { &host };
                 let body = match name {
                     "tmux" => {
                         "Back up the tmux configuration, install the shared sidebar and restart its renderer. Regular panes stay open."
                     }
+                    "repair" => {
+                        "Restore the recorder, marketplace and verified missing compatibility files. Restart an installed sidebar. Agent settings and hook trust stay unchanged."
+                    }
                     "runtime" => {
                         "Update the private recorder, stream helper and marketplace on this machine."
                     }
                     "codex" if migrate => {
-                        "Keep the previous plugin until Codex trusts all replacement hooks. After reviewing /hooks, choose Finish Migration to remove the previous plugin."
+                        "Keep the previous plugin until Codex trusts all replacement hooks. After reviewing /hooks, choose Finish Migration. Existing clients keep their cached plugin."
                     }
                     _ if migrate => {
                         "Install the shared plugin in the listed profiles and retire the previous plugin registration. Managed Claude settings hooks will be backed up and removed. Exclude the old Remote Come Troll plugin from any --plugin-dir launcher."
@@ -573,8 +580,12 @@ pub(super) fn check(c: &Controller) {
     assert!(w.page.get() == General);
     let data = serde_json::json!({
         "claude":{"available":true,"profiles":[{"profile":".claude","current":true,"enabled":true},{"profile":".claude-lab","enabled":true,"direct":true}]},
-        "codex":{"available":true,"profiles":[{"profile":".codex","current":true,"enabled":true,"reviewed":10,"version":"0.2.0"}]},
+        "codex":{"available":true,"profiles":[{"profile":".codex","current":true,"enabled":true,"reviewed":10,"version":"0.2.0"}],"possibleMiss":true,"sessions":[{"pane":"%1","profile":".codex","session":"71af6e90","health":"recent","lastEvent":now()-4},{"pane":"%3","profile":".codex","session":"42bc50af","health":"gap","lastEvent":now()-720}]},
         "events":{"claude":now()-6,"codex":now()-4},
+        "installedBuild":{"version":"0.1.0","sha256":"359a43956240"},
+        "availableBuild":{"version":"0.1.0","sha256":"9afa4f394204"},
+        "updateAvailable":true,"marketplace":true, "compatibility":{"terminalClients":1},
+
         "tmux":{"available":true,"renderers":1,"windows":4},"runtime":true,"version":"0.2.0"
     });
     let update = |status| {
@@ -614,6 +625,22 @@ pub(super) fn check(c: &Controller) {
         } else {
             w.page.set(page);
             c.draw_settings();
+        }
+        if matches!(page, Integrations | Diagnostics) {
+            assert!(
+                w.actions
+                    .borrow()
+                    .iter()
+                    .any(|a| matches!(a, Action::Install("update", false)))
+            );
+        }
+        if page == Diagnostics {
+            assert!(
+                w.actions
+                    .borrow()
+                    .iter()
+                    .any(|a| matches!(a, Action::Install("repair", false)))
+            );
         }
         if page == Phone {
             let field = w.fields.borrow()["port"].clone();

@@ -57,11 +57,24 @@ fn direct_warning(data: &Value) -> Option<String> {
 fn profiles<'a>(data: &'a Value, name: &str) -> &'a [Value] {
     data[name]["profiles"].as_array().map_or(&[], Vec::as_slice)
 }
+fn build_label(build: &Value) -> String {
+    let Some(hash) = build["sha256"].as_str() else {
+        return "Not installed".into();
+    };
+    let short = hash.chars().take(8).collect::<String>();
+    match build["version"].as_str() {
+        Some(version) => format!("v{version} · {short}"),
+        None => format!("Build {short}"),
+    }
+}
 fn summary(data: &Value, name: &str) -> (&'static str, bool) {
     if data[name]["available"] != true {
         return ("Not found", false);
     }
     if name == "tmux" {
+        if data[name]["installed"] == true && data[name]["current"] == false {
+            return ("Update available", false);
+        }
         return if data[name]["renderers"].as_u64().unwrap_or_default() > 0 {
             ("Renderer active", true)
         } else if data[name]["windows"].is_null() {
@@ -71,6 +84,17 @@ fn summary(data: &Value, name: &str) -> (&'static str, bool) {
         };
     }
     let p = profiles(data, name);
+    if name == "codex"
+        && matches!(
+            data["compatibility"]["cache"].as_str(),
+            Some("missing" | "modified")
+        )
+    {
+        return ("Check cache", false);
+    }
+    if p.iter().any(|r| r["cacheMissing"] == true) {
+        return ("Missing plugin", false);
+    }
     if p.iter().any(|r| r["error"].is_string()) {
         return ("Check failed", false);
     }
@@ -90,6 +114,14 @@ fn summary(data: &Value, name: &str) -> (&'static str, bool) {
     }
     if p.iter().any(|r| r["migration"] == "ready") {
         return ("Finish migration", false);
+    }
+    if p.iter()
+        .any(|r| r["current"] == false && r["enabled"] == true)
+    {
+        return ("Check plugin", false);
+    }
+    if data["sessionCheckFailed"] == true {
+        return ("Scan failed", false);
     }
     if data[name]["possibleMiss"] == true {
         return ("Possible gap", false);
@@ -451,6 +483,31 @@ impl<'a> Layout<'a> {
         self.button(label, 407., y, 120., Action::Inspect)
             .setEnabled(report.job.is_none());
     }
+    fn build_row(&self, report: &MachineReport, y: f64) {
+        let data = &report.data;
+        let installed = build_label(&data["installedBuild"]);
+        let available = build_label(&data["availableBuild"]);
+        let update = data["updateAvailable"] == true;
+        self.label(&format!("Installed · {installed}"), 3., y, 372., 13., true);
+        let note = if update {
+            format!("Available · {available}")
+        } else {
+            "Matches this app".into()
+        };
+        self.label(&note, 3., y + 20., 370., 12., false);
+        if update {
+            self.button(
+                "Update Machine",
+                371.,
+                y + 2.,
+                155.,
+                Action::Install("update", false),
+            )
+            .setEnabled(report.can_install());
+        } else {
+            self.indicator("Up to date", true, 407., y + 10., 118.);
+        }
+    }
     fn integrations(&self) -> f64 {
         self.picker();
         let report = self.w.current();
@@ -508,23 +565,26 @@ impl<'a> Layout<'a> {
                 self.indicator(text, ok, 315., y + 25., 127.);
                 self.button("Details", 442., y + 17., 80., Action::Show(Details(name)));
             }
-            if let Some(warning) = direct_warning(data) {
-                self.symbol(
-                    "exclamationmark.triangle.fill",
-                    rect(2., 339., 15., 15.),
-                    &NSColor::systemOrangeColor(),
-                );
-                self.note(&warning, 22., 337., 504., 42.);
-            } else {
-                self.note("Recent events means a hook arrived in the minute before the check. Quiet sessions may be idle.",2.,337.,524.,40.);
-            }
+            self.build_row(&report, 331.);
         }
+        let warning = direct_warning(data);
+        let footer = if let Some(warning) = warning {
+            self.symbol(
+                "exclamationmark.triangle.fill",
+                rect(2., 375., 15., 15.),
+                &NSColor::systemOrangeColor(),
+            );
+            self.note(&warning, 22., 373., 504., 40.);
+            411.
+        } else {
+            383.
+        };
         if data.is_null() && report.job.is_some() {
             self.note("Reading agent profiles and tmux status… You can switch machines or keep using Settings.",2.,64.,503.,60.);
         }
-        self.button("Diagnostics", 0., 384., 118., Action::Show(Diagnostics));
-        self.refresh_button(&report, 384.);
-        430.
+        self.button("Diagnostics", 0., footer, 118., Action::Show(Diagnostics));
+        self.refresh_button(&report, footer);
+        footer + 40.
     }
     fn details(&self, name: &'static str) -> f64 {
         let report = self.w.current();
@@ -593,7 +653,9 @@ impl<'a> Layout<'a> {
                 } else {
                     "Disabled or missing"
                 };
-                let source = if row["direct"] == true && row["enabled"] == true {
+                let source = if row["cacheMissing"] == true {
+                    "Cache missing"
+                } else if row["direct"] == true && row["enabled"] == true {
                     "Direct hooks + plugin"
                 } else if row["direct"] == true {
                     "Direct hooks"
@@ -620,7 +682,9 @@ impl<'a> Layout<'a> {
                 y += 66.;
             }
             y += 17.;
-            let hint = if staged {
+            let hint = if p.iter().any(|r| r["cacheMissing"] == true) {
+                "The registered plugin files are missing. Repair Plugin installs them again. Review any new hook requests in the agent."
+            } else if staged {
                 "The previous plugin remains enabled. Review the rc-troll commands in Codex /hooks, then finish migration to avoid duplicate events."
             } else if d[name]["possibleMiss"] == true {
                 "A transcript changed recently without a matching hook. Check that the plugin is loaded in that session."
@@ -635,7 +699,9 @@ impl<'a> Layout<'a> {
             };
             self.note(hint, 1., y, 522., 51.);
             y += 56.;
-            if staged {
+            if p.iter().any(|r| r["cacheMissing"] == true) && !migrate {
+                "Repair Plugin"
+            } else if staged {
                 "Finish Migration"
             } else if migrate {
                 "Migrate Plugin"
@@ -666,55 +732,152 @@ impl<'a> Layout<'a> {
                     && report.can_install()
                     && !(name == "codex" && p.iter().any(|r| r["direct"] == true)),
             );
-        y + 40.
+        y += 53.;
+        if let Some(sessions) = d[name]["sessions"].as_array().filter(|s| !s.is_empty()) {
+            self.label("Session hooks", 1., y, 340., 14., true);
+            y += 27.;
+            self.group(y, sessions.len());
+            for session in sessions {
+                let pane = session["pane"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Terminal");
+                let profile = session["profile"].as_str().unwrap_or("");
+                let id = session["session"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .rev()
+                    .take(8)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>();
+                self.label(
+                    &format!("{pane} · {profile} · {id}"),
+                    14.,
+                    y + 12.,
+                    348.,
+                    13.,
+                    true,
+                );
+                let last = session["lastEvent"]
+                    .as_i64()
+                    .map(|v| format!("Last event {}", clock(v)))
+                    .unwrap_or_else(|| "No matching hook recorded".into());
+                self.label(&last, 14., y + 34., 340., 12., false);
+                let (label, ok) = match session["health"].as_str() {
+                    Some("recent") => ("Recent events", true),
+                    Some("quiet") => ("Quiet", true),
+                    Some("gap") => ("Possible gap", false),
+                    _ => ("No events yet", false),
+                };
+                self.indicator(label, ok, 369., y + 24., 145.);
+                y += 66.;
+            }
+            y += 15.;
+        }
+        y
     }
     fn diagnostics(&self) -> f64 {
         self.picker();
         let report = self.w.current();
         let d = &report.data;
-        if !d.is_null() {
-            self.group(52., 3);
-            for (i, (key, label, hint)) in [
-                ("runtime", "Native recorder", "Writes local hook events"),
-                (
-                    "marketplace",
-                    "Plugin marketplace",
-                    "One package for Claude Code and Codex",
-                ),
-                (
-                    "stream",
-                    "SSH stream helper",
-                    "Supplies events to other machines",
-                ),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let y = 52. + i as f64 * 66.;
-                let ok = d[key] == true;
-                self.row(y, label, hint);
-                self.indicator(
-                    if ok { "Current" } else { "Needs update" },
-                    ok,
-                    394.,
-                    y + 24.,
-                    130.,
-                );
-            }
-            self.button(
-                "Repair Components",
-                348.,
-                264.,
-                180.,
-                Action::Install("runtime", false),
-            )
-            .setEnabled(report.can_install());
-            self.button("Agent Details", 0., 264., 134., Action::Show(Integrations));
+        if d.is_null() {
+            self.note("Checking the selected machine…", 2., 65., 520., 48.);
+            self.refresh_button(&report, 120.);
+            return 180.;
         }
-        self.note("Repair installs the recorder, marketplace and stream helper. Manage agent registrations and the tmux sidebar under Integrations.",1.,311.,520.,56.);
-        self.button("Open Local Logs", 0., 387., 148., Action::Logs);
-        self.refresh_button(&report, 387.);
-        435.
+        self.build_row(&report, 57.);
+        self.group(108., 3);
+        for (i, (key, label, hint)) in [
+            (
+                "runtime",
+                "Recorder and SSH stream",
+                "Collects events for this machine",
+            ),
+            (
+                "marketplace",
+                "Plugin marketplace",
+                "Bundled Claude Code and Codex hooks",
+            ),
+            (
+                "tmux",
+                "Shared tmux sidebar",
+                "Keeps existing terminal panes open",
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 108. + i as f64 * 66.;
+            let absent = *key == "tmux" && d["tmux"]["installed"] != true;
+            let ok = if *key == "tmux" {
+                d["tmux"]["current"] == true
+            } else {
+                d[*key] == true
+            };
+            self.row(y, label, hint);
+            self.indicator(
+                if absent {
+                    "Optional"
+                } else if ok {
+                    "Current"
+                } else {
+                    "Needs update"
+                },
+                ok || absent,
+                389.,
+                y + 24.,
+                137.,
+            );
+        }
+        self.button("Agents", 0., 319., 87., Action::Show(Integrations));
+        self.button("Local Logs", 90., 319., 112., Action::Logs);
+        self.refresh_button(&report, 319.);
+        self.button(
+            "Repair Components",
+            207.,
+            319.,
+            194.,
+            Action::Install("repair", false),
+        )
+        .setEnabled(report.can_install());
+        let mut y = 364.;
+        let compat = &d["compatibility"];
+        let mut notes = Vec::new();
+        if d["sessionCheckFailed"] == true {
+            notes.push("Session scan failed. Check tmux access and machine configuration.");
+        }
+        if compat["processCheck"] == false {
+            notes.push("Process check unavailable. Compatibility files will stay in place.");
+        }
+        match compat["cache"].as_str(){
+            Some("missing")=>notes.push("Earlier Codex files are missing. Repair Components can restore the verified copy for running sessions."),
+            Some("modified")=>notes.push("The earlier Codex cache differs from the original. Check /hooks. Repair leaves modified files alone."),
+            Some("retained")=>notes.push("Earlier Codex files are retained for open clients. They can be archived after those clients exit."),
+            _=>{}
+        }
+        if compat["terminalClients"].as_u64().unwrap_or_default() > 0 {
+            notes.push("An older Mosh client is open. Reconnect when convenient to use the current paste handler. Your tmux session stays open.");
+        }
+        for agent in ["codex", "claude"] {
+            if !summary(d, agent).1 && d[agent]["available"] == true {
+                notes.push(if agent == "codex" {
+                    "Check Codex in Agents for missing hooks, session gaps and approvals."
+                } else {
+                    "Check Claude Code in Agents for missing hooks and session gaps."
+                });
+            }
+        }
+        if notes.is_empty() {
+            notes.push("No compatibility issues detected. Repair preserves agent approvals and personal settings.");
+        }
+        for note in notes {
+            self.note(note, 2., y, 521., 48.);
+            y += 49.;
+        }
+        y + 8.
     }
     fn welcome(&self) -> f64 {
         self.note("Choose the agents you use on this Mac. You can return to Guided Setup in General at any time.",2.,1.,515.,48.);
