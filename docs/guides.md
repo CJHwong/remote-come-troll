@@ -2,7 +2,7 @@
 
 Tasks, one at a time. Each one ends with what you should see.
 
-These guides describe the macOS panel and shared event collection.
+For a first run, follow [your first session on Mac](tutorial.md).
 For the terminal interface, see the [tmux guide](../crates/tmux/README.md).
 
 ## Build or update the macOS app
@@ -121,6 +121,32 @@ Each jump shares one deadline across its commands.
 
 SSH navigation selects the pane on the remote machine. If tmux has a custom installation path, set the host’s tmux override once.
 
+## Use the web console
+
+1. Start Claude Code or Codex in a tmux pane. The web console and phone show verified tmux sessions. The Mac menu also includes standalone terminal tabs.
+2. Right-click the menu bar icon and choose **Start Server**. Choose **Open Web Console** or open <http://127.0.0.1:8787> if you kept the default port.
+3. Select a session. Use the composer to send a message, [review a long paste](#paste-text) or [attach an image](#paste-images). Select **Terminal** to answer a prompt directly in the pane.
+
+On desktop, click the terminal output to type. On Android, tap **Keyboard**. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.
+
+For Android access, choose **Connect Phone…** and [pair the phone](../apps/phone/README.md#pair-and-verify). **Stop Server** leaves menu tracking active. The app remembers the server setting for each configuration.
+
+For a [standalone server](../crates/server/README.md), run `rc-troll serve` with the menu app closed. Only one process can write the [session checkpoint](how-it-works.md#checkpoint-and-recovery) for a state directory.
+
+## Change settings
+
+Right-click the menu icon and choose **Settings…**. Use **Machines** for SSH aliases and **Web & Phone** for the port and sharing. **Advanced → Open TOML** opens `~/.config/remote-come-troll/config.toml`. Local sessions work without a configuration file.
+
+After saving, check the server address in Settings. An invalid file leaves the previous settings active. A port change takes effect once the new listener opens. Changing sharing settings can reconnect phone clients.
+
+To import a former server configuration, preview the changes from the repository root.
+
+```sh
+./target/release/rc-troll migrate-config --server /path/to/rc-troll.toml
+```
+
+Review the summary, then repeat with `--apply`. The import preserves the identity path and navigation routes. To try a separate configuration, supply the same `--config PATH` to the migration, menu and server commands.
+
 ## Paste text
 
 In the web or phone composer, paste as usual. On Android, you can also tap a clip in your keyboard's clipboard. A single paste with at least 1,000 characters or 10 lines becomes a **Pasted text** card. Shorter pastes go into the text field. Open a card to read the full text, choose **Show in text field** to edit it at the cursor, or use **×** to remove it. Each session keeps its own draft in browser memory until you send or reload the page.
@@ -195,6 +221,17 @@ Quit it with a right click on the icon, or `killall rc-troll`.
 On a fresh Mac, Guided Setup finds the available command-line tools. You can reopen it from **Settings → General**. In **Integrations**, choose the machine, open **Details**, and check the listed profiles before installing. The installer looks for the default profile plus named `.claude-*` and `.codex-*` folders with agent settings in the account home. It runs each client’s own CLI in user scope. **Check Again** refreshes the report for the selected machine in the background. You can switch machines and browse the last results while a refresh runs. Returning to a machine within 30 seconds reuses its report.
 
 **Recent events** means the machine recorded an event from that agent in the minute before the displayed check time. **Quiet** means the last event was older. An idle agent can be quiet. **Possible gap** means a transcript changed recently without a corresponding event. **Renderer active** means a shared tmux renderer process was running. A warning about two hook sources identifies a profile with both direct settings hooks and an enabled plugin. These can record an event twice.
+
+To install from the command line, point `rct` at the app you built. The first command after the assignment inspects the machine. Run the install command for each agent you use.
+
+```sh
+rct=".build/Remote Come Troll.app/Contents/MacOS/rc-troll"
+"$rct" setup
+"$rct" setup --component claude --apply
+"$rct" setup --component codex --apply
+```
+
+Both clients use the same [plugin manifest](../plugins/remote-come-troll/.claude-plugin/plugin.json) and [hook definitions](../plugins/remote-come-troll/hooks/hooks.json). Review commands with `/hooks` in each Codex profile. Start a fresh Claude Code session or run `/reload-plugins`.
 
 The command `rc-troll setup --component runtime --apply` deploys the native recorder, SSH helper and local marketplace only. **Diagnostics → Repair Components** does the same. The marketplace root is `~/.local/state/rc-troll/marketplace`. The agent install actions also deploy these files and run the equivalent of the following commands for their profiles.
 
