@@ -36,4 +36,4 @@ Open **Guided Setup** to connect an agent. Already using an older version? Follo
 | Reference | [Status colors, commands and paths](docs/reference.md) · [Server options](crates/server/README.md) · [tmux keys](crates/tmux/docs/reference.md) |
 | Explanation | [How sessions and hooks work](docs/how-it-works.md) · [How the sidebar works](crates/tmux/docs/explanation.md) |
 
-[Development](CLAUDE.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+[Development](CLAUDE.md) · [Changelog](CHANGELOG.md) · [Releases](docs/releasing.md) · [MIT license](LICENSE)

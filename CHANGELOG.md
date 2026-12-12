@@ -8,9 +8,15 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- Codex migration keeps the original, trusted plugin files available to running clients and archives them after those processes exit.
+- Interactive shell logins and custom tmux commands support the native image paste relay.
+
 - Codex questions stay visible in the menu, tmux sidebar, web console and phone while other tools run.
 
 ### Added
+
+- Integration details show per-session hook health. Update Machine compares build fingerprints, and Diagnostics can restore verified missing components.
+- The release workflow builds Linux archives and publishes signed macOS and Android packages on matching version tags.
 
 - Paste compact images into remote agent drafts over SSH or Mosh. The web and Android composers accept image attachments and show the prepared upload size.
 - Review, edit or remove long pastes as text cards in the web and phone composer. Send replays text and image cards in order.

@@ -45,9 +45,13 @@ lipo -create \
     "$IDENTITY" 1
 
 if [ -n "${NOTARY_PROFILE:-}" ]; then
+    notary=(--keychain-profile "$NOTARY_PROFILE")
+    if [[ -n "${NOTARY_KEYCHAIN:-}" ]]; then
+        notary+=(--keychain "$NOTARY_KEYCHAIN")
+    fi
     ZIP="$HERE/.build/Remote Come Troll $VERSION.zip"
     ditto -c -k --keepParent "$APP" "$ZIP"
-    xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun notarytool submit "$ZIP" "${notary[@]}" --wait
     xcrun stapler staple "$APP"
 else
     echo "NOTARY_PROFILE is not set; skipping the app notarization."
@@ -59,7 +63,7 @@ hdiutil create -volname "Remote Come Troll $VERSION" -srcfolder "$APP" \
 codesign --force --sign "$IDENTITY" --timestamp "$DMG"
 
 if [ -n "${NOTARY_PROFILE:-}" ]; then
-    xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun notarytool submit "$DMG" "${notary[@]}" --wait
     xcrun stapler staple "$DMG"
 fi
 

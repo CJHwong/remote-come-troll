@@ -5,12 +5,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: project-checks-${{ github.event.pull_request.number || github.ref }}
+  group: project-checks-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -37,6 +38,7 @@ jobs:
           ruff format --check .
       - name: Check Rust formatting and dependency policy
         run: |
+          bash scripts/check-release.sh
           cargo fmt --all --check
           cargo deny check
 
