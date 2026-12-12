@@ -170,6 +170,8 @@ rct="$HOME/Applications/Remote Come Troll.app/Contents/MacOS/rc-troll"
 
 Add a tmux session name after the alias to select it. Use `--socket /absolute/socket/path` for another tmux server. SSH is the default. Use `--via mosh` or `--via mosh-tailcat` with the corresponding transport installed. Mosh carries the interactive terminal. The image takes a separate, noninteractive SSH connection to the same machine. The Tailcat variant uses its SSH proxy.
 
+To open a login shell and enter tmux later, run `"$rct" attach office --shell`. To run a specific tmux command, use `"$rct" attach office --tmux new-session -A -s work`. Put all Remote Come Troll options before `--tmux`. Everything after it goes to tmux.
+
 In a fresh attachment, focus a Claude Code or Codex prompt and press **Ctrl+V**. The path arrives as a bracketed paste. Check the draft and press Enter yourself. A plain text clipboard leaves the key available to the terminal. Use the normal terminal paste shortcut for text. Existing terminals need a new attachment to use the local clipboard handler. Leave the tmux server and agent processes running.
 
 The local terminal reads the clipboard only on the image shortcut. On macOS it reads the native pasteboard. Linux uses `wl-paste` or `xclip`. The receiver matches the originating tmux client and checks its foreground pane before accepting bytes and again before inserting the path. A focus change aborts the paste. This does not require a global Ctrl+V binding, OSC 52 clipboard access or terminal passthrough.
@@ -246,7 +248,7 @@ codex plugin add remote-come-troll@rc-troll
 For the older skills-directory or `@agents` plugin, choose **Migrate Plugin** or add `--migrate` to the agent install command. The installer checks each profile and updates each shared settings and plugin directory pair once.
 
 - **Claude Code** backs up and removes explicitly marked settings hooks only after it verifies the replacement. The backup lives in `~/.local/state/rc-troll/backups`. Exclude the previous Remote Come Troll plugin from custom `--plugin-dir` launchers. Keep unrelated plugins available. Run `/reload-plugins` or open a fresh session.
-- **Codex** keeps the older registration until the client confirms that all ten replacement hooks are enabled and trusted. Review the new `remote-come-troll@rc-troll` commands in `/hooks`, then choose **Finish Migration** or rerun the same migration command. Finish promptly because both plugins can emit events once approved. If direct Codex settings hooks exist, remove those separately and review the remaining registrations.
+- **Codex** keeps the older registration until the client confirms that all ten replacement hooks are enabled and trusted. Review the new `remote-come-troll@rc-troll` commands in `/hooks`, then choose **Finish Migration** or rerun the same migration command. Finishing disables the old registration for new clients. Keep the old plugin cache until all sessions opened before the migration have exited. Those sessions can still use it for status updates. If direct Codex settings hooks exist, remove those separately and review the remaining registrations.
 - **tmux** backs up its previous installation, reloads the shared sidebar configuration and restarts the renderer. The installer preserves regular content panes.
 
 After a turn, use **Check Again** to verify the last event. See the [cutover checklist](cutover.md) for upgrade order and recovery.

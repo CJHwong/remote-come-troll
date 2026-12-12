@@ -26,6 +26,12 @@ pub struct Attach {
     via: Via,
     #[arg(long, default_value = "")]
     socket: String,
+    /// Start a login shell. You can enter tmux after connecting.
+    #[arg(long, conflicts_with = "session")]
+    shell: bool,
+    /// Run tmux with the remaining arguments instead of attach-session.
+    #[arg(long, num_args = 0.., allow_hyphen_values = true, conflicts_with_all = ["session", "shell"])]
+    tmux: Option<Vec<String>>,
 }
 #[derive(Args)]
 pub struct Paste {
@@ -68,29 +74,31 @@ pub fn attach(opts: Attach) -> Result<(), String> {
     // Keep a waiting shell with the login marker as argv[0]. Tailcat sees
     // that shell instead of tmux, so relay the saved colour replies on the
     // remote end when its helper is installed.
-    let script = r#"export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+    let script = if opts.shell {
+        r#""${SHELL:-/bin/sh}" -l; exit $?"#
+    } else {
+        r#"export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 if [ -n "${MOSH_TAILCAT_COLOURS:-}" ] && command -v mosh-tailcat >/dev/null; then
     mosh-tailcat colours -- tmux "$@"
 else
     tmux "$@"
 fi
-exit $?"#;
-    let mut args = vec![
-        "sh".to_owned(),
-        "-c".into(),
-        script.into(),
-        marker.clone(),
-        "-u".into(),
-    ];
-    if !opts.socket.is_empty() {
+exit $?"#
+    };
+    let mut args = vec!["sh".to_owned(), "-c".into(), script.into(), marker.clone()];
+    if !opts.shell && !opts.socket.is_empty() {
         args.extend(["-S".into(), opts.socket.clone()]);
     }
-    args.push("attach-session".into());
-    if let Some(name) = opts.session {
-        if name.is_empty() || name.chars().any(char::is_control) {
-            return Err("Invalid tmux session".into());
+    if let Some(custom) = opts.tmux {
+        args.extend(custom);
+    } else if !opts.shell {
+        args.extend(["-u".into(), "attach-session".into()]);
+        if let Some(name) = opts.session {
+            if name.is_empty() || name.chars().any(char::is_control) {
+                return Err("Invalid tmux session".into());
+            }
+            args.extend(["-t".into(), name]);
         }
-        args.extend(["-t".into(), name]);
     }
     let mut cmd = match opts.via {
         Via::Ssh => {

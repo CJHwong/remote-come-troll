@@ -360,6 +360,57 @@ fn retire_managed(profile: &Path, state: &Path) -> Result<(), String> {
     if removed == 0 {
         return Err("Unrecognized direct hook. Remove it manually before migrating.".into());
     }
+    replace_settings(
+        state,
+        &file,
+        &original,
+        &serde_json::to_vec_pretty(&doc).map_err(err)?,
+        ("claude-settings-", ".json"),
+    )
+}
+
+// Codex keeps the plugin configuration it loaded when the client started.
+// `plugin remove` also deletes the working directory of those live hooks.
+// Disable the old registration for future clients and leave its cache intact.
+fn disable_old_codex(profile: &Path, state: &Path) -> Result<(), String> {
+    let file = profile.join("config.toml").canonicalize().map_err(err)?;
+    let original = fs::read_to_string(&file).map_err(err)?;
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| "Cannot parse Codex configuration")?;
+    let plugins = doc.get_mut("plugins").ok_or("No Codex plugins")?;
+    let enabled = |item: &toml_edit::Item| item.get("enabled").and_then(|v| v.as_bool());
+    if plugins.get(ID).and_then(enabled) != Some(true) {
+        return Err("The replacement Codex plugin is no longer enabled.".into());
+    }
+    let old = plugins
+        .get_mut(OLD)
+        .ok_or("Previous Codex plugin is missing")?;
+    if enabled(old) != Some(true) {
+        return Ok(());
+    }
+    let flag = old["enabled"]
+        .as_value_mut()
+        .ok_or("Invalid Codex plugin flag")?;
+    let decor = flag.decor().clone();
+    *flag = false.into();
+    *flag.decor_mut() = decor;
+    replace_settings(
+        state,
+        &file,
+        original.as_bytes(),
+        doc.to_string().as_bytes(),
+        ("codex-config-", ".toml"),
+    )
+}
+
+fn replace_settings(
+    state: &Path,
+    file: &Path,
+    original: &[u8],
+    updated: &[u8],
+    (prefix, suffix): (&str, &str),
+) -> Result<(), String> {
     let backups = state.join("backups");
     fs::DirBuilder::new()
         .mode(0o700)
@@ -367,16 +418,16 @@ fn retire_managed(profile: &Path, state: &Path) -> Result<(), String> {
         .create(&backups)
         .map_err(err)?;
     let mut backup = tempfile::Builder::new()
-        .prefix("claude-settings-")
-        .suffix(".json")
+        .prefix(prefix)
+        .suffix(suffix)
         .tempfile_in(backups)
         .map_err(err)?;
-    backup.write_all(&original).map_err(err)?;
+    backup.write_all(original).map_err(err)?;
     backup.keep().map_err(|e| err(e.error))?;
-    if fs::read(&file).map_err(err)? != original {
-        return Err("Claude settings changed. Run migration again.".into());
+    if fs::read(file).map_err(err)? != original {
+        return Err("Settings changed. Run migration again.".into());
     }
-    deploy(&file, &serde_json::to_vec_pretty(&doc).map_err(err)?, 0o600)
+    deploy(file, updated, 0o600)
 }
 // Config and plugin directories are often shared by profile symlinks.
 // Inventory still checks every profile. Run the mutating CLI once per store.
@@ -472,7 +523,7 @@ fn install_agent(
             if agent == "claude" {
                 run(&["plugin", "disable", old])?;
             } else if replacement_ready(codex_reviews(bin, profile, ID)) {
-                run(&["plugin", "remove", old])?;
+                disable_old_codex(profile, market.parent().unwrap())?;
                 let verified = registration(bin, profile, agent)?;
                 if verified["enabled"] != true
                     || verified["current"] != true
@@ -808,6 +859,38 @@ mod tests {
         let all = paths(h.path(), "codex");
         assert_eq!(all.len(), 2);
         assert_eq!(install_targets(&all, "codex"), vec![base]);
+    }
+    #[test]
+    fn codex_migration_keeps_live_hook_paths_and_changes_only_the_old_flag() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path();
+        let hook = p.join("plugins/cache/agents/remote-come-troll/0.1.0/hooks/codex.json");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "live").unwrap();
+        let original = format!(
+            "[plugins.\"{OLD}\"]\nenabled = true # previous\n[plugins.\"{ID}\"]\nenabled = true\n[other]\nvalue = 42\n"
+        );
+        let config = p.join("shared.toml");
+        fs::write(&config, &original).unwrap();
+        std::os::unix::fs::symlink(&config, p.join("config.toml")).unwrap();
+        disable_old_codex(p, p).unwrap();
+        disable_old_codex(p, p).unwrap();
+        assert!(p.join("config.toml").is_symlink());
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            original.replacen("true", "false", 1)
+        );
+        assert_eq!(fs::read_to_string(&hook).unwrap(), "live");
+        let backups = fs::read_dir(p.join("backups"))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), original);
+        let inactive = original.replace("true\n", "false\n");
+        fs::write(&config, &inactive).unwrap();
+        assert!(disable_old_codex(p, p).is_err());
+        assert_eq!(fs::read_to_string(config).unwrap(), inactive);
     }
     #[test]
     fn migration_backs_up_only_managed_handlers_and_preserves_links() {

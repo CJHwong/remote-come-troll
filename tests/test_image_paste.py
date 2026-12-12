@@ -84,7 +84,7 @@ class Paste(unittest.TestCase):
             time.sleep(0.04)
         self.fail("Timed out waiting for the fixture")
 
-    def connect(self, via):
+    def connect(self, via, *args):
         transport = self.root / via
         script = {
             "ssh": 'exec sh -c "$3"',
@@ -100,7 +100,7 @@ class Paste(unittest.TestCase):
         self.addCleanup(os.close, slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
         proc = subprocess.Popen(
-            [BINARY, "attach", "--socket", self.socket, "--via", via, "sample", "test"],
+            [BINARY, "attach", "--socket", self.socket, "--via", via, "sample", *args],
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -149,8 +149,8 @@ class Paste(unittest.TestCase):
         self.addCleanup(self.close, proc)
         return proc
 
-    def run_paste(self, via):
-        self.connect(via)
+    def run_paste(self, via, *args):
+        self.connect(via, *args)
         self.assertEqual(self.receiver(True).communicate(timeout=5)[0], b"PASS\n")
         proc = self.receiver()
         self.assertEqual(proc.stdout.readline(), b"READY\n")
@@ -166,13 +166,34 @@ class Paste(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_ssh(self):
-        self.run_paste("ssh")
+        self.run_paste("ssh", "test")
 
     def test_mosh(self):
-        self.run_paste("mosh")
+        self.run_paste("mosh", "test")
 
     def test_tailcat(self):
-        self.run_paste("mosh-tailcat")
+        self.run_paste("mosh-tailcat", "test")
+
+    def test_login_shell_can_enter_tmux_later(self):
+        shell = self.root / "login shell"
+        shell.write_text(
+            '#!/bin/sh\ntest "$1" = -l || exit 3\n'
+            'exec tmux -S "$HOME/private.sock" attach -t test\n'
+        )
+        shell.chmod(0o700)
+        self.env["SHELL"] = str(shell)
+        self.run_paste("mosh-tailcat", "--shell")
+
+    def test_custom_tmux_command_preserves_arguments(self):
+        name = "work 'with spaces'"
+        self.tmux("rename-session", "-t", "test", name)
+        self.run_paste("ssh", "--tmux", "attach", "-t", name)
+
+    def test_bare_tmux_starts_a_new_session_without_pasting_to_the_old_one(self):
+        self.connect("mosh-tailcat", "--tmux")
+        self.assertEqual(len(self.tmux("list-sessions").splitlines()), 2)
+        self.assertEqual(self.receiver().communicate(timeout=5)[0], b"PASS\n")
+        self.assertEqual(self.capture.read_bytes(), b"")
 
     def test_pane_change_cancels_transfer_and_removes_temporary_image(self):
         self.connect("ssh")
