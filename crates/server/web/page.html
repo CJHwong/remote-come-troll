@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Remote Come Troll</title>
   <link rel="icon" href="/static/favicon.svg?v=113" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=127">
+  <link rel="stylesheet" href="/static/style.css?v=128">
   <script src="/static/theme.js?v=113"></script>
 </head>
 <body>
@@ -134,6 +134,11 @@
       <div class="composer-wrap">
         <div class="send-error" id="send-error" hidden></div>
         <div class="composer">
+          <div class="attachments" id="attachments" role="group" aria-label="Attached images" aria-live="polite" hidden></div>
+          <input id="image-picker" type="file" accept="image/*" multiple hidden>
+          <button type="button" id="attach-image" class="attach-image" aria-label="Attach images" title="Attach images" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg>
+          </button>
           <textarea id="composer" rows="1" placeholder="Choose a session to write." aria-label="Message the agent" disabled></textarea>
           <button class="send" id="send" type="button" aria-label="Send message" disabled>
             <svg viewBox="0 0 20 20"><path d="M10 16V4M5 9l5-5 5 5"/></svg>
@@ -256,6 +261,6 @@
   </div>
 
   <script src="/static/highlight.min.js?v=113"></script>
-  <script type="module" src="/static/app.js?v=129"></script>
+  <script type="module" src="/static/app.js?v=130"></script>
 </body>
 </html>

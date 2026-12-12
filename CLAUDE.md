@@ -18,6 +18,7 @@ changing the code. Keep that split.
 | `target/release/rc-troll-tmux install --shared --apply --reload --restart` | Deploy one shared renderer per server and replace sidebar processes. |
 | `target/release/rc-troll-tmux install --remote <host> --shared --apply` | The same install over ssh on a host with no checkout. Same flags, except `--home` and `--socket`. |
 | `python3 -m unittest discover -s tests -p 'test_stream_events.py'` | Run after `cargo build --bin rc-troll` to check the native stream with isolated event files. |
+| `python3 tests/terminal-keyboard-probe.py --images target/debug/rc-troll` | Playwright desktop and mobile image attachment checks against isolated tmux and a fake agent. |
 | `python3 tests/codex-title-probe.py` | Checks name capture and renames through real Codex hooks in an isolated profile. |
 | `python3 tests/shared-render-probe.py --binary target/release/rc-troll-tmux` | Compare renderer memory in isolated tmux servers. |
 | `python3 tests/shared-performance-probe.py --binary target/release/rc-troll-tmux --baseline <saved-binary>` | Compare shared renderer processor use and tmux launches in isolated servers. |

@@ -1,3 +1,4 @@
+import { imageDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 
 const DOT_LABEL = {
@@ -438,6 +439,10 @@ const sendBtn = $("#send");
 const sideState = $("#side-state");
 const sendError = $("#send-error");
 const composerState = $("#composer-state");
+const attachments = imageDrafts({
+  input: composerEl, session: () => ui.selectedId, update: renderComposer,
+  error: showSendError, formatBytes,
+});
 if (new URLSearchParams(location.search).get("view") === "phone") {
   document.documentElement.classList.add("phone-app");
 }
@@ -1437,7 +1442,9 @@ function renderComposer() {
   else if (terminalOffline) composerEl.placeholder = "Reconnecting...";
   else if (prompt) composerEl.placeholder = "Open Terminal to answer the prompt.";
   else composerEl.placeholder = "Message the agent...";
-  sendBtn.disabled = composerEl.disabled || !composerEl.value.trim() || ui.sending;
+  attachments.render();
+  sendBtn.disabled = composerEl.disabled || (!composerEl.value.trim() && !attachments.count())
+    || attachments.busy() || ui.sending;
   composerState.textContent = terminalOffline
     ? "Reconnecting..."
     : prompt
@@ -1605,7 +1612,9 @@ function applyMessages(selected) {
   if (ui.pending) {
     const text = ui.pending.text;
     const shown = ui.messages.some(
-      (message) => message.role === "user" && String(message.text || "").trim() === text,
+      (message) => message.role === "user" && (ui.pending.count
+        ? message.seq >= ui.pending.after && message.images?.length >= ui.pending.count
+        : String(message.text || "").trim() === text),
     );
     if (shown) clearPending();
   }
@@ -1827,9 +1836,9 @@ function selectSession(id) {
   else startEvents();
 }
 
-function setPending(text) {
+function setPending(text, count = 0) {
   clearPending();
-  ui.pending = { text: text.trim() };
+  ui.pending = { text: text.trim(), count, after: ui.after };
   ui.anchorUser = true;
   ui.scrollBottom = false;
   renderChat();
@@ -1866,21 +1875,24 @@ function hideSendError() {
 async function sendMessage() {
   const text = composerEl.value;
   const session = state.selected;
-  if (hostOffline(session) || composerEl.disabled || !text.trim() || !session || session.id !== ui.selectedId || ui.sending) return;
+  const count = attachments.count();
+  if (hostOffline(session) || composerEl.disabled || (!text.trim() && !count)
+      || attachments.busy() || !session || session.id !== ui.selectedId || ui.sending) return;
   const sessionId = session.id;
   const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
   ui.sending = sessionId;
   hideSendError();
-  setPending(text);
+  setPending(text || (count === 1 ? "1 image" : count + " images"), count);
   renderComposer();
   try {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    const action = count ? "images" : "messages";
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/${action}`, {
       method: "POST",
       signal: controller.signal,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      headers: count ? { "X-RC-Troll-Attachments": "1" } : { "Content-Type": "application/json" },
+      body: count ? attachments.body(payload) : JSON.stringify(payload),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -1892,6 +1904,7 @@ async function sendMessage() {
       throw new Error("Delivery unconfirmed. Check the session before retrying.");
     }
     ui.drafts.delete(sessionId);
+    if (count) attachments.clear(sessionId);
     if (ui.selectedId === sessionId) {
       composerEl.value = "";
       resizeComposer();

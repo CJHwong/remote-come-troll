@@ -7,6 +7,7 @@ Build rc-troll, then run `python3 tests/terminal-keyboard-probe.py target/debug/
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import socket
@@ -26,6 +27,7 @@ def browser(root, session, *args):
     )
     if result.returncode or "### Error" in result.stdout:
         raise AssertionError(result.stdout + result.stderr)
+    return result.stdout
 
 
 def wait_for_pane(origin, pane, process):
@@ -68,7 +70,38 @@ def exercise_browser(root, origin, capture):
         browser(root, session, "close")
 
 
-def check(binary, root):
+def exercise_images(root, origin, capture):
+    code = Path(__file__).with_name("image-composer-browser.js").read_text()
+    script = root / "images.js"
+    session = f"rct-images-{os.getpid()}"
+    try:
+        browser(root, session, "open", "about:blank")
+        for mobile in (False, True):
+            offset = capture.stat().st_size
+            script.write_text(
+                code.replace("VIEWPORT", json.dumps(mobile)).replace("ORIGIN", origin)
+            )
+            result = browser(root, session, "run-code", f"--filename={script}")
+            received = capture.read_bytes()[offset:]
+            match = re.fullmatch(
+                rb"\x1b\[200~([^\x1b]+)\x1b\[201~"
+                + (b"" if mobile else rb"\x1b\[200~Review this\x1b\[201~")
+                + rb"\r",
+                received,
+            )
+            assert match, repr(received[:256])
+            file = Path(os.fsdecode(match[1]))
+            assert file.parent.samefile(root / "home/.local/state/rc-troll/images")
+            assert (
+                file.stat().st_size <= 256 * 1024
+                and file.stat().st_mode & 0o777 == 0o600
+            )
+            print("Image transfer", result.split("### Ran")[0].strip())
+    finally:
+        browser(root, session, "close")
+
+
+def check(binary, root, images=False):
     home = root / "home"
     home.mkdir()
     env = dict(os.environ, HOME=str(home), TMUX_TMPDIR=str(root))
@@ -112,6 +145,16 @@ def check(binary, root):
                 }
             )
         )
+        if images:
+            tool = root / "claude-probe"
+            tool.write_text(f"""#!/bin/sh
+printf '['
+cat "{directory}/{pid}.json"
+printf ']'
+""")
+            tool.chmod(0o700)
+            with config.open("a") as f:
+                f.write(f'[agents]\nclaude_bin="{tool}"\n')
         process = subprocess.Popen(
             [binary, "serve", "--no-connect", "--config", config],
             env=env,
@@ -120,7 +163,7 @@ def check(binary, root):
         try:
             origin = f"http://127.0.0.1:{port}"
             wait_for_pane(origin, pane, process)
-            exercise_browser(root, origin, capture)
+            (exercise_images if images else exercise_browser)(root, origin, capture)
         finally:
             process.terminate()
             try:
@@ -135,5 +178,7 @@ def check(binary, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--images", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rct-keyboard-") as directory:
-        check(parser.parse_args().binary.resolve(), Path(directory))
+        check(args.binary.resolve(), Path(directory), args.images)

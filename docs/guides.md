@@ -121,6 +121,27 @@ Each jump shares one deadline across its commands.
 
 SSH navigation selects the pane on the remote machine. If tmux has a custom installation path, set the host’s tmux override once.
 
+## Paste images
+
+**Web and phone.** Paste a screenshot in the composer, drag in an image or choose **+**. Up to four thumbnails stay with the selected session's draft. Each shows its compressed size. Remove one with **×**, add an optional caption, then press **Send**. The image stays on this device until you send. If delivery is uncertain, inspect the terminal draft before retrying. The terminal keyboard panel continues to handle text and keys.
+
+**SSH and Mosh.** Update the local runtime and the one on the destination machine. Substitute your SSH alias for `office` and the actual location of your Mac app.
+
+```sh
+rct="$HOME/Applications/Remote Come Troll.app/Contents/MacOS/rc-troll"
+"$rct" setup --component runtime --apply
+"$rct" setup --remote office --component runtime --apply
+"$rct" attach office
+```
+
+Add a tmux session name after the alias to select it. Use `--socket /absolute/socket/path` for another tmux server. SSH is the default. Use `--via mosh` or `--via mosh-tailcat` with the corresponding transport installed. Mosh carries the interactive terminal. The image takes a separate, noninteractive SSH connection to the same machine. The Tailcat variant uses its SSH proxy.
+
+In a fresh attachment, focus a Claude Code or Codex prompt and press **Ctrl+V**. The path arrives as a bracketed paste. Check the draft and press Enter yourself. A plain text clipboard leaves the key available to the terminal. Use the normal terminal paste shortcut for text. Existing terminals need a new attachment to use the local clipboard handler. Leave the tmux server and agent processes running.
+
+The local terminal reads the clipboard only on the image shortcut. On macOS it reads the native pasteboard. Linux uses `wl-paste` or `xclip`. The receiver matches the originating tmux client and checks its foreground pane before accepting bytes and again before inserting the path. A focus change aborts the paste. This does not require a global Ctrl+V binding, OSC 52 clipboard access or terminal passthrough.
+
+**Image size and storage.** Both paths resize automatically before transmission. The long edge is at most 1,280 pixels and each attachment is at most 256 KiB. Wide or noisy pictures may shrink further. Small screenshots can stay PNG. JPEG output uses a white backdrop for transparency. Accepted sources are limited to 25 MiB and 64 million pixels. Images are private files under `~/.local/state/rc-troll/images/` on the agent machine. The next image saved there removes generated files older than 24 hours. Delete a sensitive image sooner once the agent has read it.
+
 ## Close a run an orchestrator finished
 
 An orchestrator that runs an agent per turn and tears the pane down after each turn

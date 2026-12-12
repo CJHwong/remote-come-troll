@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import 'palette.dart';
 import 'probe.dart';
@@ -118,7 +119,36 @@ class _BrowserPageState extends State<BrowserPage> {
           },
         ),
       );
+    final platform = _controller.platform;
+    if (platform is AndroidWebViewController) {
+      unawaited(platform.setOnShowFileSelector(_chooseImages));
+    }
     unawaited(_open());
+  }
+
+  Future<List<String>> _chooseImages(FileSelectorParams request) async {
+    if (request.mode == FileSelectorMode.save ||
+        !request.acceptTypes.contains('image/*')) {
+      return [];
+    }
+    final page = Uri.tryParse(await _controller.currentUrl() ?? '');
+    if (!mounted ||
+        page == null ||
+        page.scheme != 'http' ||
+        page.host != _page.host ||
+        page.port != _page.port) {
+      return [];
+    }
+    try {
+      const channel = MethodChannel('remote_come_troll/native');
+      return await channel.invokeListMethod<String>(
+            'chooseImages',
+            request.mode == FileSelectorMode.openMultiple,
+          ) ??
+          [];
+    } on PlatformException {
+      return [];
+    }
   }
 
   Future<void> _installConnectionTrigger() async {
@@ -211,10 +241,7 @@ class _BrowserPageState extends State<BrowserPage> {
                       ),
                     ),
                     const SizedBox(width: 9),
-                    const Text(
-                      'Connected',
-                      style: TextStyle(fontSize: 14),
-                    ),
+                    const Text('Connected', style: TextStyle(fontSize: 14)),
                     const SizedBox(width: 8),
                     const Text(
                       'through the relay',
@@ -223,10 +250,7 @@ class _BrowserPageState extends State<BrowserPage> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                row(
-                  label: 'Scan a new code',
-                  onTap: () => closeAnd('scan'),
-                ),
+                row(label: 'Scan a new code', onTap: () => closeAnd('scan')),
                 row(
                   label: 'Copy pairing link',
                   onTap: () async {

@@ -6,6 +6,7 @@ mod events;
 mod focus;
 mod install;
 mod model;
+pub mod paste;
 mod prefix;
 mod recovery;
 mod recovery_ui;

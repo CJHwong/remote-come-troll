@@ -57,6 +57,8 @@ For a standalone server, run `rc-troll serve`. Only one process can write the se
 
 In the web console, open **Terminal** and click the output to type into the displayed pane. On a phone, tap **Keyboard** to type with the native keyboard. The toolbar provides Esc, Tab, arrows, Enter, and a one-shot Ctrl modifier. Paste inserts clipboard text without adding Enter. After a connection error, check the pane before typing again.
 
+To [attach screenshots](docs/guides.md#paste-images), paste, drop, or select an image with **+** in the message composer. For an interactive remote tmux session, run `rc-troll attach office` or `rc-troll attach office --via mosh` and press **Ctrl+V** in Claude Code or Codex. Images shrink automatically on the sending device.
+
 ### Configuration
 
 The menu and server read `~/.config/remote-come-troll/config.toml`. Right-click the menu icon and select **Settings…**. The five sections cover launch and badge preferences, SSH machines, integrations, web and phone access, and advanced options. **Advanced → Open TOML** opens the underlying file. Saving the file updates the running menu and server. Invalid settings keep the previous configuration active. Port changes take effect only after the new listener opens. Changing the sharing configuration can reconnect phone clients.

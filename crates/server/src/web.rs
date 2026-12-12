@@ -3,7 +3,7 @@ use crate::{
     connect::Connect,
     discovery::{Discovery, Session},
     error::{ApiError, Result},
-    files, terminal,
+    files, images, terminal,
     transcripts::Store,
 };
 use axum::{
@@ -280,6 +280,73 @@ async fn session_get(
     };
     Ok(Json(v))
 }
+// Use binary multipart fields. A custom header also prevents third-party
+// HTML forms from submitting a paste through the loopback interface.
+async fn image_message(
+    State(a): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    mut form: axum::extract::Multipart,
+) -> Result<Json<Value>> {
+    validate_id(&id)?;
+    if headers
+        .get("x-rc-troll-attachments")
+        .and_then(|v| v.to_str().ok())
+        != Some("1")
+    {
+        return Err(ApiError::new(
+            403,
+            "attachments",
+            "Use the message composer to attach images.",
+        ));
+    }
+    let invalid = || ApiError::new(400, "attachments", "Invalid image message.");
+    let mut fields = HashMap::new();
+    let mut files = Vec::new();
+    while let Some(field) = form.next_field().await.map_err(|_| invalid())? {
+        let key = field.name().ok_or_else(invalid)?.to_owned();
+        if key == "image" && files.len() < images::MAX_COUNT {
+            let bytes = field.bytes().await.map_err(|_| invalid())?;
+            if bytes.len() > images::MAX_BYTES {
+                return Err(ApiError::new(413, "attachments", "Image exceeds 256 KiB."));
+            }
+            files.push(bytes.to_vec());
+        } else if matches!(key.as_str(), "text" | "expectedHost" | "expectedPaneId")
+            && !fields.contains_key(&key)
+        {
+            fields.insert(key, field.text().await.map_err(|_| invalid())?);
+        } else {
+            return Err(invalid());
+        }
+    }
+    let get = |key: &str| fields.get(key).map(String::as_str).ok_or_else(invalid);
+    let (text, host, pane) = (get("text")?, get("expectedHost")?, get("expectedPaneId")?);
+    if files.is_empty() || host.is_empty() || pane.is_empty() {
+        return Err(invalid());
+    }
+    let images = tokio::task::spawn_blocking(move || {
+        files
+            .into_iter()
+            .map(images::Attachment::checked)
+            .collect::<std::result::Result<Vec<_>, _>>()
+    })
+    .await
+    .map_err(|_| invalid())?
+    .map_err(|message| ApiError::new(400, "attachments", message))?;
+    let runtime = a.runtime.borrow().clone();
+    terminal::send(
+        &runtime.config,
+        &runtime.discovery,
+        &id,
+        text,
+        Some(host),
+        Some(pane),
+        images,
+    )
+    .await
+    .map(Json)
+}
+
 async fn session_post(
     State(a): State<Shared>,
     Path((id, action)): Path<(String, String)>,
@@ -305,6 +372,7 @@ async fn session_post(
                     .ok_or_else(|| ApiError::new(400, "", "text must be a string"))?,
                 v["expectedHost"].as_str(),
                 v["expectedPaneId"].as_str(),
+                vec![],
             )
             .await?
         }
@@ -465,7 +533,7 @@ async fn headers(request: axum::extract::Request<Body>, next: Next) -> Response 
         ("x-frame-options", "DENY"),
         (
             "content-security-policy",
-            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",
         ),
     ] {
         r.headers_mut().insert(
@@ -506,6 +574,7 @@ pub fn router(a: Shared) -> Router {
             "/api/sessions/{id}/{*action}",
             get(session_get).post(session_post),
         )
+        .route("/api/sessions/{id}/images",post(image_message).layer(DefaultBodyLimit::max(images::MAX_COUNT*images::MAX_BYTES+128*1024)))
         .route("/api/connect/{op}", post(connect).get(connect))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(CompressionLayer::new())

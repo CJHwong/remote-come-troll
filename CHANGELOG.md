@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Paste compact images into remote agent drafts over SSH or Mosh. The web and Android composers accept image attachments and show the prepared upload size.
+
 - A shared Claude Code and Codex marketplace, a separately signed deployable copy of the recorder, and checkout-free SSH setup.
 - Native macOS Settings, per-machine integration checks, guided setup and a read-only view of cached sessions while a machine reconnects.
 - A [cutover checklist](docs/cutover.md) and a retained-event check for existing split stores.
