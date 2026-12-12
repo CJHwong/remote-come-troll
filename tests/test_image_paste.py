@@ -1,6 +1,9 @@
 """Real private tmux with a throwaway agent, simulated transports and no clipboard access."""
 
 import fcntl
+import json
+import sys
+import threading
 import os
 from pathlib import Path
 import pty
@@ -62,6 +65,7 @@ class Paste(unittest.TestCase):
             "36",
             f"stty raw -echo; printf '\\033[?2004h'; exec {shlex.quote(str(agent))} > {shlex.quote(str(self.capture))}",
         )
+        self.addCleanup(self.wait, self.renderer_stopped)
         self.addCleanup(self.tmux, "kill-server")
         self.wait(
             lambda: (
@@ -71,6 +75,17 @@ class Paste(unittest.TestCase):
                 == "codex"
             )
         )
+
+    def renderer_stopped(self):
+        # A renderer can exit on socket disconnect before unlinking its pid file.
+        for path in (self.root / ".local/state/rc-troll-tmux").glob("shared-*.pid"):
+            try:
+                pid = int(path.read_text())
+                os.kill(pid, 0)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            return False
+        return True
 
     def tmux(self, *args):
         return subprocess.check_output(
@@ -84,7 +99,7 @@ class Paste(unittest.TestCase):
             time.sleep(0.04)
         self.fail("Timed out waiting for the fixture")
 
-    def connect(self, via, *args):
+    def connect(self, via, *args, binary=BINARY):
         transport = self.root / via
         script = {
             "ssh": 'exec sh -c "$3"',
@@ -100,7 +115,7 @@ class Paste(unittest.TestCase):
         self.addCleanup(os.close, slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
         proc = subprocess.Popen(
-            [BINARY, "attach", "--socket", self.socket, "--via", via, "sample", *args],
+            [binary, "attach", "--socket", self.socket, "--via", via, "sample", *args],
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -110,7 +125,9 @@ class Paste(unittest.TestCase):
         self.wait(
             lambda: (
                 proc.poll() is not None
-                or self.tmux("list-clients", "-F", "#{client_pid}")
+                or self.tmux(
+                    "list-clients", "-F", "#{?client_control_mode,,#{client_pid}}"
+                )
             )
         )
         if proc.poll() is not None:
@@ -164,6 +181,142 @@ class Paste(unittest.TestCase):
         path = Path(os.fsdecode(match[1]))
         self.assertEqual(path.read_bytes(), PNG)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_live_upgrade_keeps_login_content_hooks_and_shared_sidebar(self):
+        # Direct every tmux invocation, including those inside the installer,
+        # at this test's private socket. Never read the macOS clipboard.
+        pane, pid = self.tmux(
+            "display-message", "-p", "-t", "test:", "#{pane_id} #{pane_pid}"
+        ).split()
+        self.env.update(
+            TMUX=f"{self.socket},0,0", TMUX_PANE=pane, TMUX_TMPDIR=str(self.root)
+        )
+        self.assertEqual(
+            subprocess.check_output(
+                ["tmux", "display-message", "-p", "#{socket_path}"],
+                env=self.env,
+                text=True,
+            ).strip(),
+            str(self.socket),
+        )
+        state = self.root / ".local/state/rc-troll"
+        runtime = state / "bin/rc-troll"
+        sidebar = self.root / ".agents/tmux/rc-troll-tmux"
+
+        def setup(component):
+            result = subprocess.run(
+                [BINARY, "setup", "--component", component, "--apply", "--json"],
+                env=self.env,
+                timeout=60,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                result.returncode, 0, result.stdout[-300:] + result.stderr[-300:]
+            )
+            return json.loads(result.stdout)
+
+        setup("runtime")
+        setup("tmux")
+        subprocess.run(
+            [sidebar, "--socket", self.socket, "--session", "test", "enable"],
+            env=self.env,
+            check=True,
+            timeout=12,
+        )
+        self.tmux("select-pane", "-t", pane)
+        self.env.pop("TMUX")
+        self.env.pop("TMUX_PANE")
+        self.env["WAYLAND_DISPLAY"] = "test"
+        clipboard = self.root / "wl-paste"
+        clipboard.write_text('#!/bin/sh\ncat "$HOME/fixture.png"\n')
+        clipboard.chmod(0o700)
+        (self.root / "fixture.png").write_bytes(PNG)
+        ssh = self.root / "ssh"
+        ssh.write_text(
+            '#!/bin/sh\nfor arg do last=$arg; done\ncase "$last" in *receive-image*) exec sh -c "$last";; *) exit 3;; esac\n'
+        )
+        ssh.chmod(0o700)
+        master = self.connect("mosh-tailcat", "test", binary=runtime)
+
+        def drain():
+            try:
+                while os.read(master, 16384):
+                    pass
+            except OSError:
+                pass
+
+        threading.Thread(target=drain, daemon=True).start()
+        client = self.tmux(
+            "list-clients", "-F", "#{?client_control_mode,,#{client_pid}}"
+        )
+        hook = json.loads(
+            (
+                state / "marketplace/plugins/remote-come-troll/hooks/hooks.json"
+            ).read_text()
+        )["hooks"]["Stop"][0]["hooks"][0]["command"]
+
+        def record(event):
+            subprocess.run(
+                ["/bin/sh", "-c", hook],
+                env=dict(
+                    self.env,
+                    TMUX=f"{self.socket},0,0",
+                    TMUX_PANE=pane,
+                    CODEX_THREAD_ID="test",
+                ),
+                input=json.dumps(
+                    {"hook_event_name": event, "session_id": "test", "turn_id": "t"}
+                ),
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=5,
+            )
+
+        record("UserPromptSubmit")
+        # Force replacement of both installed executables while the original
+        # client and shared renderer still have their inodes open.
+        for binary in (runtime, sidebar):
+            binary.chmod(0o600)
+        previous = runtime.stat().st_ino
+        self.env["TMUX"] = f"{self.socket},0,0"
+        report = setup("update")
+        self.env.pop("TMUX")
+        self.assertNotEqual(runtime.stat().st_ino, previous)
+        self.assertFalse(report["updateAvailable"])
+        self.assertEqual(report["tmux"]["renderers"], 1)
+        self.assertEqual(
+            self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}"), pid
+        )
+        self.assertEqual(
+            self.tmux("list-clients", "-F", "#{?client_control_mode,,#{client_pid}}"),
+            client,
+        )
+        self.assertIn(
+            "1", self.tmux("list-panes", "-F", "#{@shared_sidebar}").splitlines()
+        )
+        record("Stop")
+        events = [
+            json.loads(line)["event"]
+            for f in (state / "hosts").glob("*.jsonl")
+            for line in f.read_text().splitlines()
+        ]
+        self.assertEqual(events, ["UserPromptSubmit", "Stop"])
+        self.tmux("select-pane", "-t", pane)
+        if sys.platform.startswith("linux"):
+            os.write(master, b"\x16")
+        else:
+            receiver = self.receiver()
+            self.assertEqual(receiver.stdout.readline(), b"READY\n")
+            receiver.communicate(PNG, timeout=6)
+            self.assertEqual(receiver.returncode, 0)
+        self.wait(lambda: self.capture.stat().st_size > 0)
+        match = re.fullmatch(
+            rb"\x1b\[200~([^\x1b]+)\x1b\[201~", self.capture.read_bytes()
+        )
+        self.assertIsNotNone(match)
+        self.assertTrue(Path(os.fsdecode(match[1])).is_file())
 
     def test_ssh(self):
         self.run_paste("ssh", "test")
