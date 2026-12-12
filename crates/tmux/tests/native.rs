@@ -2155,7 +2155,7 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
         "Third window",
     ]);
     let mut client = Client::attach(&sandbox, "drag");
-    client.drain(Duration::from_millis(200));
+    client.wait_for_rails(&sandbox, "drag", 3);
     let sidebar = sandbox.tmux(&[
         "display-message",
         "-p",
@@ -2179,6 +2179,11 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
     client.wait("content pane leaves copy mode on release", || {
         sandbox.tmux(&["display-message", "-p", "-t", &first, "#{pane_in_mode}"]) == "0"
     });
+    // tmux tracks drag and multi-click state per client, even after the
+    // pane exits copy mode. Measure the sidebar with a fresh mouse stream.
+    drop(client);
+    let mut client = Client::attach(&sandbox, "drag");
+    client.expect("Third window");
     let capture = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
     let source = capture
         .lines()
@@ -2206,6 +2211,11 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
         started.elapsed() < Duration::from_millis(300),
         "window drag took {:?}",
         started.elapsed()
+    );
+    assert_eq!(
+        sandbox.tmux(&["show-option", "-pqv", "-t", &sidebar, "@sidebar_drag_row"]),
+        target.to_string(),
+        "the binding must cache the last drag row on the sidebar pane"
     );
     client.wait("sidebar paints the moved window at the dropped row", || {
         let capture = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
@@ -2896,7 +2906,7 @@ fn move_setup() -> MoveSetup {
         "B pane",
     ]);
     let mut client = Client::attach(&sandbox, "move");
-    client.drain(Duration::from_millis(200));
+    client.wait_for_rails(&sandbox, "move", 2);
     let sidebar = sandbox.tmux(&[
         "display-message",
         "-p",
@@ -3392,6 +3402,28 @@ impl Client {
         }
         output
     }
+    // A visible row on the current sidebar can precede installation of the
+    // rail in a background window. Join and reorder gestures need both.
+    fn wait_for_rails(&mut self, sandbox: &Sandbox, session: &str, expected: usize) {
+        self.wait("all shared rails are installed", || {
+            sandbox
+                .tmux(&[
+                    "list-panes",
+                    "-s",
+                    "-t",
+                    session,
+                    "-F",
+                    "#{pane_id}:#{@window_sidebar_pane}:#{@shared_sidebar}",
+                ])
+                .lines()
+                .filter(|row| {
+                    let mut fields = row.split(':');
+                    fields.next() == fields.next() && fields.next() == Some("1")
+                })
+                .count()
+                == expected
+        });
+    }
     fn wait(&mut self, description: &str, mut predicate: impl FnMut() -> bool) {
         let end = std::time::Instant::now() + SETTLE;
         while std::time::Instant::now() < end {
@@ -3409,18 +3441,22 @@ impl Client {
         while !self.drain(Duration::from_millis(150)).is_empty() {}
     }
     fn expect(&mut self, text: &str) -> Duration {
+        self.expect_all(&[text])
+    }
+    fn expect_all(&mut self, texts: &[&str]) -> Duration {
         let started = std::time::Instant::now();
         let mut output = Vec::new();
         while started.elapsed() < SETTLE {
             output.extend(self.drain(Duration::from_millis(5)));
-            if output
-                .windows(text.len())
-                .any(|part| part == text.as_bytes())
-            {
+            if texts.iter().all(|text| {
+                output
+                    .windows(text.len())
+                    .any(|part| part == text.as_bytes())
+            }) {
                 return started.elapsed();
             }
         }
-        panic!("Missing terminal text: {text}");
+        panic!("Missing terminal text: {texts:?}");
     }
     fn origin(&self, sandbox: &Sandbox, pane: &str) -> (u16, u16) {
         let top: u16 = sandbox
@@ -4160,9 +4196,36 @@ fn terminal_controls(shared: bool) {
     });
     client.drain(Duration::from_millis(50));
     let mut timings = Vec::new();
-    for _ in 0..3 {
+    for trial in 0..3 {
         client.send(b"\x02");
         timings.push(client.expect("NEXT KEY"));
+        if shared && trial == 2 {
+            // A release and a new prefix can both happen between observer
+            // polls. Reproduce the resulting state without racing the poll:
+            // the client is still armed but its old sheet has gone away.
+            let sheets = || {
+                sandbox.tmux(&[
+                    "list-panes",
+                    "-t",
+                    &window,
+                    "-f",
+                    "#{==:#{@window_sidebar},3}",
+                    "-F",
+                    "#{pane_id}",
+                ])
+            };
+            let old = sheets();
+            assert_eq!(old.lines().count(), 1);
+            sandbox.tmux(&["kill-pane", "-t", &old]);
+            client.wait("replace missing sheet for an armed prefix", || {
+                let new = sheets();
+                new.lines().count() == 1
+                    && new != old
+                    && sandbox
+                        .tmux(&["capture-pane", "-p", "-t", &new])
+                        .contains("NEXT KEY")
+            });
+        }
         client.send(b"\x02");
         client.wait("prefix release", || {
             sandbox
@@ -4171,13 +4234,15 @@ fn terminal_controls(shared: bool) {
                 .all(|line| line == "0")
         });
         // The prefix flag clears before the previous help pane exits.
-        // A second press while that pane exists intentionally opens nothing.
+        // Time each new sheet from a fully closed state.
         client.wait("shortcut sheet closes before the next prefix", || {
             !sandbox
                 .tmux(&["list-panes", "-t", &window, "-F", "#{@window_sidebar}"])
                 .lines()
                 .any(|role| role == "3")
         });
+        // Discard any last redraw queued by the sheet that just closed.
+        client.drain(Duration::from_millis(15));
     }
     assert!(
         timings
@@ -4284,7 +4349,9 @@ fn terminal_controls(shared: bool) {
         );
     }
     client.send(b"\x02?");
-    client.expect("TMUX SHORTCUTS");
+    // The tmux border can show the title before the pager opens its
+    // terminal. Wait for its footer before sending the wheel burst.
+    client.expect_all(&["TMUX SHORTCUTS", "Arrows/wheel: Scroll"]);
     for _ in 0..100 {
         client.send(b"\x1b[<65;10;10M");
     }
@@ -4303,7 +4370,8 @@ fn terminal_controls(shared: bool) {
     });
     assert!(
         closing.elapsed() < Duration::from_millis(250),
-        "Queued help scroll delayed Escape"
+        "Queued help scroll delayed Escape by {:?}",
+        closing.elapsed()
     );
     client.drain(Duration::from_millis(80));
     client.click(&sandbox, &sidebar, 9, 3, true);

@@ -109,7 +109,8 @@ cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --test remote
 if command -v tmux >/dev/null 2>&1; then
     # These pty tests measure wall time. Concurrent tmux servers and renderers
     # compete for the same runner and distort the prefix and drag measurements.
-    cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --test native --quiet -- --test-threads=1
+    # Measure the optimized executable that users run, including process startup.
+    cargo test --release --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --test native --quiet -- --test-threads=1
 else
     echo "SKIP: terminal integration checks require tmux"
 fi

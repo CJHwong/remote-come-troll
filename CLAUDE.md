@@ -11,7 +11,7 @@ changing the code. Keep that split.
 | `crates/macos/Try.command --check` | Exercise the native panel and its controls against an isolated tmux server. |
 | `crates/macos/Try.command --snapshot` | Print the session snapshot from the current event store. |
 | `bash scripts/test.sh` | The unit tests, then the app build. Run it before you claim anything. |
-| `cargo test --locked -p rc-troll-tmux -- --test-threads=1` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
+| `cargo test --release --locked -p rc-troll-tmux --test native -- --test-threads=1` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
 | `cargo clippy --locked -p rc-troll-tmux --all-targets -- -D warnings` | Native terminal lint checks. |
 | `cargo build --release --locked -p rc-troll-tmux` | Build the terminal executable. |
 | `target/release/rc-troll-tmux install` | Preview terminal deployment without writes. |
