@@ -107,7 +107,9 @@ python3 -m unittest discover -s "$HERE/tests" -p 'test_*.py'
 cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --lib --quiet
 cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --test remote_install --quiet
 if command -v tmux >/dev/null 2>&1; then
-    cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --test native --quiet -- --test-threads=2
+    # These pty tests measure wall time. Concurrent tmux servers and renderers
+    # compete for the same runner and distort the prefix and drag measurements.
+    cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --test native --quiet -- --test-threads=1
 else
     echo "SKIP: terminal integration checks require tmux"
 fi

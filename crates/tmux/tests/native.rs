@@ -2188,8 +2188,11 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
         .lines()
         .position(|line| line.contains("Third window"))
         .unwrap() as u16;
+    // Query pane geometry before timing the drag. The user-visible interval
+    // starts when the mouse events reach the terminal.
+    let drag = client.drag_bytes(&sandbox, &sidebar, source, target, 30);
     let started = std::time::Instant::now();
-    client.drag_repeated(&sandbox, &sidebar, source, target, 30);
+    client.send(drag.as_bytes());
     client.wait("window drag inserts the row and shifts the rest", || {
         sandbox.tmux(&[
             "list-windows",
@@ -3481,14 +3484,14 @@ impl Client {
         );
     }
     /// Repeated motion inside one row must not run a helper per event.
-    fn drag_repeated(
-        &mut self,
+    fn drag_bytes(
+        &self,
         sandbox: &Sandbox,
         pane: &str,
         from_row: u16,
         to_row: u16,
         repetitions: usize,
-    ) {
+    ) -> String {
         let (left, top) = self.origin(sandbox, pane);
         let column = 1;
         let x = left + column + 1;
@@ -3498,7 +3501,7 @@ impl Client {
         }
         bytes.push_str(&format!("\x1b[<32;{};{}M", x, top + to_row + 1));
         bytes.push_str(&format!("\x1b[<0;{};{}m", x, top + to_row + 1));
-        self.send(bytes.as_bytes());
+        bytes
     }
     fn resize(&mut self, width: u16) {
         self.width = width;
