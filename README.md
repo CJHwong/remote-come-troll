@@ -51,7 +51,7 @@ open ".build/Remote Come Troll.app"
 
 For existing installations, read the [cutover checklist](docs/cutover.md) before switching plugins or moving storage.
 
-The menu app tracks sessions even with the web server off. Right-click the icon and choose **Start Server** to open the web interface on port 8787. The menu and web share the same session list in one process. **Stop Server** leaves the menu running. The app remembers this choice per configuration. Choose **Connect Phone…** to control sharing, scan the pairing code or review devices.
+The menu app tracks sessions even with the web server off. Right-click the icon and choose **Start Server** to open the web interface on port 8787. The menu, web console and phone share one session store. The menu can also open standalone terminal tabs. Web and phone show only agents matched to a tmux pane. **Stop Server** leaves the menu running. The app remembers this choice per configuration. Choose **Connect Phone…** to control sharing, scan the pairing code or review devices.
 
 For a standalone server, run `rc-troll serve`. Only one process can write the session checkpoint for a given state directory. The app keeps seven calendar days of raw events. See [checkpoint and recovery](docs/how-it-works.md#checkpoint-and-recovery) for details.
 

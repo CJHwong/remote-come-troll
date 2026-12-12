@@ -19,8 +19,13 @@ async (page) => {
   const focused = () => document.activeElement === document.querySelector("#terminal-input");
 
   try {
+    // A selection remembered before the console was limited to tmux must
+    // fall back to the available pane, including when reopened on a phone.
+    await tab.addInitScript(() => localStorage.setItem("rct.selected", "standalone"));
     await tab.goto("ORIGIN");
-    await tab.locator('[data-session="probe"]').waitFor({ state: "attached" });
+    await tab.locator('[data-session="probe"][aria-current="true"]').waitFor({ state: "attached" });
+    await tab.waitForSelector("#composer:enabled");
+    if (await tab.locator('[data-session="standalone"]').count()) throw Error("Standalone session visible");
     if (await tab.locator("#tools-toggle").isVisible()) {
       await tab.locator("#tools-toggle").tap();
       await tab.locator('[data-tool="terminal"]').tap();

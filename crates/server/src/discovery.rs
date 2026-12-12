@@ -31,6 +31,13 @@ use time::{PrimitiveDateTime, macros::format_description};
 use tokio::sync::{Mutex, watch};
 
 pub use rc_troll_session::LiveRow as Session;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    All,
+    Tmux,
+}
+
 type RolloutCache = HashMap<PathBuf, (Instant, Rollouts)>;
 #[derive(Default)]
 struct Local {
@@ -152,6 +159,12 @@ impl Discovery {
         merge(rows)
     }
     pub async fn view(&self, force: bool) -> Vec<Session> {
+        self.view_for(force, Scope::All).await
+    }
+    pub async fn console_view(&self) -> Vec<Session> {
+        self.view_for(false, Scope::Tmux).await
+    }
+    async fn view_for(&self, force: bool, scope: Scope) -> Vec<Session> {
         let rows = self.sessions(force).await;
         let mut hosts = std::collections::BTreeMap::from([("Local".into(), "connected".into())]);
         for remote in &self.remotes {
@@ -165,7 +178,7 @@ impl Discovery {
             };
             hosts.insert(remote.config.name.clone(), status.to_owned());
         }
-        self.board.select(rows, hosts)
+        self.board.select(rows, hosts, scope)
     }
 
     pub fn mark(&self, action: rc_troll_session::Action) -> std::io::Result<()> {
@@ -762,6 +775,53 @@ mod tests {
 mod freshness_tests {
     use super::*;
     use std::io::Write;
+
+    #[tokio::test]
+    async fn console_requires_a_scanned_pane_without_hiding_other_sessions_from_the_menu() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("hosts");
+        fs::create_dir(&dir).unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = root.path().into();
+        let d = Discovery::new(config);
+        let mut log =
+            fs::File::create(dir.join(format!("{}-2099-02-03.jsonl", d.hostname))).unwrap();
+        for (id, pane) in [("direct", ""), ("stale", "%7"), ("verified", "%8")] {
+            writeln!(
+                log,
+                "{}",
+                json!({
+                    "agent":"codex", "event":"Stop", "ts":now_secs() as i64,
+                    "session":id, "title":id, "tmux":pane,
+                })
+            )
+            .unwrap();
+        }
+        {
+            let mut local = d.local.lock().await;
+            local.scanned = Some(Instant::now());
+            local.rows.push(Session {
+                host: "Local".into(),
+                session_id: "verified".into(),
+                runtime: "codex".into(),
+                agent_pid: 101,
+                pane_id: "%7".into(),
+                ..Default::default()
+            });
+        }
+        let console = d.console_view().await;
+        assert_eq!(console.len(), 1);
+        assert_eq!(console[0].session_id, "verified");
+        assert_eq!(console[0].pane_id, "%7");
+        assert_eq!(console[0].dot(), "attention");
+        assert_eq!(d.view(false).await.len(), 3);
+
+        // The process can outlive its pane. Previous hook metadata must not
+        // keep the thread in the console once its target disappears.
+        d.local.lock().await.rows.clear();
+        assert!(d.console_view().await.is_empty());
+        assert_eq!(d.view(false).await.len(), 3);
+    }
 
     #[tokio::test]
     async fn local_hooks_bypass_the_scan_timer_and_a_running_scan() {

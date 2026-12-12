@@ -26,6 +26,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Web and phone show only sessions matched to a tmux pane. The Mac menu continues to include standalone terminal tabs.
+
 - Consolidated Rust packages under `crates/`. The recorder, SSH event stream and remote file previews use the same executable.
 - Removed the direct settings installer and duplicate shell hooks. Use Settings → Integrations or `rc-troll setup`.
 - Renamed the crates, the `rc-troll-tmux` binary, the

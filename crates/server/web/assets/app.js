@@ -867,7 +867,7 @@ function renderChat() {
   const session = state.selected;
   if (!session) {
     chatInner.innerHTML =
-      '<div class="welcome"><div class="mark" aria-hidden="true">&gt;</div><h2>Choose a session</h2><p>Sessions on this computer and over SSH appear in the sidebar.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
+      '<div class="welcome"><div class="mark" aria-hidden="true">&gt;</div><h2>Choose a session</h2><p>Start Claude Code or Codex in tmux on this computer or an SSH machine.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
     ui.chatStructure = "";
     ui.chatToolState = "";
     ui.railSignature = "";
@@ -1371,7 +1371,7 @@ function renderThreads() {
 
   if (!visible.length && !loadingHosts.length && !offlineHosts.length) {
     threadsEl.appendChild(
-      el("div", "group-label", state.sessions.length ? "No sessions match." : "No sessions."),
+      el("div", "group-label", "No tmux sessions."),
     );
   }
   updateThreadScroll();
@@ -1401,7 +1401,7 @@ function renderHeader() {
   screenButton.setAttribute("aria-label", screenButton.title);
   if (!session) {
     titleEl.textContent = "No session selected";
-    metaEl.textContent = "Sessions on this computer and over SSH appear here.";
+    metaEl.textContent = "Claude Code and Codex sessions in tmux appear here.";
     hostEl.hidden = true;
     statusEl.className = "status-pill";
     statusEl.textContent = "";

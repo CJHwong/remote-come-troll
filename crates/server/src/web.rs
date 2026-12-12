@@ -122,7 +122,7 @@ fn object(body: &Bytes) -> Result<Value> {
 impl App {
     async fn snapshot(&self, id: &str, after: i64, since: i64) -> Value {
         let runtime = self.runtime.borrow().clone();
-        let sessions = runtime.discovery.view(false).await;
+        let sessions = runtime.discovery.console_view().await;
         self.transcripts
             .prune(&sessions.iter().map(|s| s.session_id.clone()).collect());
         let selected = if let Some(s) = sessions.iter().find(|s| s.session_id == id) {

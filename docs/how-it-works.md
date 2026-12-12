@@ -3,11 +3,15 @@
 Each of these is a decision that looks odd until you know what it stands on. Most of them
 were measured, not assumed.
 
-## The menu and web console share one session list
+## The menu and web console share one session store
 
 The macOS app runs discovery on a worker thread and reads the session store directly.
 Starting the web server adds an HTTP listener in the same process.
-Phone and browser clients read the same rows through `/api/state` and `/api/events`.
+The menu includes standalone terminal sessions reported by hooks. The phone and
+browser use `/api/state` and `/api/events` to see only sessions that discovery
+matched to a tmux pane through the agent’s process tree. A pane ID in a hook
+alone is insufficient. If a machine goes offline, its last verified sessions
+remain visible as read-only until it reconnects.
 Stopping that listener leaves the store and discovery running.
 An independent `rc-troll serve` process uses the same code.
 

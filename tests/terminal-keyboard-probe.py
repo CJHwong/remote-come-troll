@@ -43,6 +43,21 @@ def wait_for_pane(origin, pane, process):
     raise AssertionError("The private terminal did not appear.")
 
 
+def check_console_scope(origin):
+    for endpoint in ("state", "events"):
+        url = f"{origin}/api/{endpoint}?session=standalone&once=1"
+        with urlopen(url, timeout=5) as response:
+            if endpoint == "events":
+                payload = next(
+                    line[5:] for line in response if line.startswith(b"data:")
+                )
+                data = json.loads(payload)
+            else:
+                data = json.load(response)
+        assert data["selected"] is None
+        assert {s["id"] for s in data["sessions"]} == {"probe"}
+
+
 def exercise_browser(root, origin, capture):
     code = Path(__file__).with_name("terminal-keyboard-browser.js").read_text()
     script = root / "exercise.js"
@@ -189,6 +204,27 @@ printf ']'
             tool.chmod(0o700)
             with config.open("a") as f:
                 f.write(f'[agents]\nclaude_bin="{tool}"\n')
+        else:
+            # This Python process is alive, but outside the private tmux server.
+            events = home / ".local/state/rc-troll/hosts"
+            events.mkdir(parents=True)
+            host = socket.gethostname().removesuffix(".local")
+            record = {
+                "session": "standalone",
+                "agent": "codex",
+                "agent_pid": os.getpid(),
+                "event": "Stop",
+                "ts": int(time.time()),
+            }
+            (events / f"{host}-2099-01-01.jsonl").write_text(json.dumps(record) + "\n")
+            all_rows = json.loads(
+                subprocess.check_output(
+                    [binary, "serve", "--config", config, "--discover"],
+                    env=env,
+                    timeout=15,
+                )
+            )
+            assert {s["id"] for s in all_rows} == {"probe", "standalone"}
         process = subprocess.Popen(
             [binary, "serve", "--no-connect", "--config", config],
             env=env,
@@ -197,6 +233,8 @@ printf ']'
         try:
             origin = f"http://127.0.0.1:{port}"
             wait_for_pane(origin, pane, process)
+            if not images:
+                check_console_scope(origin)
             (exercise_images if images else exercise_browser)(root, origin, capture)
         finally:
             process.terminate()
