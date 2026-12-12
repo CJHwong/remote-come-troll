@@ -5124,6 +5124,59 @@ fn monitor_polling(control: bool) {
 }
 
 #[test]
+fn shared_dot_colors_follow_the_tmux_server_instead_of_the_launcher() {
+    for monochrome in [false, true] {
+        let sandbox = Sandbox::new();
+        sandbox.start("colors", "sleep 3600");
+        sandbox.tmux(&["set-option", "-g", "@window_sidebar_shared", "1"]);
+        if monochrome {
+            sandbox.tmux(&["set-environment", "-g", "NO_COLOR", "1"]);
+        } else {
+            sandbox.tmux(&["set-environment", "-gu", "NO_COLOR"]);
+        }
+        let pane = sandbox.tmux(&["display-message", "-p", "-t", "colors:", "#{pane_id}"]);
+        let pid: u32 = sandbox
+            .tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}"])
+            .parse()
+            .unwrap();
+        let start = success(
+            Command::new("/bin/ps")
+                .args(["-p", &pid.to_string(), "-o", "lstart="])
+                .output()
+                .unwrap(),
+        );
+        append_event(
+            &event_file(&sandbox),
+            serde_json::json!({"event":"SessionStart","session":"colors","agent":"claude","agent_pid":pid,"agent_start":start,"tmux":pane,"ts":1}),
+        );
+        let mut enable = sandbox.command("colors", "enable");
+        if monochrome {
+            enable.env_remove("NO_COLOR");
+        } else {
+            enable.env("NO_COLOR", "1");
+        }
+        success(enable.output().unwrap());
+        let sidebar = sandbox.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &pane,
+            "#{@window_sidebar_pane}",
+        ]);
+        let mut client = Client::attach(&sandbox, "colors");
+        let capture = || sandbox.tmux(&["capture-pane", "-e", "-p", "-t", &sidebar]);
+        client.wait("status dot is visible", || capture().contains('●'));
+        let output = capture();
+        let row = output.lines().find(|l| l.contains('●')).unwrap();
+        assert_eq!(
+            row.contains("38;5;") || row.contains("48;5;"),
+            !monochrome,
+            "dot colors for server NO_COLOR={monochrome}: {row:?}"
+        );
+    }
+}
+
+#[test]
 fn targeted_shared_scans_keep_status_identity_and_refresh_attention() {
     let sandbox = Sandbox::new();
     sandbox.start("status", "sleep 3600");
