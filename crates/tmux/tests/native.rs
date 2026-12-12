@@ -4196,9 +4196,36 @@ fn terminal_controls(shared: bool) {
     });
     client.drain(Duration::from_millis(50));
     let mut timings = Vec::new();
-    for _ in 0..3 {
+    for trial in 0..3 {
         client.send(b"\x02");
         timings.push(client.expect("NEXT KEY"));
+        if shared && trial == 2 {
+            // A release and a new prefix can both happen between observer
+            // polls. Reproduce the resulting state without racing the poll:
+            // the client is still armed but its old sheet has gone away.
+            let sheets = || {
+                sandbox.tmux(&[
+                    "list-panes",
+                    "-t",
+                    &window,
+                    "-f",
+                    "#{==:#{@window_sidebar},3}",
+                    "-F",
+                    "#{pane_id}",
+                ])
+            };
+            let old = sheets();
+            assert_eq!(old.lines().count(), 1);
+            sandbox.tmux(&["kill-pane", "-t", &old]);
+            client.wait("replace missing sheet for an armed prefix", || {
+                let new = sheets();
+                new.lines().count() == 1
+                    && new != old
+                    && sandbox
+                        .tmux(&["capture-pane", "-p", "-t", &new])
+                        .contains("NEXT KEY")
+            });
+        }
         client.send(b"\x02");
         client.wait("prefix release", || {
             sandbox
@@ -4207,7 +4234,7 @@ fn terminal_controls(shared: bool) {
                 .all(|line| line == "0")
         });
         // The prefix flag clears before the previous help pane exits.
-        // A second press while that pane exists intentionally opens nothing.
+        // Time each new sheet from a fully closed state.
         client.wait("shortcut sheet closes before the next prefix", || {
             !sandbox
                 .tmux(&["list-panes", "-t", &window, "-F", "#{@window_sidebar}"])
