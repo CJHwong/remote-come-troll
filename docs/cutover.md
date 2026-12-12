@@ -5,7 +5,7 @@ The repository, the running app and each machine’s agent registrations change 
 ## Prepare the source
 
 1. Include the workspace crates, the root `.claude-plugin/marketplace.json`, the entire `plugins/remote-come-troll` directory, the installer, native Settings, browser assets, scripts and tests. Keep local handoffs, browser recordings, application data, signing material and build products out of Git.
-2. Check the candidate in a fresh directory under the proposed repository name. Run `prek run --all-files`, `cargo deny check`, `bash scripts/test.sh` and `bash macos/Try.command --check`. The signed app test runs a deployed recorder outside the bundle. The menu check uses disposable settings and tmux.
+2. Check the candidate in a fresh directory under the proposed repository name. Run `prek run --all-files`, `cargo deny check`, `bash scripts/test.sh` and `bash crates/macos/Try.command --check`. The signed app test runs a deployed recorder outside the bundle. The menu check uses disposable settings and tmux.
 3. Check the [Android companion](../apps/phone/README.md) separately. Confirm a real device can reconnect with the existing identity. Use a Developer ID Application identity for public macOS distribution and a separate Android release key. Verify notarization before distributing a macOS download.
 4. Before changing the remote name, check the owner and destination, open pull requests, default branch and the final source diff. After the rename, update Git remotes, CI references, external documentation, local checkout paths and editor shortcuts. Launch a new shell before moving a working directory used by a terminal session. Keep the product bundle identifier, command names, Android application ID, marketplace name and data directories stable.
 

@@ -34,7 +34,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Ensure the native integration suite can run
         run: |
-          command -v jq || brew install jq
           command -v tmux || brew install tmux
           tmux -V
       - name: Lint

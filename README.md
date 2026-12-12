@@ -95,22 +95,35 @@ The marketplace is `rc-troll`, with one plugin named `remote-come-troll`. Both c
 
 ## Terminal interface
 
-The optional [tmux component](tmux/README.md) uses the same saved events.
+The optional [tmux component](crates/tmux/README.md) uses the same saved events.
 It provides a persistent sidebar, colored status indicators, search, and conversation recovery.
 It works without the macOS panel running and adds no duplicate status hooks.
 
 The terminal component is a Rust binary with no Python runtime dependency.
 Use `--shared` when installing or upgrading it to share one renderer across each tmux server.
-Follow [your first sidebar session](tmux/docs/tutorial.md) to build, install, and try it.
+Follow [your first sidebar session](crates/tmux/docs/tutorial.md) to build, install, and try it.
 Shared hooks are optional when you do not need agent status dots.
 
-See the [server guide](server/README.md) for server options and dependencies. The [phone app](apps/phone/README.md) connects with a dumbpipe ticket.
+See the [server guide](crates/server/README.md) for server options and dependencies. The [phone app](apps/phone/README.md) connects with a dumbpipe ticket.
+
+## Repository layout
+
+Start with [src/main.rs](src/main.rs) for the CLI and [src/setup.rs](src/setup.rs) for deployment. Run `cargo build --locked` for the Rust executable or `bash build.sh` for the signed Mac app.
+
+| Directory | Contents |
+|---|---|
+| [crates](crates) | Rust libraries for the Mac app, server, terminal, phone relay, hooks, configuration, sessions and logs. The server embeds its [browser assets](crates/server/web). |
+| [plugins](plugins) | One marketplace plugin for Claude Code and Codex. |
+| [apps/phone](apps/phone) | Flutter companion for Android. |
+| [scripts](scripts) and [tests](tests) | Packaging, optional storage migration, tests and developer probes. |
+
+The installed app and its SSH commands run without Python or jq. Python 3.11 is used for development checks and optional storage migration.
 
 ## Documentation
 
 | Document | What is in it |
 |---|---|
-| [tmux/README.md](tmux/README.md) | Start here for the terminal tutorial, how-to guides, reference, and explanation. |
+| [crates/tmux/README.md](crates/tmux/README.md) | Start here for the terminal tutorial, how-to guides, reference, and explanation. |
 | [docs/guides.md](docs/guides.md) | Build or update the app, navigate sessions, configure login, and receive events from another machine. |
 | [docs/reference.md](docs/reference.md) | What each colour means, what a row says, the shape of the events file, where the files live, the messages a click can print, and the timing constants. |
 | [docs/how-it-works.md](docs/how-it-works.md) | Why one writer per file, why the hook cannot block an agent, why a remote click needs a route, and why the fold is deterministic. |

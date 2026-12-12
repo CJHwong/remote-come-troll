@@ -1,7 +1,7 @@
 # Reference
 
 This reference describes the macOS panel and shared event storage.
-The [terminal reference](../tmux/docs/reference.md) covers tmux controls, status, and recovery.
+The [terminal reference](../crates/tmux/docs/reference.md) covers tmux controls, status, and recovery.
 
 ## What a row shows
 
@@ -110,7 +110,7 @@ If the index is missing or unreadable, the hook still writes the event without a
 | `~/.local/state/rc-troll/bin/rc-troll` | Native executable for plugin events, run completion and setup. |
 | `~/.local/state/rc-troll/marketplace/` | The machine-local marketplace for both agents. |
 | `~/.local/state/rc-troll/bin/rc-troll-*.sh` | Compatibility scripts for older registrations and orchestrators. |
-| `~/.local/state/rc-troll/bin/stream-events.py` | The helper that streams this host's events and process status. |
+| `~/.local/state/rc-troll/bin/rc-troll stream` | The helper that streams this host's events and process status. |
 | `~/.local/state/rc-troll/hosts/<host>-<date>.jsonl` | Local events, one writer per file per day. |
 | `~/.local/state/rc-troll/remote/<host>/hosts/` | The receiver's cache of that remote host's events. |
 | `~/.config/remote-come-troll/config.toml` | Shared settings, SSH aliases, and optional custom routes. |
@@ -143,7 +143,7 @@ If the index is missing or unreadable, the hook still writes the event without a
 
 Keep `--shared` on terminal upgrades. Omitting it selects separate renderers.
 The shared socket and its locks use a private temporary directory.
-See the [terminal files reference](../tmux/docs/reference.md#files-and-environment) for that exception and the deployment flags.
+See the [terminal files reference](../crates/tmux/docs/reference.md#files-and-environment) for that exception and the deployment flags.
 
 Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md).
 

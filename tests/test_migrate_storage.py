@@ -5,15 +5,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
+RUNTIME = Path(os.environ.get("RC_TROLL_TEST_BINARY", REPO / "target/debug/rc-troll"))
 SCRIPT = REPO / "scripts/migrate-storage.py"
 SPEC = importlib.util.spec_from_file_location("migration", SCRIPT)
 MIGRATION = importlib.util.module_from_spec(SPEC)
@@ -30,8 +29,8 @@ class MigrationTests(unittest.TestCase):
         self.host = os.uname().nodename.removesuffix(".local")
         (self.old / "hosts").mkdir(parents=True)
         (self.old / "bin").mkdir()
-        for old_name, new_name in zip(MIGRATION.OLD_SCRIPTS, MIGRATION.SCRIPTS):
-            shutil.copy2(REPO / "hooks" / new_name, self.old / "bin" / old_name)
+        for old_name in MIGRATION.OLD_SCRIPTS:
+            (self.old / "bin" / old_name).write_text("#!/bin/sh\nexit 0\n")
         self.local_name = f"{self.host}-2026-10-23.jsonl"
         self.local = self.old / "hosts" / self.local_name
         self.local.write_bytes(b'{"session":"local"}\n')
@@ -64,9 +63,7 @@ class MigrationTests(unittest.TestCase):
                         "hooks": [
                             {
                                 "type": "command",
-                                "command": MIGRATION.INSTALL.hook_command(
-                                    self.old / "bin" / MIGRATION.OLD_SCRIPTS[0], agent
-                                ),
+                                "command": f"'{self.old / 'bin' / MIGRATION.OLD_SCRIPTS[0]}' {agent}",
                                 "timeout": 3,
                             },
                             {
@@ -87,7 +84,15 @@ class MigrationTests(unittest.TestCase):
         return path
 
     def execute(self, apply=False, success=True, extra=()):
-        command = [sys.executable, str(SCRIPT), "--home", str(self.home), *extra]
+        command = [
+            sys.executable,
+            str(SCRIPT),
+            "--home",
+            str(self.home),
+            "--runtime",
+            str(RUNTIME),
+            *extra,
+        ]
         if apply:
             command.append("--apply")
         result = subprocess.run(command, capture_output=True, text=True, timeout=20)
@@ -136,7 +141,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.new.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.local.stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.new / "hosts").stat().st_mode & 0o777, 0o700)
-        self.assertTrue((self.new / "bin/stream-events.py").is_file())
+        self.assertTrue((self.new / "bin/rc-troll").is_file())
         document = json.loads(self.claude.read_text())
         self.assertEqual(
             document["unrelated"]["command"],
@@ -146,7 +151,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(groups[0]["hooks"][0]["command"], "echo unrelated")
         self.assertEqual(groups[1]["hooks"][1]["command"], "echo keep this too")
         self.assertIn(
-            str(self.new / "bin" / MIGRATION.SCRIPTS[0]),
+            str(self.old / "bin" / MIGRATION.OLD_SCRIPTS[0]),
             groups[1]["hooks"][0]["command"],
         )
 
@@ -190,38 +195,22 @@ with old.open('ab', buffering=0) as stream:
         self.assertEqual((self.new / "hosts" / self.local_name).read_bytes(), expected)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
-    def test_all_profiles_trust_exact_keys_without_changing_unrelated_states(self):
-        second = self.write_json(".codex-other/hooks.json", self.hooks("codex"))
-        second_config = self.home / ".codex-other/config.toml"
-        unrelated_key = f"{self.home}/some-other/hooks.json:stop:1:0"
-        unrelated = f'\n[hooks.state."{unrelated_key}"]\nenabled = false\ntrusted_hash = "keep"\n'
-        stale_key = f"{self.codex}:stop:1:0"
-        stale = (
-            f'\n[hooks.state."{stale_key}"]\nenabled = false\ntrusted_hash = "old"\n'
-        )
-        self.codex_config.write_text(self.codex_config.read_text() + unrelated + stale)
-        second_config.write_text('model = "other"\n' + unrelated + stale)
+    def test_shared_profiles_keep_exact_commands_and_trust(self):
+        other = self.write_json(".codex-other/hooks.json", self.hooks("codex"))
         alias = self.home / ".codex-alias"
-        alias.symlink_to(self.home / ".codex-other", target_is_directory=True)
+        alias.symlink_to(other.parent, target_is_directory=True)
+        other_config = other.parent / "config.toml"
+        other_config.symlink_to(self.codex_config)
+        with self.codex_config.open("a") as config:
+            config.write(
+                f'\n[hooks.state."{self.codex}:stop:1:0"]\nenabled = false\ntrusted_hash = "old"\n'
+            )
+        paths = [self.claude, self.codex, other, self.codex_config, other_config]
+        original = [path.read_bytes() for path in paths]
         self.execute(apply=True)
-        for path in (self.codex_config, second_config):
-            text = path.read_text()
-            self.assertIn(unrelated, text)
-            document = tomllib.loads(text)
-            states = document["hooks"]["state"]
-            self.assertEqual(len(states), 3)
-            for hooks_path in (self.codex, second):
-                hook = json.loads(hooks_path.read_text())["hooks"]["Stop"][1]["hooks"][
-                    0
-                ]
-                digest = MIGRATION.INSTALL.codex_trusted_hash("stop", None, hook)
-                state = states[f"{hooks_path}:stop:1:0"]
-                self.assertTrue(state["enabled"])
-                self.assertEqual(state["trusted_hash"], digest)
-        self.assertEqual(
-            tomllib.loads(self.codex_config.read_text())["model"], "unchanged"
-        )
-        self.assertEqual(tomllib.loads(second_config.read_text())["model"], "other")
+        self.assertEqual(original, [path.read_bytes() for path in paths])
+        self.assertTrue(other_config.is_symlink())
+        self.assertTrue(alias.is_symlink())
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
     def test_bridge_caller_and_cached_launchers_use_new_storage(self):
@@ -293,7 +282,7 @@ with old.open('ab', buffering=0) as stream:
     def test_empty_destination_from_doctor_is_reused(self):
         (self.new / "logs").mkdir(parents=True)
         self.execute(apply=True)
-        self.assertTrue((self.new / "bin/stream-events.py").is_file())
+        self.assertTrue((self.new / "bin/rc-troll").is_file())
         self.assertTrue((self.new / "logs").is_dir())
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
@@ -308,7 +297,7 @@ with old.open('ab', buffering=0) as stream:
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
     def test_config_change_after_plan_stops_before_any_mutation(self):
-        plan = MIGRATION.Plan(self.home)
+        plan = MIGRATION.Plan(self.home, runtime=RUNTIME)
         changed = self.claude.read_bytes() + b"\n"
         self.claude.write_bytes(changed)
         with self.assertRaisesRegex(
@@ -320,18 +309,16 @@ with old.open('ab', buffering=0) as stream:
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
     def test_config_change_during_copy_is_not_overwritten(self):
-        plan = MIGRATION.Plan(self.home)
+        plan = MIGRATION.Plan(self.home, runtime=RUNTIME)
         original = self.claude.read_bytes()
         changed = original + b"\n"
-        deploy = MIGRATION.INSTALL.deploy_script
+        deploy = plan.deploy_runtime
 
-        def concurrent_edit(script, target, apply):
+        def concurrent_edit():
             self.claude.write_bytes(changed)
-            return deploy(script, target, apply)
+            return deploy()
 
-        with mock.patch.object(
-            MIGRATION.INSTALL, "deploy_script", side_effect=concurrent_edit
-        ):
+        with mock.patch.object(plan, "deploy_runtime", side_effect=concurrent_edit):
             with self.assertRaisesRegex(
                 MIGRATION.MigrationError, "changed after preflight"
             ):

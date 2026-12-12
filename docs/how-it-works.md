@@ -45,9 +45,9 @@ It leaves the imported archive intact.
 
 The macOS panel and optional tmux sidebar read the events written by the same hooks.
 The terminal installer adds no agent hooks, and the sidebar needs no running macOS panel.
-Run `bash build.sh` to package the Rust panel from `macos/`.
+Run `bash build.sh` to package the Rust panel from `crates/macos/`.
 
-The sidebar lives under `tmux/` and has one Rust executable with a built-in installer.
+The sidebar lives under `crates/tmux/` and has one Rust executable with a built-in installer.
 With `--shared`, one renderer serves all enabled windows and sessions on each tmux server.
 The sidebar panes run no renderer processes of their own.
 Menus, overlays, recovery, snapshots, and shortcut detection run in Rust.
@@ -55,8 +55,8 @@ The terminal reads the shared events without a Python helper.
 It saves conversation recovery data separately from the shared event history.
 Clearing a row in the sidebar also clears it in the panel. A press on the status dot and a selection of the content pane both count.
 A panel click does not clear the sidebar.
-See the [terminal explanation](../tmux/docs/explanation.md) for layout and recovery behavior.
-See the [terminal reference](../tmux/docs/reference.md) for supported hosts, controls, and recovery limits.
+See the [terminal explanation](../crates/tmux/docs/explanation.md) for layout and recovery behavior.
+See the [terminal reference](../crates/tmux/docs/reference.md) for supported hosts, controls, and recovery limits.
 
 ## One writer per file
 
@@ -73,7 +73,7 @@ The hook writes locally, so a failed network connection cannot delay an agent.
 
 The shared marketplace command runs the native recorder with a three-second timeout and returns success even when the executable is missing. The recorder returns an empty JSON response for malformed input or storage failures. It takes the agent process ID from the invoking shell and writes only the fields needed by the session store.
 
-The earlier shell hooks still serve sessions that cached their old registration. The build parses those scripts and checks their quoting because exit code 2 can block a tool call. New installations use the bundled marketplace.
+The marketplace calls the Rust recorder. Remote event streaming and file previews run as subcommands of that same executable. Only the optional storage migration creates forwarding scripts for sessions with cached paths.
 
 ## A remote click needs a route
 

@@ -15,59 +15,50 @@ fn invoke(home: &Path) -> Command {
 }
 
 #[test]
-fn native_registration_runs_from_both_agent_profiles_and_is_idempotent() {
+fn setup_replaces_direct_installation_without_writing_agent_settings() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
-    for _ in 0..2 {
-        let result = invoke(home)
+    assert!(
+        !invoke(home)
             .args(["install-hooks", "--apply"])
             .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-    }
-    for path in [".claude/settings.json", ".codex/hooks.json"] {
-        let profile: serde_json::Value =
-            serde_json::from_slice(&fs::read(home.join(path)).unwrap()).unwrap();
-        let groups = profile["hooks"]["Stop"].as_array().unwrap();
-        assert_eq!(groups.len(), 1);
-        let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
-        let mut child = Command::new("sh")
-            .args(["-c", command])
-            .env("HOME", home)
-            .env("RC_TROLL_DIR", home.join("events"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
             .unwrap()
-            .write_all(br#"{"session_id":"example","hook_event_name":"Stop"}"#)
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success());
-        assert_eq!(output.stdout, b"{}\n");
-    }
-    let mut lines = Vec::new();
-    for entry in fs::read_dir(home.join("events/hosts")).unwrap() {
-        let content = fs::read_to_string(entry.unwrap().path()).unwrap();
-        lines.extend(
-            content
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()),
-        );
-    }
-    assert_eq!(lines.len(), 2);
-    assert!(
-        lines
-            .iter()
-            .all(|row| row["session"] == "example" && row["event"] == "Stop")
+            .status
+            .success()
     );
+    for path in [
+        ".claude/settings.json",
+        ".codex/hooks.json",
+        ".codex/config.toml",
+    ] {
+        let file = home.join(path);
+        assert!(!file.exists());
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            file,
+            if path.ends_with(".toml") {
+                "# review state\n"
+            } else {
+                "{}"
+            },
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        let out = invoke(home)
+            .env("PATH", "/usr/bin:/bin")
+            .args(["setup", "--apply", "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    assert_eq!(
+        fs::read_to_string(home.join(".codex/config.toml")).unwrap(),
+        "# review state\n"
+    );
+    for path in [".claude/settings.json", ".codex/hooks.json"] {
+        assert_eq!(fs::read_to_string(home.join(path)).unwrap(), "{}");
+    }
 }
 
 #[test]

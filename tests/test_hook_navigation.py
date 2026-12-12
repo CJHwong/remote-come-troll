@@ -7,7 +7,12 @@ import subprocess
 import tempfile
 import unittest
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks/rc-troll-hook.sh"
+HOOK = Path(
+    os.environ.get(
+        "RC_TROLL_TEST_BINARY",
+        Path(__file__).resolve().parents[1] / "target/debug/rc-troll",
+    )
+)
 
 
 class HookNavigationTests(unittest.TestCase):
@@ -26,7 +31,7 @@ class HookNavigationTests(unittest.TestCase):
                 "cwd": "/work",
             }
             result = subprocess.run(
-                [str(HOOK), "claude"],
+                [str(HOOK), "hook", "claude"],
                 input=json.dumps(payload),
                 text=True,
                 capture_output=True,

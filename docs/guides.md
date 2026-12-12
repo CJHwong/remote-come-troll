@@ -3,12 +3,12 @@
 Tasks, one at a time. Each one ends with what you should see.
 
 These guides describe the macOS panel and shared event collection.
-For the terminal interface, see the [tmux guide](../tmux/README.md).
+For the terminal interface, see the [tmux guide](../crates/tmux/README.md).
 
 ## Build or update the macOS app
 
 Use macOS 14 or later with Rust, Cargo, and the Xcode Command Line Tools.
-Use Python 3.9 or later for the SSH stream helper and Python 3.11 or later for migration and tests. The legacy shell hook tests use `jq`.
+Python 3.11 or later is used by the optional migration tools and tests. The app and its SSH helpers run without Python.
 The optional tmux component is not a build dependency.
 
 1. Open a terminal in the repository root.
@@ -189,16 +189,16 @@ After a turn, use **Check Again** to verify the last event. See the [cutover che
 
 1. In **Settings → Machines**, add an SSH alias that works without interactive prompts. Choose **Test & Manage**.
 2. Select the remote machine in **Integrations**. Install or migrate each agent and optionally the tmux sidebar. Approve the Codex plugin locally on that machine.
-3. For the command line, use `rc-troll setup --remote office` to inspect, then add `--component claude --apply`, `--component codex --apply` or `--component tmux --apply`. The SSH account needs a compatible OS and CPU for this build, `shasum`, and Python 3 for event streaming. Status checks reuse the installed recorder if its digest matches the bundled build. For other checks and deployments, the app sends the executable to a private temporary file, verifies its digest, and removes it when done.
+3. For the command line, use `rc-troll setup --remote office` to inspect, then add `--component claude --apply`, `--component codex --apply` or `--component tmux --apply`. The SSH account needs a compatible OS and CPU for this build and `shasum`. Status checks reuse the installed recorder if its digest matches the bundled build. For other checks and deployments, the app sends the executable to a private temporary file, verifies its digest, and removes it when done.
 4. Check the remote’s event times and confirm the session list updates.
 
 Each host writes events locally under `~/.local/state/rc-troll`.
-Each host also installs its own scripts there, including `bin/stream-events.py`.
+Each host uses `bin/rc-troll stream` for SSH event updates and `bin/rc-troll remote-files` for file previews. Deploy the runtime on each host before restarting a client with the new routes.
 Synced settings can reference the same deployment path on each machine.
 Run the installer on each machine to create the programs at that path.
 Neither event delivery nor script deployment requires Syncthing.
 
-To use the sidebar on that host, follow [Install on another machine](../tmux/docs/how-to.md#install-on-another-machine).
+To use the sidebar on that host, follow [Install on another machine](../crates/tmux/docs/how-to.md#install-on-another-machine).
 The sidebar reads that host's local events and works without a local macOS panel.
 
 The receiver caches remote events under `~/.local/state/rc-troll/remote/<host>/hosts`.
@@ -213,7 +213,7 @@ A vanished remote process gets the same 60-second grace period as a local proces
 Preview the storage layout from the repository root with `python3 scripts/migrate-storage.py`. Keep backups of both directories and the configuration. The scripts do not need a GitHub rename to operate.
 
 - **New installations** use `~/.local/state/rc-troll` immediately. No storage migration is necessary.
-- **An older store alone** can use the macOS directory migration. Pause sync on both machines and inspect the dry run, including any orchestrator files supplied with `--bridge-caller PATH`. Run the same command with `--apply` only after checking the plan. The tool archives the original files, swaps directories and preserves compatibility launchers for sessions with cached commands. It rewrites legacy registrations. Switch the agent integrations separately.
+- **An older store alone** can use the macOS directory migration. Pause sync on both machines and inspect the dry run, including any orchestrator files supplied with `--bridge-caller PATH`. Run the same command with `--apply` only after checking the plan. The tool archives the original files, swaps directories and preserves compatibility launchers for sessions with cached commands. Build the app first so the migration can copy its standalone recorder. Agent registrations and Codex approvals stay unchanged. Switch each integration through Settings after the storage move.
 - **Both stores already populated** require a separate event check. Run `python3 scripts/merge-stores.py --verify`. It compares complete local event records for the seven retained calendar days and leaves older history and foreign logs in the source archive. A version 1 marker records an earlier import and does not certify the version 2 configuration migration. If records are missing, stop writers, including the menu app, server and hooks, then use `python3 scripts/merge-stores.py --apply` and verify again. Preserve the backup and source archive. Avoid swapping populated directories.
 - **Configuration** stays in `~/.config/remote-come-troll/config.toml`. Run `rc-troll migrate-config` to inspect old route and server files. Review the proposed changes before using `--apply`. Keep the original pairing identity and existing agent homes.
 

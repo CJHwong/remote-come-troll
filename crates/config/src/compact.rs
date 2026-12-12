@@ -60,8 +60,8 @@ impl RemoteConfig {
         // Relative to the SSH account's initial home directory.
         let directory = self.state_dir.strip_prefix("~/").unwrap_or(&self.state_dir);
         let directory = if directory == "~" { "." } else { directory };
-        let helper = format!("{}/bin/stream-events.py", directory.trim_end_matches('/'));
-        let mut events = format!("python3 {}", shell_word(&helper));
+        let helper = format!("{}/bin/rc-troll", directory.trim_end_matches('/'));
+        let mut events = format!("{} stream", shell_word(&helper));
         if directory != ".local/state/rc-troll" {
             events.push_str(" --directory ");
             events.push_str(&shell_word(directory));
@@ -180,6 +180,22 @@ pub(super) fn decode(mut data: Table) -> Result<Config, String> {
         config.remote.push(remote);
     }
     config.remote.extend(overrides);
+    // Upgrade only our exact former SSH command. Custom commands stay verbatim.
+    for route in config
+        .routes
+        .values_mut()
+        .chain(config.remote.iter_mut().filter_map(|r| r.route.as_mut()))
+    {
+        if route.events.first().is_some_and(|p| {
+            std::path::Path::new(p)
+                .file_name()
+                .is_some_and(|s| s == "ssh")
+        }) && let Some(cmd) = route.events.last_mut()
+            && cmd == "python3 .local/state/rc-troll/bin/stream-events.py"
+        {
+            *cmd = ".local/state/rc-troll/bin/rc-troll stream".into();
+        }
+    }
     for remote in &mut config.remote {
         (remote.infer_claude_profiles, remote.infer_codex_home) = infer_remote
             .get(&remote.name)

@@ -1,7 +1,7 @@
-//! Shared executable for the desktop app, HTTP server, shell hooks and tmux.
+//! Shared executable for the desktop app, HTTP server, agent hooks and tmux.
 mod setup;
 use clap::{Args, Parser, Subcommand};
-use std::{env, fs, path::PathBuf, process::ExitCode};
+use std::{env, path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
 #[command(name = "rc-troll", version, about = "Remote Come Troll")]
@@ -21,21 +21,17 @@ enum Command {
     /// Control the tmux sidebar.
     #[command(disable_help_flag = true)]
     Tmux(Pass),
+    /// Stream this host's events and process status over standard I/O.
+    Stream(rc_troll_server::stream::Options),
+    /// Serve a single bounded file request over SSH.
+    #[command(hide = true)]
+    RemoteFiles,
     /// Record one Claude or Codex hook from standard input.
     Hook { agent: String },
     /// Record the end of an orchestrated session.
     RunEnd { session: String },
     /// Inspect this machine or install the bundled marketplace and integrations.
     Setup(setup::Options),
-    /// Legacy settings-based hook registration. Prefer setup.
-    InstallHooks {
-        #[arg(long)]
-        apply: bool,
-        #[arg(long)]
-        claude_config: Option<PathBuf>,
-        #[arg(long)]
-        codex_home: Option<PathBuf>,
-    },
     /// Preview or apply a verified checkpoint and seven-day event retention.
     Checkpoint {
         #[arg(long)]
@@ -107,45 +103,6 @@ fn menu(args: Menu) -> Result<(), String> {
     })
 }
 
-fn install_hooks(
-    apply: bool,
-    claude: Option<PathBuf>,
-    codex: Option<PathBuf>,
-) -> Result<(), String> {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let script = dir.path().join("install.py");
-    fs::write(&script, include_bytes!("../install.py")).map_err(|e| e.to_string())?;
-    let helpers = dir.path().join("scripts");
-    fs::create_dir(&helpers).map_err(|e| e.to_string())?;
-    fs::write(
-        helpers.join("stream-events.py"),
-        include_bytes!("../scripts/stream-events.py"),
-    )
-    .map_err(|e| e.to_string())?;
-    let mut child = std::process::Command::new("python3");
-    child
-        .arg(script)
-        .arg("--native-binary")
-        .arg(env::current_exe().map_err(|e| e.to_string())?);
-    if apply {
-        child.arg("--apply");
-    }
-    if let Some(path) = claude {
-        child.arg("--claude-config").arg(path);
-    }
-    if let Some(path) = codex {
-        child.arg("--codex-home").arg(path);
-    }
-    let status = child
-        .status()
-        .map_err(|e| format!("starting hook installer: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("hook installer exited with {status}"))
-    }
-}
-
 fn run() -> Result<(), String> {
     let mut argv = env::args();
     let name = PathBuf::from(argv.next().unwrap_or_default());
@@ -186,17 +143,14 @@ fn run() -> Result<(), String> {
         Some(Command::Menu(args)) => menu(args),
         Some(Command::Serve(pass)) => rc_troll_server::serve(pass.args),
         Some(Command::Tmux(pass)) => rc_troll_tmux::run(pass.args).map_err(|e| e.to_string()),
+        Some(Command::Stream(options)) => rc_troll_server::stream::run(options),
+        Some(Command::RemoteFiles) => rc_troll_server::remote_files(),
         Some(Command::Hook { agent }) => {
             rc_troll_hooks::hook(&agent);
             Ok(())
         }
         Some(Command::RunEnd { session }) => rc_troll_hooks::run_end(&session),
         Some(Command::Setup(options)) => setup::run(options),
-        Some(Command::InstallHooks {
-            apply,
-            claude_config,
-            codex_home,
-        }) => install_hooks(apply, claude_config, codex_home),
         Some(Command::Checkpoint {
             config,
             import_remote,

@@ -20,78 +20,15 @@ import pty
 import select
 import signal
 import struct
-import subprocess
 import sys
 import tempfile
 import termios
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
-INSTALL = REPO / "install.py"
-START_TIMEOUT = 45
+from probe_home import environment, prepare
+
 AFTER_CLOSE_TIMEOUT = 20
-
-
-def build_tree(root: Path) -> None:
-    for name in ("claude", "codex", "events"):
-        (root / name).mkdir(parents=True, exist_ok=True)
-    auth = Path.home() / ".codex" / "auth.json"
-    if auth.exists():
-        (root / "codex" / "auth.json").symlink_to(auth)
-    (root / "codex" / "config.toml").write_text(
-        'model = "gpt-6-luna"\n'
-        'model_reasoning_effort = "low"\n'
-        'approval_policy = "never"\n'
-        'sandbox_mode = "danger-full-access"\n'
-    )
-
-
-def preseed_claude_trust(root: Path) -> None:
-    """Mark the probe workspace trusted so the first run dialog never appears.
-
-    Claude records this as projects[<path>].hasTrustDialogAccepted in the config
-    dir's own .claude.json. Without it the session parks on a trust dialog and
-    never starts, which is what sank the first two attempts. Only a minimal file
-    is written; the real one is never read.
-    """
-    # The path must be canonical, or the key will not match. On macOS
-    # /var/folders is reached through the /private/var symlink and Claude records
-    # the resolved path.
-    workdir = os.path.realpath(str(root / "claude-cwd"))
-    Path(workdir).mkdir(exist_ok=True)
-    store = root / "claude" / ".claude.json"
-    store.write_text(
-        json.dumps(
-            {
-                "hasCompletedOnboarding": True,
-                "projects": {workdir: {"hasTrustDialogAccepted": True}},
-            }
-        )
-    )
-    print(f"  pre-trusted {workdir}")
-
-
-def install(root: Path) -> Path:
-    env = dict(os.environ)
-    env["RC_TROLL_DIR"] = str(root / "events")
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(INSTALL),
-            "--apply",
-            "--claude-config",
-            str(root / "claude"),
-            "--codex-home",
-            str(root / "codex"),
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0:
-        raise SystemExit(f"install failed:\n{proc.stdout}\n{proc.stderr}")
-    return root / "events" / "hosts"
 
 
 def records(hosts: Path) -> list[dict]:
@@ -176,15 +113,8 @@ def alive(pid: int) -> bool:
 def probe(name: str, command: list[str], root: Path, hosts: Path) -> bool:
     print(f"\n=== {name} ===")
     before = len(records(hosts))
-    env = dict(os.environ)
-    env["RC_TROLL_DIR"] = str(root / "events")
-    if name == "claude":
-        env["CLAUDE_CONFIG_DIR"] = str(root / "claude")
-        env.pop("CLAUDECODE", None)
-    else:
-        env["CODEX_HOME"] = str(root / "codex")
-
-    workdir = str(root / f"{name}-cwd")
+    env = environment(root)
+    workdir = str(root / "workspace")
     Path(workdir).mkdir(exist_ok=True)
 
     pid, master = spawn_in_pty(command, env, workdir)
@@ -197,26 +127,7 @@ def probe(name: str, command: list[str], root: Path, hosts: Path) -> bool:
     reader = threading.Thread(target=drain, args=(master, stop, captured), daemon=True)
     reader.start()
 
-    started = wait_for(hosts, "SessionStart", 3)
-    if not started:
-        # An interactive agent needs a nudge: a first run onboarding screen, a
-        # trust dialog, or a session that does not begin until the first prompt.
-        # Down then Enter picks "Yes, I trust this folder"; Enter alone picks the
-        # default, which is "No, exit".
-        schedule = [b"\r", b"\x1b[B\r", b"hi\r", b"\x1b[B\r", b"hi\r"]
-        print("  nudging the session to start")
-        opened = time.time()
-        for keys in schedule:
-            if started:
-                break
-            time.sleep(3)
-            try:
-                os.write(master, keys)
-            except OSError:
-                break
-            started = wait_for(hosts, "SessionStart", 8)
-        print(f"  nudged for {time.time() - opened:.0f}s")
-
+    started = wait_for(hosts, "SessionStart", 30)
     if not started:
         print(f"  no SessionStart at all. process alive: {alive(pid)}")
         show_output(captured)
@@ -276,12 +187,9 @@ def probe(name: str, command: list[str], root: Path, hosts: Path) -> bool:
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="rc-troll-close-"))
     print(f"isolated tree: {root}")
-    build_tree(root)
-    preseed_claude_trust(root)
-    hosts = install(root)
-    print(f"hooks installed, events at {hosts}")
-
     wanted = sys.argv[1:] or ["claude", "codex"]
+    prepare(root, wanted)
+    hosts = root / "events/hosts"
     results: dict[str, bool] = {}
     if "claude" in wanted:
         results["claude"] = probe("claude", ["claude"], root, hosts)

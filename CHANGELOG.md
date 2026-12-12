@@ -24,7 +24,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- Renamed the crates, the `rc-troll-tmux` binary, the hook scripts, the
+- Consolidated Rust packages under `crates/`. The recorder, SSH event stream and remote file previews use the same executable.
+- Removed the direct settings installer and duplicate shell hooks. Use Settings → Integrations or `rc-troll setup`.
+- Renamed the crates, the `rc-troll-tmux` binary, the
   environment variables, and the default state, config, and tmux paths from
   `agent-stat` to `rc-troll`. Inspect the existing storage layout before applying any migration.
 - Codex migrations keep the previous plugin until all replacement hooks are trusted.

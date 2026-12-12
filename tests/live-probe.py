@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
 """Prove the rc-troll hooks fire from real Claude Code and real Codex runs.
 
-This is the real-run gate for step 1, not a fixture test. It builds two throwaway
-config trees under /tmp, installs the hooks into them, starts an actual agent in
-each, and asserts on the records that land.
-
-Why not a fixture: the two things that broke this design were the Codex trust
-gate and the record shape. Neither shows up in a fixture.
-
-It never touches ~/.claude or ~/.codex. Both are passed explicitly to the installer.
+Run this optional interactive probe with access to both clients. Review the
+marketplace commands in the disposable Codex home before the check begins.
 
 Usage: python3 tests/live-probe.py
 """
@@ -17,8 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import re
 
 import subprocess
 import sys
@@ -26,71 +18,15 @@ import tempfile
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
-INSTALL = REPO / "install.py"
+from probe_home import environment, prepare
+
 MAX_RECORD_BYTES = 4096
-# Codex events the installer registers, so the probe can assert the trust count.
-CODEX_EVENT_COUNT = 10
-# The installer registers ten Codex events, plus StopFailure for Claude Code.
-CLAUDE_EVENT_COUNT = 11
-
-
-def build_tree() -> Path:
-    root = Path(tempfile.mkdtemp(prefix="rc-troll-e2e-"))
-    for name in ("claude", "codex", "events"):
-        (root / name).mkdir(parents=True, exist_ok=True)
-
-    # Codex needs credentials and a model config. Symlink auth so the secret is
-    # never read into this process.
-    auth = Path.home() / ".codex" / "auth.json"
-    if auth.exists():
-        (root / "codex" / "auth.json").symlink_to(auth)
-    (root / "codex" / "config.toml").write_text(
-        'model = "gpt-6-luna"\n'
-        'model_reasoning_effort = "low"\n'
-        'approval_policy = "never"\n'
-        'sandbox_mode = "danger-full-access"\n'
-    )
-    return root
-
-
-def run(cmd: list[str], env: dict, timeout: int) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        cmd,
-        env=env,
-        timeout=timeout,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-    )
-
-
-def install(root: Path) -> str:
-    env = dict(os.environ)
-    env["RC_TROLL_DIR"] = str(root / "events")
-    proc = run(
-        [
-            sys.executable,
-            str(INSTALL),
-            "--apply",
-            "--claude-config",
-            str(root / "claude"),
-            "--codex-home",
-            str(root / "codex"),
-        ],
-        env,
-        120,
-    )
-    print(proc.stdout)
-    if proc.returncode != 0:
-        raise SystemExit(f"installer failed:\n{proc.stderr}")
-    return str(root / "events")
 
 
 def run_claude(root: Path, events: str) -> int:
-    env = dict(os.environ)
+    env = environment(root)
     env["RC_TROLL_DIR"] = events
-    env["CLAUDE_CONFIG_DIR"] = str(root / "claude")
+    env["CLAUDE_CONFIG_DIR"] = str(root / ".claude")
     print("starting a real claude session...")
     proc = subprocess.Popen(
         ["claude", "-p", "Reply with the single word ok.", "--output-format", "text"],
@@ -108,12 +44,10 @@ def run_claude(root: Path, events: str) -> int:
 
 
 def run_codex(root: Path, events: str) -> None:
-    env = dict(os.environ)
+    env = environment(root)
     env["RC_TROLL_DIR"] = events
-    env["CODEX_HOME"] = str(root / "codex")
+    env["CODEX_HOME"] = str(root / ".codex")
     print("starting a real codex session...")
-    # No --dangerously-bypass-hook-trust here. Persisted trust must be enough,
-    # or the installer does not work.
     proc = subprocess.Popen(
         [
             "codex",
@@ -223,80 +157,13 @@ def check(records: list[dict], pid_sink: list[int]) -> list[str]:
     return failures
 
 
-def state_keys(config: Path) -> set[str]:
-    if not config.exists():
-        return set()
-    return set(re.findall(r'\[hooks\.state\."([^"]+)"\]', config.read_text()))
-
-
-def installer_cycle(root: Path, before: set[str], after: set[str]) -> list[str]:
-    """A second install must change nothing.
-
-    The trust keys are pure indices, so a re-install that resolves them against the
-    file it has already rewritten leaves the old entries behind. An orphan whose hash
-    no longer matches marks the hook now sitting at that index as Modified, which
-    stops that hook from running at all. That happened once, on a real config.
-    """
-    print("installer cycle")
-    failures: list[str] = []
-    if len(after) - len(before) != CODEX_EVENT_COUNT:
-        failures.append(
-            f"install added {len(after) - len(before)} trust entries, "
-            f"expected {CODEX_EVENT_COUNT}"
-        )
-
-    install(root)
-    again = state_keys(root / "codex" / "config.toml")
-    if again != after:
-        failures.append(
-            f"a second install changed the trust state: {len(again)} entries, was {len(after)}"
-        )
-
-    hooks = json.loads((root / "codex" / "hooks.json").read_text()).get("hooks", {})
-    ours = [
-        h
-        for g in hooks.values()
-        for grp in g
-        for h in grp.get("hooks", [])
-        if "rc-troll-hook.sh" in str(h.get("command", ""))
-    ]
-    if len(ours) != CODEX_EVENT_COUNT:
-        failures.append(
-            f"a second install left {len(ours)} hook entries, expected once each"
-        )
-
-    settings = json.loads((root / "claude" / "settings.json").read_text()).get(
-        "hooks", {}
-    )
-    ours = [
-        h
-        for g in settings.values()
-        for grp in g
-        for h in grp.get("hooks", [])
-        if "rc-troll-hook.sh" in str(h.get("command", ""))
-    ]
-    if len(ours) != CLAUDE_EVENT_COUNT:
-        failures.append(
-            f"a second install left {len(ours)} claude hook entries, expected once each"
-        )
-
-    print(
-        f"  {len(before)} trust entries before, {len(after)} after install, "
-        f"{len(again)} after a second install"
-    )
-    return failures
-
-
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.parse_args()
 
-    root = build_tree()
-    print(f"isolated tree: {root}\n")
-    codex_config = root / "codex" / "config.toml"
-    before_install = state_keys(codex_config)
-    events = install(root)
-    after_install = state_keys(codex_config)
+    root = Path(tempfile.mkdtemp(prefix="rc-troll-e2e-"))
+    prepare(root)
+    events = str(root / "events")
 
     started = time.time()
     claude_pid = run_claude(root, events)
@@ -307,7 +174,6 @@ def main() -> int:
 
     failures = check(records, [claude_pid])
     print()
-    failures += installer_cycle(root, before_install, after_install)
 
     if failures:
         print("\nFAIL")
@@ -316,10 +182,7 @@ def main() -> int:
         print(f"\nrecords kept at {events}")
         return 1
 
-    print(
-        "\nPASS. Both agents wrote records through their own hook systems, "
-        "and a second install changed nothing."
-    )
+    print("PASS. Both agents recorded events through their marketplace plugins.")
     print(f"records at {events}")
     return 0
 

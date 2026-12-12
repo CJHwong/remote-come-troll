@@ -72,12 +72,6 @@ repos:
         language: system
         files: (\.rs|Cargo\.(toml|lock))$
         pass_filenames: false
-      - id: hook-guards
-        name: hook scripts parse, with no apostrophe in a comment
-        entry: scripts/guard-hooks.sh
-        language: system
-        files: ^hooks/.*\.sh$
-        pass_filenames: false
       - id: unit-tests
         name: unit tests and a build
         entry: bash scripts/test.sh

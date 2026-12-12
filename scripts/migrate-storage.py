@@ -3,14 +3,13 @@
 
 Dry run by default. Pause Syncthing on both machines before --apply.
 The old hosts link remains until all hooks already in flight finish.
-This maintenance command requires Python 3.11. The stream helper requires Python 3.9.
+This maintenance command requires Python 3.11.
 """
 
 from __future__ import annotations
 
 import argparse
 import ctypes
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -30,9 +29,7 @@ if sys.version_info < (3, 11):
 import tomllib  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("rc_troll_install", REPO / "install.py")
-INSTALL = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(INSTALL)
+RUNTIME = REPO / ".build/Remote Come Troll.app/Contents/Helpers/rc-troll-deploy"
 SCRIPTS = ("rc-troll-hook.sh", "rc-troll-run-end.sh")
 OLD_SCRIPTS = ("agent-stat-hook.sh", "agent-stat-run-end.sh")
 OLD_LOCATIONS = (".local/state/agent-stat", ".agents/agent-stat")
@@ -92,91 +89,17 @@ def replacements(home: Path, old: Path, new: Path) -> dict[str, str]:
                 changes[f"{prefix}/bin/{old_name}"] = f"{target}/bin/{new_name}"
             for new_name in SCRIPTS:
                 changes[f"{prefix}/bin/{new_name}"] = f"{target}/bin/{new_name}"
-            changes[f"{prefix}/bin/stream-events.py"] = f"{target}/bin/stream-events.py"
+            changes[f"python3 {prefix}/bin/stream-events.py"] = (
+                f"{target}/bin/rc-troll stream"
+            )
             changes[prefix] = target
     return changes
-
-
-def registered_handlers(document: dict):
-    hooks = document.get("hooks", {})
-    if not isinstance(hooks, dict):
-        raise MigrationError("registered hooks must be an object")
-    for event, groups in hooks.items():
-        if not isinstance(groups, list):
-            raise MigrationError("registered hook groups must be lists")
-        yield from group_handlers(event, groups)
-
-
-def group_handlers(event: str, groups: list):
-    for group_index, group in enumerate(groups):
-        if not isinstance(group, dict) or not isinstance(group.get("hooks", []), list):
-            raise MigrationError("registered hook group has an invalid shape")
-        for handler_index, handler in enumerate(group.get("hooks", [])):
-            if not isinstance(handler, dict):
-                raise MigrationError("registered hook handler must be an object")
-            yield event, group_index, handler_index, group, handler
-
-
-def migrate_json(path: Path, changes: dict) -> tuple[dict, bytes | None, bytes]:
-    original = path.read_bytes()
-    document = json.loads(original)
-    if not isinstance(document, dict):
-        raise MigrationError("configuration JSON must be an object")
-    changed = False
-    for _, _, _, _, handler in registered_handlers(document):
-        command = handler.get("command")
-        if not isinstance(command, str):
-            continue
-        updated = replace_command(command, changes)
-        changed |= updated != command
-        handler["command"] = updated
-    content = (
-        (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
-        if changed
-        else None
-    )
-    return document, content, original
 
 
 def replace_command(command: str, changes: dict) -> str:
     for previous, current in changes.items():
         command = command.replace(previous, current)
     return re.sub(r"\bagentstat_dir\b", "state_dir", command)
-
-
-def trust_blocks(hooks_path: Path, document: dict, new: Path) -> dict[str, str]:
-    blocks = {}
-    for event, group_index, handler_index, group, handler in registered_handlers(
-        document
-    ):
-        command = handler.get("command", "")
-        if not isinstance(command, str) or not any(
-            str(new / "bin" / name) in command for name in SCRIPTS
-        ):
-            continue
-        label = INSTALL.CODEX_LABELS.get(event, event)
-        matcher = None if label in INSTALL.CODEX_NO_MATCHER else group.get("matcher")
-        digest = INSTALL.codex_trusted_hash(label, matcher, handler)
-        key = f"{hooks_path}:{label}:{group_index}:{handler_index}"
-        blocks[key] = INSTALL.state_block(
-            hooks_path, label, group_index, handler_index, digest
-        )
-    return blocks
-
-
-def migrate_toml(path: Path, updates: dict[str, str]) -> tuple[bytes | None, bytes]:
-    original_bytes = path.read_bytes()
-    original = original_bytes.decode()
-    tomllib.loads(original)
-    remaining = dict(updates)
-    blocks = []
-    for block in INSTALL.split_toml_blocks(original):
-        header = INSTALL.STATE_HEADER.match(block[0].rstrip("\n"))
-        key = header.group("key") if header else None
-        blocks.append(remaining.pop(key) if key in remaining else "".join(block))
-    updated = "".join(blocks) + "".join(remaining.values())
-    tomllib.loads(updated)
-    return (updated.encode() if updated != original else None), original_bytes
 
 
 def completed(new: Path) -> dict | None:
@@ -190,7 +113,9 @@ def completed(new: Path) -> dict | None:
 
 
 class Plan:
-    def __init__(self, home: Path, bridge_callers: tuple[Path, ...] = ()):
+    def __init__(
+        self, home: Path, bridge_callers: tuple[Path, ...] = (), runtime: Path = RUNTIME
+    ):
         self.home = home.resolve(strict=True)
         # Files outside the agent profiles that run the end bridge, such as an
         # orchestrator config. Each one gets the new bridge path too.
@@ -200,7 +125,7 @@ class Plan:
         self.edits: dict[Path, bytes] = {}
         self.originals: dict[Path, bytes] = {}
         self.config_count = 0
-        self.trust_count = 0
+        self.runtime = runtime
         marker = completed(self.new)
         if marker is not None:
             old = Path(marker["old"])
@@ -246,10 +171,6 @@ class Plan:
             raise MigrationError("old hosts must contain only regular files")
         if any(character in str(self.new) for character in "'\n\r"):
             raise MigrationError("storage path cannot contain quotes or line breaks")
-        for script in (INSTALL.hook_script(), INSTALL.bridge_script()):
-            INSTALL.preflight(script)
-        if not (REPO / "scripts/stream-events.py").is_file():
-            raise MigrationError("stream helper is missing")
         self.plan_configs()
         targets = list(self.edits) + [self.old / "bin" / name for name in OLD_SCRIPTS]
         if any(
@@ -276,19 +197,20 @@ class Plan:
         changes = replacements(self.home, self.old, self.new)
         paths = config_paths(self.home, ".claude*/settings.json")
         codex_paths = config_paths(self.home, ".codex*/hooks.json")
-        trust = {}
+        # Keep both the commands and their approval state byte-for-byte intact.
+        # Existing launchers forward to the native recorder until plugin review.
         for path in sorted(set(paths + codex_paths)):
-            document, content, original = migrate_json(path, changes)
-            self.originals[path] = original
-            if content is not None:
-                self.edits[path] = content
-            if path in codex_paths:
-                trust.update(trust_blocks(path, document, self.new))
+            raw = path.read_bytes()
+            document = json.loads(raw)
+            if not isinstance(document, dict) or not isinstance(
+                document.get("hooks", {}), dict
+            ):
+                raise MigrationError("invalid agent hook configuration")
+            self.originals[path] = raw
         for path in config_paths(self.home, ".codex*/config.toml"):
-            content, original = migrate_toml(path, trust)
-            self.originals[path] = original
-            if content is not None:
-                self.edits[path] = content
+            raw = path.read_bytes()
+            tomllib.loads(raw.decode())
+            self.originals[path] = raw
         for pattern in (".config/remote-come-troll/*.toml", ".config/rc-troll/*.toml"):
             for path in config_paths(self.home, pattern):
                 if path in self.originals:
@@ -300,7 +222,6 @@ class Plan:
                     self.originals[path] = original
                     self.edits[path] = updated.encode()
         self.config_count = len(set(paths + codex_paths))
-        self.trust_count = len(trust)
         for caller in self.bridge_callers:
             caller = caller.expanduser()
             if not caller.is_absolute():
@@ -322,6 +243,10 @@ class Plan:
             return
         if sys.platform != "darwin" or not hasattr(ctypes.CDLL(None), "renamex_np"):
             raise MigrationError("atomic migration requires macOS renamex_np")
+        if not self.runtime.is_file() or not os.access(self.runtime, os.X_OK):
+            raise MigrationError(
+                "Build the standalone recorder with bash build.sh before applying migration"
+            )
         self.assert_unchanged()
         self.new.mkdir(parents=True, mode=0o700, exist_ok=True)
         os.chmod(self.new, 0o700)
@@ -330,12 +255,7 @@ class Plan:
         shutil.copytree(self.old, archive / "pre-migration", symlinks=True)
         self.backup_configs(archive)
         self.move_config_directory(archive)
-        for script in (
-            INSTALL.hook_script(),
-            INSTALL.bridge_script(),
-            REPO / "scripts/stream-events.py",
-        ):
-            INSTALL.deploy_script(script, self.new, True)
+        self.deploy_runtime()
         (self.new / "hosts").symlink_to(self.new / "hosts")
         atomic_swap(self.old / "hosts", self.new / "hosts")
         self.write_launchers()
@@ -362,7 +282,7 @@ class Plan:
             raise MigrationError("a config changed after preflight; repeat the dry run")
 
     def backup_configs(self, archive: Path) -> None:
-        for path in self.edits:
+        for path in self.originals:
             destination = archive / "config" / path.relative_to(self.home)
             destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             destination.write_bytes(self.originals[path])
@@ -388,14 +308,25 @@ class Plan:
             if path.is_file() and not path.is_symlink():
                 os.chmod(path, 0o600)
 
+    def deploy_runtime(self) -> None:
+        target = self.new / "bin/rc-troll"
+        target.parent.mkdir(mode=0o700)
+        shutil.copyfile(self.runtime, target)
+        target.chmod(0o700)
+
     def write_launchers(self) -> None:
-        for old_name, new_name in zip(OLD_SCRIPTS, SCRIPTS):
+        # Older callers can have the script path cached for the life of a session.
+        binary = shlex.quote(str(self.new / "bin/rc-troll"))
+        for old_name, new_name, command in zip(
+            OLD_SCRIPTS, SCRIPTS, ("hook", "run-end")
+        ):
             content = (
                 "#!/bin/sh\n"
                 f"export RC_TROLL_DIR={shlex.quote(str(self.new))}\n"
-                f'exec {shlex.quote(str(self.new / "bin" / new_name))} "$@"\n'
+                f'exec {binary} {command} "$@"\n'
             )
-            atomic_write(self.old / "bin" / old_name, content.encode(), 0o755)
+            atomic_write(self.old / "bin" / old_name, content.encode(), 0o700)
+            atomic_write(self.new / "bin" / new_name, content.encode(), 0o700)
 
     def archive_remote(self, archive: Path) -> None:
         hosts = self.new / "hosts"
@@ -418,7 +349,7 @@ class Plan:
             print("Config directory: ~/.config/agent-stat -> ~/.config/rc-troll")
         print(f"Profiles checked: {self.config_count}")
         print(f"Config files to update: {len(self.edits)}")
-        print(f"Exact Codex trust keys: {self.trust_count}")
+        print("Agent registrations and Codex approvals remain unchanged.")
 
 
 def atomic_write(path: Path, content: bytes, mode: int | None = None) -> None:
@@ -439,6 +370,12 @@ def atomic_write(path: Path, content: bytes, mode: int | None = None) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--runtime",
+        type=Path,
+        default=RUNTIME,
+        help="standalone rc-troll executable built by bash build.sh",
+    )
     parser.add_argument("--home", type=Path, default=Path.home())
     parser.add_argument("--apply", action="store_true")
     parser.add_argument(
@@ -480,7 +417,7 @@ def main() -> int:
                     "--verify",
                 ]
             ).returncode
-        plan = Plan(home, tuple(arguments.bridge_caller))
+        plan = Plan(home, tuple(arguments.bridge_caller), arguments.runtime)
         plan.report()
         if arguments.apply:
             plan.apply()

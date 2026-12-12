@@ -36,9 +36,11 @@ mv "$APP/Contents/MacOS/rc-troll-pipe.new" "$APP/Contents/MacOS/rc-troll-pipe"
 # The CLI embeds these same files for checkout-free SSH deployments.
 MARKET="$APP/Contents/Resources/marketplace"
 mkdir -p "$MARKET/.claude-plugin" "$MARKET/plugins"
+# Incremental builds can reuse a bundle made before streaming moved into Rust.
+obsolete="$APP/Contents/Resources/stream-events.py"
+if [ -f "$obsolete" ]; then rm "$obsolete"; fi
 cp "$HERE/.claude-plugin/marketplace.json" "$MARKET/.claude-plugin/"
 ditto "$HERE/plugins/remote-come-troll" "$MARKET/plugins/remote-come-troll"
-cp "$HERE/scripts/stream-events.py" "$APP/Contents/Resources/"
 
 # The app icon is the project logo drawn full bleed, because macOS frames an icon
 # that carries its own rounded corners. macOS wants an icns with fixed sizes.

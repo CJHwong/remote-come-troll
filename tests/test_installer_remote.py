@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the remote install against a fake ssh that runs the other end here."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -9,14 +10,15 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 
+BINARY = Path(os.environ.get("RC_TROLL_TEST_BINARY", REPO / "target/debug/rc-troll"))
+
 # The fake ssh drops this environment, the way a real login on another machine
 # starts clean, and runs the remote command in a home of its own. A Mac login
 # shell is zsh, where some names a plain sh allows are read-only.
 FAKE_SSH = """#!/bin/sh
 printf '%s\\n' "$@" > "$FAKE_HOME/ssh-args"
-host=$2
-command=$3
-exec env -i HOME="$FAKE_HOME" PATH=/usr/bin:/bin /bin/zsh -c "$command"
+for command in "$@"; do :; done
+exec env -i TMPDIR="$FAKE_HOME" HOME="$FAKE_HOME" PATH=/usr/bin:/bin /bin/zsh -c "$command"
 """
 
 
@@ -38,7 +40,7 @@ class RemoteInstallTests(unittest.TestCase):
 
     def install(self, *arguments):
         return subprocess.run(
-            ["python3", str(REPO / "install.py"), *arguments],
+            [str(BINARY), "setup", "--json", *arguments],
             env=self.environment,
             capture_output=True,
             text=True,
@@ -47,28 +49,25 @@ class RemoteInstallTests(unittest.TestCase):
     def test_dry_run_writes_nothing_on_the_other_machine(self):
         result = self.install("--remote", "peer")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("dry run. nothing written", result.stdout)
-        self.assertEqual(
-            (self.home / "ssh-args").read_text().splitlines()[:2], ["-T", "peer"]
-        )
+        self.assertFalse(json.loads(result.stdout)["runtime"])
+        arguments = (self.home / "ssh-args").read_text().splitlines()
+        self.assertIn("BatchMode=yes", arguments)
+        self.assertIn("ClearAllForwardings=yes", arguments)
+        self.assertIn("peer", arguments)
         self.assertFalse((self.home / ".local").exists())
 
     def test_apply_deploys_into_the_other_home_and_leaves_no_copy(self):
         result = self.install("--remote", "peer", "--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         deployed = self.home / ".local/state/rc-troll/bin"
-        for name in ("rc-troll-hook.sh", "rc-troll-run-end.sh", "stream-events.py"):
-            self.assertEqual(
-                (deployed / name).read_bytes(),
-                next(REPO.glob(f"*/{name}")).read_bytes(),
-            )
-        self.assertTrue((self.home / ".claude/settings.json").exists())
-        self.assertTrue((self.home / ".codex/config.toml").exists())
-        self.assertNotIn(str(REPO), (self.home / ".codex/hooks.json").read_text())
-        temporary = Path(
-            result.stdout.split("hook script : ", 1)[1].split("/hooks/", 1)[0]
+        self.assertEqual((deployed / "rc-troll").read_bytes(), BINARY.read_bytes())
+        self.assertEqual([f.name for f in deployed.iterdir()], ["rc-troll"])
+        self.assertTrue(json.loads(result.stdout)["marketplace"])
+        self.assertFalse((self.home / ".claude/settings.json").exists())
+        self.assertFalse((self.home / ".codex/config.toml").exists())
+        self.assertEqual(
+            sorted(p.name for p in self.home.iterdir()), [".local", "ssh-args"]
         )
-        self.assertFalse(temporary.exists(), "the copy on the other machine is removed")
 
     def test_a_host_that_reads_as_an_option_is_refused(self):
         result = self.install("--remote", "-oProxyCommand=true")
