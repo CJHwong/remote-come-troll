@@ -11,7 +11,7 @@ rows you cleared, rows whose process is gone, and finished rows. Each rank is ne
 
 | State | Means |
 |---|---|
-| red | the session is waiting on you: a turn finished, or a permission prompt is open, and nothing is running under it |
+| red | an unread reply, a permission prompt, or a Codex question needs your attention |
 | blue | ready before work starts or resumes, or a waiting row reached by a successful jump |
 | orange | the turn failed. It also needs you and counts in the badge |
 | purple | you interrupted it |
@@ -41,6 +41,7 @@ status the stream sent, and a tmux restart there can give its pane to another ru
 | Claude session resumes | `resumed` |
 | Claude session clears | `cleared` |
 | Claude compaction completes | `context compacted` |
+| Codex has an open question | `Waiting for your answer` |
 | idle turn, nothing under it | its last message |
 | idle turn, 2 subagents running | `2 subagents, turn finished` |
 | tool in flight, 1 subagent | `Bash, 6s (1 subagent)` |
@@ -55,6 +56,19 @@ gets a row of its own, and its tool calls are not recorded: they belong to the p
 row, and on a busy machine they were most of the file. The start and the stop are
 recorded, two lines per subagent, which is what keeps a parent row fresh and lets it
 count what is running under it.
+
+### Codex questions
+
+When Codex calls `request_user_input_async`, its immediate tool return confirms
+that the question was posted. The menu, tmux sidebar and web console keep it
+pending while Codex continues working. Visiting the pane clears the unread
+indicator. The web and phone composer still directs you to **Terminal** to answer.
+
+The recorder keeps the tool name and turn ID. It does not record the question
+or your answer. Each `UserPromptSubmit` in that turn counts as a response to one
+pending request, including a free-form follow-up. A new turn, interruption or
+turn end clears remaining requests. The synchronous `request_user_input` tool
+also clears when its own `PostToolUse` arrives.
 
 ## The events file
 
@@ -83,7 +97,7 @@ The record changes no state and no row age.
 
 The optional `source` field distinguishes Claude's `SessionStart` events.
 Ready sessions have solid blue dots and do not count toward the badge.
-A prompt or tool call returns the dot to green.
+Ordinary tool calls show green unless Codex still has a question open.
 Older records without `source` show `ready`.
 The hook does not report auto recap as a separate start source.
 

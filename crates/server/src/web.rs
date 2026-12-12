@@ -3,7 +3,7 @@ use crate::{
     connect::Connect,
     discovery::{Discovery, Session},
     error::{ApiError, Result},
-    files, terminal,
+    files, images, terminal,
     transcripts::Store,
 };
 use axum::{
@@ -122,7 +122,7 @@ fn object(body: &Bytes) -> Result<Value> {
 impl App {
     async fn snapshot(&self, id: &str, after: i64, since: i64) -> Value {
         let runtime = self.runtime.borrow().clone();
-        let sessions = runtime.discovery.view(false).await;
+        let sessions = runtime.discovery.console_view().await;
         self.transcripts
             .prune(&sessions.iter().map(|s| s.session_id.clone()).collect());
         let selected = if let Some(s) = sessions.iter().find(|s| s.session_id == id) {
@@ -280,6 +280,95 @@ async fn session_get(
     };
     Ok(Json(v))
 }
+
+const MAX_PASTES: usize = 4;
+// Allow the largest configurable message, four compact images and multipart headers.
+const ATTACHMENT_LIMIT: usize = images::MAX_COUNT * images::MAX_BYTES + 1_000_000 + 16 * 1024;
+
+// Multipart preserves the order of pasted text and images. The custom header
+// prevents third-party HTML forms from submitting a paste through loopback.
+async fn attachment_message(
+    State(a): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    mut form: axum::extract::Multipart,
+) -> Result<Json<Value>> {
+    validate_id(&id)?;
+    if headers
+        .get("x-rc-troll-attachments")
+        .and_then(|v| v.to_str().ok())
+        != Some("1")
+    {
+        return Err(ApiError::new(
+            403,
+            "attachments",
+            "Use the message composer to add attachments.",
+        ));
+    }
+    let invalid = || ApiError::new(400, "attachments", "Invalid message attachments.");
+    let mut fields = HashMap::new();
+    let mut parts = Vec::new();
+    let (mut images_seen, mut pastes_seen) = (0, 0);
+    while let Some(field) = form.next_field().await.map_err(|_| invalid())? {
+        let key = field.name().ok_or_else(invalid)?.to_owned();
+        let bytes = field.bytes().await.map_err(|_| invalid())?;
+        match key.as_str() {
+            "image" if images_seen < images::MAX_COUNT => {
+                if bytes.len() > images::MAX_BYTES {
+                    return Err(ApiError::new(413, "attachments", "Image exceeds 256 KiB."));
+                }
+                images_seen += 1;
+                parts.push((key, bytes));
+            }
+            "paste" if pastes_seen < MAX_PASTES => {
+                pastes_seen += 1;
+                parts.push((key, bytes));
+            }
+            "text" | "expectedHost" | "expectedPaneId" if !fields.contains_key(&key) => {
+                fields.insert(
+                    key,
+                    String::from_utf8(bytes.to_vec()).map_err(|_| invalid())?,
+                );
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    let get = |key: &str| fields.get(key).map(String::as_str).ok_or_else(invalid);
+    let (text, host, pane) = (get("text")?, get("expectedHost")?, get("expectedPaneId")?);
+    if parts.is_empty() || host.is_empty() || pane.is_empty() {
+        return Err(invalid());
+    }
+    let parts = tokio::task::spawn_blocking(move || {
+        parts
+            .into_iter()
+            .map(|(kind, bytes)| {
+                if kind == "image" {
+                    images::Attachment::checked(bytes.to_vec()).map(terminal::MessagePart::Image)
+                } else {
+                    String::from_utf8(bytes.to_vec())
+                        .map(terminal::MessagePart::Paste)
+                        .map_err(|_| "Pasted text must be UTF-8.".to_owned())
+                }
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()
+    })
+    .await
+    .map_err(|_| invalid())?
+    .map_err(|message| ApiError::new(400, "attachments", message))?;
+    let runtime = a.runtime.borrow().clone();
+    terminal::send(
+        &runtime.config,
+        &runtime.discovery,
+        &id,
+        text,
+        Some(host),
+        Some(pane),
+        parts,
+    )
+    .await
+    .map(Json)
+}
+
 async fn session_post(
     State(a): State<Shared>,
     Path((id, action)): Path<(String, String)>,
@@ -305,6 +394,7 @@ async fn session_post(
                     .ok_or_else(|| ApiError::new(400, "", "text must be a string"))?,
                 v["expectedHost"].as_str(),
                 v["expectedPaneId"].as_str(),
+                vec![],
             )
             .await?
         }
@@ -465,7 +555,7 @@ async fn headers(request: axum::extract::Request<Body>, next: Next) -> Response 
         ("x-frame-options", "DENY"),
         (
             "content-security-policy",
-            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",
         ),
     ] {
         r.headers_mut().insert(
@@ -486,6 +576,7 @@ pub fn panic_response(payload: Box<dyn std::any::Any + Send + 'static>) -> Respo
 }
 
 pub fn router(a: Shared) -> Router {
+    let attachments = post(attachment_message).layer(DefaultBodyLimit::max(ATTACHMENT_LIMIT));
     Router::new()
         .route(
             "/",
@@ -506,6 +597,9 @@ pub fn router(a: Shared) -> Router {
             "/api/sessions/{id}/{*action}",
             get(session_get).post(session_post),
         )
+        .route("/api/sessions/{id}/attachments", attachments.clone())
+        // Open tabs from the initial image composer still use this path.
+        .route("/api/sessions/{id}/images", attachments)
         .route("/api/connect/{op}", post(connect).get(connect))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(CompressionLayer::new())

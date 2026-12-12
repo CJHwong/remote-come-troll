@@ -36,6 +36,32 @@ fn join(value: &Value, kinds: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join("\n\n")
 }
+// Codex stores local paths in a separate pair of text blocks around each
+// clipboard image. Only discard the pair when it wraps an actual image.
+fn codex_user_text(content: &Value) -> String {
+    let mut parts = blocks(content);
+    let mut text = Vec::new();
+    while let Some((block, tail)) = parts.split_first() {
+        let body = str_at(block, "text");
+        if let [image, close, rest @ ..] = tail
+            && block["type"] == "input_text"
+            && body.trim().starts_with("<image name=")
+            && body.trim_end().ends_with('>')
+            && !body.trim().contains('\n')
+            && image["type"] == "input_image"
+            && close["type"] == "input_text"
+            && str_at(close, "text").trim() == "</image>"
+        {
+            parts = rest;
+            continue;
+        }
+        if matches!(str_at(block, "type"), "input_text" | "text") && !body.trim().is_empty() {
+            text.push(body);
+        }
+        parts = tail;
+    }
+    text.join("\n\n")
+}
 fn images(value: &Value) -> Vec<String> {
     blocks(value)
         .iter()
@@ -64,7 +90,7 @@ fn images(value: &Value) -> Vec<String> {
 }
 fn injected(text: &str, prefixes: &[&str]) -> bool {
     let body = text.trim_start();
-    body.is_empty() || prefixes.iter().any(|prefix| body.starts_with(prefix))
+    prefixes.iter().any(|prefix| body.starts_with(prefix))
 }
 fn question_reply(text: &str) -> Option<String> {
     let body = text
@@ -274,7 +300,7 @@ impl Timeline {
             }
             "queue-operation" if rec["operation"] == "enqueue" => {
                 let text = str_at(rec, "content");
-                if !injected(text, CLAUDE_INJECTED) {
+                if !text.trim().is_empty() && !injected(text, CLAUDE_INJECTED) {
                     self.queued.insert(text.trim().into());
                     self.emit("user", "text", text, ts);
                 }
@@ -346,13 +372,27 @@ impl Timeline {
             self.change_task(id, "status", status.into());
             return;
         }
-        if injected(&text, CLAUDE_INJECTED) || self.queued.remove(text.trim()) {
+        if !self.queued.remove(text.trim()) {
+            self.user_message(&text, content, ts, CLAUDE_INJECTED);
+        }
+    }
+    fn user_message(
+        &mut self,
+        text: &str,
+        content: &Value,
+        ts: &Value,
+        injected_prefixes: &[&str],
+    ) {
+        if injected(text, injected_prefixes) {
             return;
         }
-        let msg = self.emit("user", "text", &text, ts);
         let urls = images(content);
+        if text.trim().is_empty() && urls.is_empty() {
+            return;
+        }
+        let msg = self.emit("user", "text", text, ts);
         if !urls.is_empty() {
-            msg["images"] = json!(urls)
+            msg["images"] = json!(urls);
         }
     }
     fn codex_record(&mut self, rec: &Value) {
@@ -364,15 +404,13 @@ impl Timeline {
         let content = &p["content"];
         match str_at(p, "type") {
             "message" if p["role"] == "user" => {
-                let text = join(content, &["input_text", "text"]);
-                if injected(&text, CODEX_INJECTED) {
-                    return;
-                }
-                let msg = self.emit("user", "text", &question_reply(&text).unwrap_or(text), ts);
-                let urls = images(content);
-                if !urls.is_empty() {
-                    msg["images"] = json!(urls);
-                }
+                let text = codex_user_text(content);
+                self.user_message(
+                    &question_reply(&text).unwrap_or(text),
+                    content,
+                    ts,
+                    CODEX_INJECTED,
+                );
             }
             "message" if p["role"] == "assistant" => {
                 let text = join(content, &["output_text", "text"]);

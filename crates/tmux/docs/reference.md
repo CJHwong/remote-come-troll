@@ -188,7 +188,7 @@ Snapshots use format V1 and retain compatibility with the retired implementation
 Run these commands from the repository root:
 
 ```sh
-cargo test --locked -p rc-troll-tmux -- --test-threads=2
+cargo test --locked -p rc-troll-tmux -- --test-threads=1
 cargo clippy --locked -p rc-troll-tmux --all-targets -- -D warnings
 cargo fmt -p rc-troll-tmux --check
 ```

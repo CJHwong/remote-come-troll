@@ -3,11 +3,15 @@
 Each of these is a decision that looks odd until you know what it stands on. Most of them
 were measured, not assumed.
 
-## The menu and web console share one session list
+## The menu and web console share one session store
 
 The macOS app runs discovery on a worker thread and reads the session store directly.
 Starting the web server adds an HTTP listener in the same process.
-Phone and browser clients read the same rows through `/api/state` and `/api/events`.
+The menu includes standalone terminal sessions reported by hooks. The phone and
+browser use `/api/state` and `/api/events` to see only sessions that discovery
+matched to a tmux pane through the agent’s process tree. A pane ID in a hook
+alone is insufficient. If a machine goes offline, its last verified sessions
+remain visible as read-only until it reconnects.
 Stopping that listener leaves the store and discovery running.
 An independent `rc-troll serve` process uses the same code.
 
@@ -125,11 +129,11 @@ until that session ends.
 
 ## A dot turns blue when you have seen it
 
-Red means a session wants you and you have not dealt with it. Clicking the row deals with
-it, so the dot turns blue and the badge stops counting it. The dot turns red again only
-when the session asks again: a finished turn, a failure, a permission prompt, or a
-notification. Tool work and finished subagents do not ask. Claude repeats an idle ask as a
-notification in the same turn, and that reminder keeps the dot blue.
+Clicking a red row marks it as seen. The dot turns blue and the badge stops
+counting it. A new question, permission prompt, notification or finished turn
+can turn it red again. A [Codex question](reference.md#codex-questions) keeps
+its original acknowledgement while background tools run. Claude's repeated
+idle reminder in the same turn also keeps a seen dot blue.
 
 A ready session also has a blue dot before work starts or resumes.
 Claude's start source distinguishes a new session, resume, clear, and completed compaction.

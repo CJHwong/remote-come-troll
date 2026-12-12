@@ -6,8 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex questions stay visible in the menu, tmux sidebar, web console and phone while other tools run.
+
 ### Added
 
+- Paste compact images into remote agent drafts over SSH or Mosh. The web and Android composers accept image attachments and show the prepared upload size.
+- Review, edit or remove long pastes as text cards in the web and phone composer. Send replays text and image cards in order.
 - A shared Claude Code and Codex marketplace, a separately signed deployable copy of the recorder, and checkout-free SSH setup.
 - Native macOS Settings, per-machine integration checks, guided setup and a read-only view of cached sessions while a machine reconnects.
 - A [cutover checklist](docs/cutover.md) and a retained-event check for existing split stores.
@@ -23,6 +29,8 @@ All notable changes to this project are recorded here. The format follows
 - CI checks for formatting, clippy, cargo-deny, native tests, and the phone app.
 
 ### Changed
+
+- Web and phone show only sessions matched to a tmux pane. The Mac menu continues to include standalone terminal tabs.
 
 - Consolidated Rust packages under `crates/`. The recorder, SSH event stream and remote file previews use the same executable.
 - Removed the direct settings installer and duplicate shell hooks. Use Settings → Integrations or `rc-troll setup`.

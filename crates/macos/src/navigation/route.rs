@@ -73,6 +73,39 @@ impl Route {
         arguments.extend(transport(&self.argv, self.arguments(args)));
         runner.run(&self.argv[0], &arguments)
     }
+    // Use our local PTY only for the built-in SSH route or a recognized
+    // transport. Arbitrary user-provided SSH options and commands stay intact.
+    fn image_attach(&self, session: &str, via: &str) -> Option<String> {
+        let host = ssh_destination(self.argv.iter().map(String::as_str))?;
+        if !rc_troll_config::valid_alias(host)
+            || (!self.socket.is_empty() && !self.socket.starts_with('/'))
+        {
+            return None;
+        }
+        if via == "ssh" {
+            let generated = rc_troll_config::RemoteConfig {
+                ssh: host.to_owned(),
+                ..Default::default()
+            }
+            .menu_route();
+            if self.argv != generated.tmux {
+                return None;
+            }
+        }
+        let binary = env::current_exe().ok()?;
+        let mut args = words(&[binary.to_str()?, "attach", host, "--via", via]);
+        if !self.socket.is_empty() {
+            args.extend(words(&["--socket", &self.socket]));
+        }
+        args.extend(words(&["--", session]));
+        Some(
+            args.iter()
+                .map(|s| shell_quote(s))
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+
     pub(super) fn attach_command(&self, session: &str) -> String {
         let arguments = self.arguments(&["attach-session", "-t", session]);
         let mut argv = self.argv.clone();
@@ -81,15 +114,26 @@ impl Route {
         } else if let Some(i) = argv.iter().position(|arg| executable_is(arg, "ssh")) {
             argv.insert(i + 1, "-t".into());
         }
-        let fallback = command_line(&argv, &arguments);
+        let fallback = self
+            .image_attach(session, "ssh")
+            .unwrap_or_else(|| command_line(&argv, &arguments));
         if self.attach.is_empty() {
             return fallback;
         }
-        format!(
-            "{}; code=$?; [ $code -eq 69 ] && exec {}; exit $code",
-            command_line(&self.attach, &arguments),
-            fallback
-        )
+        let first = match self.attach.as_slice() {
+            [program, peer, separator, tmux]
+                if executable_is(program, "mosh-tailcat")
+                    && separator == "--"
+                    && executable_is(tmux, "tmux")
+                    && Some(peer.as_str())
+                        == ssh_destination(self.argv.iter().map(String::as_str)) =>
+            {
+                self.image_attach(session, "mosh-tailcat")
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| command_line(&self.attach, &arguments));
+        format!("{first}; code=$?; [ $code -eq 69 ] && exec {fallback}; exit $code")
     }
     pub(super) fn matching_tabs(&self, runner: &Runner, tabs: &[Tab]) -> Vec<Tab> {
         if self.tab.is_empty() {
@@ -125,8 +169,15 @@ impl Route {
                         first => first,
                     })
                     .copied();
-                (from_attach == Some(host) || ssh_destination(args.into_iter()) == Some(host))
-                    .then(|| format!("/dev/tty{tty}"))
+                let native = args.windows(3).any(|triple| {
+                    executable_is(triple[0], "rc-troll")
+                        && triple[1] == "attach"
+                        && triple[2] == host
+                });
+                (native
+                    || from_attach == Some(host)
+                    || ssh_destination(args.into_iter()) == Some(host))
+                .then(|| format!("/dev/tty{tty}"))
             })
             .collect();
         matches.retain(|tab| ttys.contains(&tab.tty));
@@ -166,6 +217,37 @@ fn command_line(argv: &[String], args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_routes_wrap_only_interactive_attach() {
+        let data = rc_troll_config::RemoteConfig {
+            ssh: "peer".into(),
+            ..Default::default()
+        }
+        .menu_route();
+        let mut route = Route {
+            argv: data.tmux,
+            attach: vec![],
+            tab: String::new(),
+            host: "peer".into(),
+            socket: "/tmp/tmux socket".into(),
+        };
+        let command = route.attach_command("$2");
+        assert!(
+            command
+                .contains("'attach' 'peer' '--via' 'ssh' '--socket' '/tmp/tmux socket' '--' '$2'")
+        );
+        route.attach = words(&["mosh-tailcat", "peer", "--", "tmux"]);
+        let mosh = route.attach_command("$2");
+        assert!(mosh.contains("'--via' 'mosh-tailcat'"));
+        assert!(mosh.contains("code -eq 69"));
+        route.attach = words(&["other-tool", "peer"]);
+        assert!(
+            route
+                .attach_command("$2")
+                .starts_with("'other-tool' 'peer'")
+        );
+    }
 
     #[test]
     fn ssh_route_preserves_session_and_socket_when_both_shells_parse_the_command() {

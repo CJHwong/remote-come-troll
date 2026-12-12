@@ -32,7 +32,7 @@ rct="/Applications/Remote Come Troll.app/Contents/MacOS/rc-troll"
 3. Choose **Integrations → Claude Code → Details → Migrate Plugin** for an older registration. Verify the replacement and reload Claude plugins. Keep the shared skills directory intact for machines that still use it.
 4. For Codex, use **Migrate Plugin**, review the new commands in `/hooks`, then choose **Finish Migration**. The CLI equivalent is `setup --component codex --apply --migrate` before and after review. A profile marked `awaiting-review` still has the prior plugin. A profile marked `ready` can retire it. Check the result in every profile, including those with linked homes.
 5. For each tmux server use **Update & Restart** or `setup --component tmux --apply`. This replaces the shared renderer and reloads its bindings. Confirm that existing content panes survived and that both sidebar and prefix shortcuts can create a window and split a pane.
-6. Verify new turns, completion, permission prompts, session dismissal and reconnects. Confirm a single event per hook and matching menu and web session IDs after discovery settles. Check that offline rows show saved status and local rows remain usable. The Playwright fixture in `tests/offline-browser.js` exercises desktop and mobile without sending agent commands.
+6. Verify new turns, completion, permission prompts, session dismissal and reconnects. Confirm a single event per hook and matching web and phone session IDs after discovery settles. The menu should include these sessions and any standalone terminal sessions. Check that offline rows show saved status and local rows remain usable. The Playwright fixture in `tests/offline-browser.js` exercises desktop and mobile without sending agent commands.
 
 ## Retire compatibility files
 

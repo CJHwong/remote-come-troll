@@ -248,6 +248,61 @@ mod tests {
         stream.ingest_at(&serde_json::to_vec(&row).unwrap(), F, end);
     }
     #[test]
+    fn codex_question_survives_delivery_work_and_checkpoint_until_the_user_replies() {
+        let mut s = Events::default();
+        let question = json!({"tool":"request_user_input_async","turn":"one","agent_pid":22});
+        put(&mut s, 10, "PreToolUse", 10., question.clone());
+        put(&mut s, 20, "PostToolUse", 10., question.clone());
+        put(
+            &mut s,
+            30,
+            "PreToolUse",
+            30.,
+            json!({"tool":"Bash","turn":"one"}),
+        );
+        let saved = serde_json::to_vec(&s.latest["s"].session).unwrap();
+        s.latest.get_mut("s").unwrap().session = serde_json::from_slice(&saved).unwrap();
+        put(
+            &mut s,
+            40,
+            "PostToolUse",
+            31.,
+            json!({"tool":"Bash","turn":"one"}),
+        );
+        let e = &s.latest["s"];
+        assert_eq!(e.state(31., None), "waiting");
+        assert_eq!(e.session.detail(31), "Waiting for your answer");
+        assert_eq!(e.attention_position(), Some((F, 10)));
+        let mut row = crate::Session {
+            runtime: "codex".into(),
+            agent_pid: 22,
+            ..Default::default()
+        };
+        crate::discovery::overlay(&mut row, e, 31.);
+        assert!(row.needs_input);
+        assert_eq!(row.dot(), "attention");
+        assert_eq!(row.status, "needs_you");
+        row.seen = format!("{F}:10");
+        crate::discovery::overlay(&mut row, e, 31.);
+        assert_eq!(row.dot(), "ready");
+        assert!(row.needs_input);
+        put(&mut s, 50, "UserPromptSubmit", 60., json!({"turn":"one"}));
+        crate::discovery::overlay(&mut row, &s.latest["s"], 60.);
+        assert!(!row.needs_input);
+        assert_eq!(row.dot(), "working");
+        put(&mut s, 60, "PreToolUse", 61., question);
+        assert!(!s.latest["s"].acknowledged(Some((F, 10))));
+        put(
+            &mut s,
+            70,
+            "PreToolUse",
+            62.,
+            json!({"agent_pid":23,"tool":"Bash"}),
+        );
+        assert!(!s.latest["s"].needs_input());
+    }
+
+    #[test]
     fn receipt_covers_only_the_ask_it_named_even_in_one_second() {
         let mut s = Events::default();
         put(

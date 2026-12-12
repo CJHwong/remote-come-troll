@@ -1,60 +1,126 @@
 name: Project checks
+
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: project-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   quality:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt
-      - name: Check formatting
-        run: cargo fmt --all --check
-      - uses: taiki-e/install-action@cargo-deny
-      - name: Check dependency policy
-        run: cargo deny check
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny,shellcheck
+      - name: Check workflow and shell scripts
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          git ls-files -z '*.sh' '*.command' | xargs -0 shellcheck -x
+      - name: Check Python
+        run: |
+          pipx install ruff==0.15.12
+          ruff check .
+          ruff format --check .
+      - name: Check Rust formatting and dependency policy
+        run: |
+          cargo fmt --all --check
+          cargo deny check
 
   native:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - uses: dtolnay/rust-toolchain@1.93.0
-        with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - name: Ensure the native integration suite can run
+      - name: Install the toolchain and tmux
         run: |
+          rustup toolchain install --no-self-update
           command -v tmux || brew install tmux
           tmux -V
-      - name: Lint
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Lint the workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Test and build the app
+      - name: Test the workspace and verify the signed app
         run: bash scripts/test.sh
 
-  phone:
-    runs-on: ubuntu-latest
+  linux:
+    name: linux-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain and tmux
+        run: |
+          rustup toolchain install --no-self-update
+          command -v tmux || sudo apt-get install -y tmux
+          tmux -V
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the CLI and test the server
+        run: |
+          cargo build --locked --bin rc-troll
+          cargo test --locked -p rc-troll -p rc-troll-server --lib --bins
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.arch == 'x64'
+        with:
+          node-version: '24'
+      # Chrome is preinstalled on the x64 runner. Each probe creates its own
+      # home, tmux server and loopback listener, with phone sharing disabled.
+      - name: Exercise the web console on desktop and phone
+        if: matrix.arch == 'x64'
+        run: |
+          google-chrome --version
+          npm install --global --ignore-scripts --no-audit --no-fund @playwright/cli@0.1.23
+          python3 tests/terminal-keyboard-probe.py target/debug/rc-troll
+          python3 tests/terminal-keyboard-probe.py --images target/debug/rc-troll
+
+  phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/phone
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: '3.44.8'
           channel: stable
           cache: true
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
       - name: Analyze and test the phone app
-        working-directory: apps/phone
         run: |
-          flutter pub get
-          flutter analyze
-          flutter test
-          flutter build apk --debug --target-platform android-arm64 --no-pub
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: Build the Android debug APK
+        run: flutter build apk --debug --target-platform android-arm64 --no-pub

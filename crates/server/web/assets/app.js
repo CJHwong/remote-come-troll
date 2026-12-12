@@ -1,3 +1,5 @@
+import { releasePreview } from "./image-viewer.js";
+import { attachmentDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 
 const DOT_LABEL = {
@@ -171,11 +173,15 @@ const isFilePath = (value) => {
 
 const PATH_EDGE = /^([([{<"'`]*)([\s\S]*?)([)\]}>"'`,.;:!?]*)$/;
 
-function userTextHtml(text) {
+function userTextHtml(text, imageCount) {
   return String(text ?? "")
-    .split(/(\s+)/)
+    .split(imageCount ? /(\[Image #\d+\]|\s+)/ : /(\s+)/)
     .map((token) => {
       if (!token || /^\s+$/.test(token)) return escapeHtml(token);
+      const number = imageCount && Number(/^\[Image #(\d+)\]$/.exec(token)?.[1]);
+      if (number > 0 && number <= imageCount) {
+        return `<button type="button" class="image-ref" data-index="${number - 1}" aria-label="View image ${number}" aria-haspopup="dialog">Image ${number}</button>`;
+      }
       const match = PATH_EDGE.exec(token);
       if (!match) return escapeHtml(token);
       const lead = match[1];
@@ -434,10 +440,15 @@ const msgRail = $("#msg-rail");
 const historyMore = $("#history-more");
 const historyBtn = $("#history-btn");
 const composerEl = $("#composer");
+const attachmentTray = $("#attachments");
 const sendBtn = $("#send");
 const sideState = $("#side-state");
 const sendError = $("#send-error");
 const composerState = $("#composer-state");
+const attachments = attachmentDrafts({
+  input: composerEl, session: () => ui.selectedId, update: renderComposer,
+  edited: draftEdited, error: showSendError, formatBytes,
+});
 if (new URLSearchParams(location.search).get("view") === "phone") {
   document.documentElement.classList.add("phone-app");
 }
@@ -602,15 +613,26 @@ const USER_PREVIEW_CHARS = 2000;
 function userBubbleText(message, expanded) {
   const raw = String(message.text || "");
   const images = Array.isArray(message.images) ? message.images : [];
-  const body = images.length ? raw.replace(/\[Image #\d+\]/g, "") : raw;
+  // A single leading marker is redundant. References within a comparison
+  // stay in place and can open their corresponding image.
+  const body = images.length === 1 ? raw.replace(/^\s*\[Image #1\]\s*/, "") : raw;
   const cleaned = body
     .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  const text = cleaned || (images.length ? "" : raw);
+  const markersOnly = images.length && !cleaned.replace(/\[Image #(\d+)\]/g,
+    (marker, n) => n > 0 && n <= images.length ? "" : marker).trim();
+  const text = markersOnly ? "" : cleaned || raw;
   const long = text.length > 700 || text.split("\n").length > 10;
   const view = long && !expanded ? text.slice(0, USER_PREVIEW_CHARS) : text;
   return { text, view, images, long };
+}
+
+function userImagesHtml(images) {
+  if (!images.length) return "";
+  const previews = images.map((src, index) =>
+    `<button type="button" class="image-preview" aria-label="View image ${index + 1} of ${images.length}" aria-haspopup="dialog"><img src="${escapeHtml(src)}" alt="Image ${index + 1}" loading="lazy" decoding="async"></button>`);
+  return `<div class="user-images" role="group" aria-label="${images.length === 1 ? "1 image" : images.length + " images"}">${previews.join("")}</div>`;
 }
 
 function userBubbleHtml(message) {
@@ -621,11 +643,10 @@ function userBubbleHtml(message) {
   const more = long
     ? `<button type="button" class="user-more" aria-expanded="${expanded}">${expanded ? "Show less" : "Show more"}</button>`
     : "";
-  const imageHtml = images
-    .map((src) => `<img src="${escapeHtml(src)}" alt="Attached image" loading="lazy" decoding="async">`)
-    .join("");
-  const imageBlock = imageHtml ? `<div class="user-images">${imageHtml}</div>` : "";
-  return `<article class="turn user" data-seq="${message.seq}"><div class="bubble${long ? " long" : ""}${expanded ? " expanded" : ""}" data-key="${escapeHtml(key)}" data-seq="${message.seq}"><div class="user-text">${userTextHtml(view)}</div>${imageBlock}${more}</div></article>`;
+  const bubble = view
+    ? `<div class="bubble${long ? " long" : ""}${expanded ? " expanded" : ""}" data-key="${escapeHtml(key)}" data-seq="${message.seq}"><div class="user-text">${userTextHtml(view, images.length)}</div>${more}</div>`
+    : "";
+  return `<article class="turn user" data-seq="${message.seq}">${userImagesHtml(images)}${bubble}</article>`;
 }
 
 function itemsHtml(messages) {
@@ -691,7 +712,8 @@ function turnMarker(index) {
 }
 
 function pendingTurnHtml(pending) {
-  return `<article class="turn user pending" data-seq="pending"><div class="bubble">${escapeHtml(pending.text)}</div></article>`;
+  const bubble = pending.text ? `<div class="bubble">${escapeHtml(pending.text)}</div>` : "";
+  return `<article class="turn user pending" data-seq="pending">${userImagesHtml(pending.images)}${bubble}</article>`;
 }
 
 function findTurnMarker(index) {
@@ -845,10 +867,7 @@ function syncPendingTurn(session) {
   const existing = chatInner.querySelector(".turn.user.pending");
   if (!ui.pending) {
     if (existing) existing.remove();
-  } else if (existing) {
-    const bubble = existing.querySelector(".bubble");
-    if (bubble) bubble.textContent = ui.pending.text;
-  } else {
+  } else if (!existing) {
     chatInner.insertAdjacentHTML("beforeend", pendingTurnHtml(ui.pending));
   }
   if (session.id === ui.selectedId) finishSessionLoading();
@@ -862,7 +881,7 @@ function renderChat() {
   const session = state.selected;
   if (!session) {
     chatInner.innerHTML =
-      '<div class="welcome"><div class="mark" aria-hidden="true">&gt;</div><h2>Choose a session</h2><p>Sessions on this computer and over SSH appear in the sidebar.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
+      '<div class="welcome"><div class="mark" aria-hidden="true">&gt;</div><h2>Choose a session</h2><p>Start Claude Code or Codex in tmux on this computer or an SSH machine.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
     ui.chatStructure = "";
     ui.chatToolState = "";
     ui.railSignature = "";
@@ -880,7 +899,7 @@ function renderChat() {
   const structure = [
     session.id,
     hostOffline(session),
-    ui.pending ? ui.pending.text : "",
+    ui.pending ? "pending" : "",
     fingerprints.join(","),
   ].join("|");
   const toolStates = ui.messages
@@ -1046,7 +1065,7 @@ function updateJumpUser() {
   jumpUserBtn.dataset.seq = seq;
   const node = turn.querySelector(".user-text") || turn.querySelector(".bubble");
   const text = (node?.textContent || "").replace(/\s+/g, " ").trim();
-  jumpUserText.textContent = text || "Your message";
+  jumpUserText.textContent = text || turn.querySelector(".user-images")?.ariaLabel || "Your message";
 }
 
 function jumpToUserTurn() {
@@ -1156,7 +1175,7 @@ function renderMessageRail(turns) {
     tick.setAttribute("aria-hidden", "true");
     const label =
       (isUser
-        ? turn.querySelector(".user-text")?.textContent
+        ? turn.querySelector(".user-text")?.textContent || turn.querySelector(".user-images")?.ariaLabel
         : turn.querySelector(".prose")?.textContent) ||
       (isUser ? "Your message" : "Agent message");
     tick.title = label.replace(/\s+/g, " ").trim().slice(0, 120);
@@ -1366,7 +1385,7 @@ function renderThreads() {
 
   if (!visible.length && !loadingHosts.length && !offlineHosts.length) {
     threadsEl.appendChild(
-      el("div", "group-label", state.sessions.length ? "No sessions match." : "No sessions."),
+      el("div", "group-label", "No tmux sessions."),
     );
   }
   updateThreadScroll();
@@ -1396,7 +1415,7 @@ function renderHeader() {
   screenButton.setAttribute("aria-label", screenButton.title);
   if (!session) {
     titleEl.textContent = "No session selected";
-    metaEl.textContent = "Sessions on this computer and over SSH appear here.";
+    metaEl.textContent = "Claude Code and Codex sessions in tmux appear here.";
     hostEl.hidden = true;
     statusEl.className = "status-pill";
     statusEl.textContent = "";
@@ -1437,7 +1456,12 @@ function renderComposer() {
   else if (terminalOffline) composerEl.placeholder = "Reconnecting...";
   else if (prompt) composerEl.placeholder = "Open Terminal to answer the prompt.";
   else composerEl.placeholder = "Message the agent...";
-  sendBtn.disabled = composerEl.disabled || !composerEl.value.trim() || ui.sending;
+  // Opening the tray on a short phone screen shouldn't hide the last caption.
+  const follow = attachmentTray.hidden && attachments.count() && nearBottom();
+  attachments.render();
+  if (follow) chatEl.scrollTop = chatEl.scrollHeight;
+  sendBtn.disabled = composerEl.disabled || (!composerEl.value.trim() && !attachments.count())
+    || attachments.busy() || ui.sending;
   composerState.textContent = terminalOffline
     ? "Reconnecting..."
     : prompt
@@ -1605,7 +1629,9 @@ function applyMessages(selected) {
   if (ui.pending) {
     const text = ui.pending.text;
     const shown = ui.messages.some(
-      (message) => message.role === "user" && String(message.text || "").trim() === text,
+      (message) => message.role === "user" && (ui.pending.count
+        ? message.seq >= ui.pending.after && (message.images?.length || 0) >= ui.pending.images.length
+        : String(message.text || "").trim() === text),
     );
     if (shown) clearPending();
   }
@@ -1827,9 +1853,9 @@ function selectSession(id) {
   else startEvents();
 }
 
-function setPending(text) {
+function setPending(text, count, images) {
   clearPending();
-  ui.pending = { text: text.trim() };
+  ui.pending = { text: text.trim(), count, images, after: ui.after };
   ui.anchorUser = true;
   ui.scrollBottom = false;
   renderChat();
@@ -1843,6 +1869,7 @@ function clearPending() {
   clearTimeout(ui.pendingTimer);
   ui.pendingTimer = null;
   if (ui.pending) {
+    ui.pending.images.forEach(releasePreview);
     ui.pending = null;
     renderChat();
   }
@@ -1863,24 +1890,36 @@ function hideSendError() {
   sendError.textContent = "";
 }
 
+function draftEdited() {
+  // A receipt for the previous send would cover the new attachment tray.
+  if (toastEl.classList.contains("sent")) toastWrap.hidden = true;
+  hideSendError();
+}
+
 async function sendMessage() {
   const text = composerEl.value;
   const session = state.selected;
-  if (hostOffline(session) || composerEl.disabled || !text.trim() || !session || session.id !== ui.selectedId || ui.sending) return;
+  const count = attachments.count();
+  if (hostOffline(session) || composerEl.disabled || (!text.trim() && !count)
+      || attachments.busy() || !session || session.id !== ui.selectedId || ui.sending) return;
   const sessionId = session.id;
   const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
   ui.sending = sessionId;
   hideSendError();
-  setPending(text);
+  const images = attachments.pendingImages();
+  const pastes = count - images.length;
+  const summary = pastes > 1 ? pastes + " text pastes" : pastes ? "Pasted text" : "";
+  setPending(text.trim() || summary, count, images);
   renderComposer();
   try {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    const action = count ? "attachments" : "messages";
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/${action}`, {
       method: "POST",
       signal: controller.signal,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      headers: count ? { "X-RC-Troll-Attachments": "1" } : { "Content-Type": "application/json" },
+      body: count ? attachments.body(payload) : JSON.stringify(payload),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -1892,10 +1931,11 @@ async function sendMessage() {
       throw new Error("Delivery unconfirmed. Check the session before retrying.");
     }
     ui.drafts.delete(sessionId);
+    if (count) attachments.clear(sessionId);
     if (ui.selectedId === sessionId) {
       composerEl.value = "";
       resizeComposer();
-      toast(data.queued === true ? "Queued" : "Sent to pane");
+      toast(data.queued === true ? "Queued" : "Sent to pane", "sent");
     }
     if (!ui.events) schedule(250);
   } catch (error) {
@@ -3182,6 +3222,7 @@ function bind() {
 
   threadsEl.addEventListener("scroll", updateThreadScroll, { passive: true });
   composerEl.addEventListener("input", () => {
+    draftEdited();
     resizeComposer();
     renderComposer();
   });
@@ -3214,7 +3255,8 @@ function bind() {
     const message = ui.messages.find((item) => String(item.seq) === bubble.dataset.seq);
     const textEl = bubble.querySelector(".user-text");
     if (message && textEl) {
-      textEl.innerHTML = userTextHtml(userBubbleText(message, expanded).view);
+      const { view, images } = userBubbleText(message, expanded);
+      textEl.innerHTML = userTextHtml(view, images.length);
       applyCachedFileChecks();
       scheduleFileChecks();
     } else {

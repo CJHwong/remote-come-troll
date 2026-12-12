@@ -350,6 +350,73 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    #[test]
+    fn codex_removes_only_image_wrappers_and_preserves_caption_references() {
+        let mut timeline = Timeline::new(true, String::new());
+        let caption = "[Image #1] compare with [Image #2]\n<image name=example></image>";
+        let record = json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
+            {"type":"input_text","text":"<image name=[Image #1] path=\"/tmp/private.png\">"},
+            {"type":"input_image","image_url":"data:image/png;base64,YQ=="},
+            {"type":"input_text","text":"</image>"},
+            {"type":"input_text","text":"<image name=[Image #2] path=\"/tmp/another image.jpg\">"},
+            {"type":"input_image","image_url":"data:image/jpeg;base64,Yg=="},
+            {"type":"input_text","text":"</image>"},
+            {"type":"input_text","text":caption}
+        ]}});
+        timeline.feed(format!("{record}\n").as_bytes(), 0);
+        let snapshot = timeline.snapshot(0, 0);
+        let message = &snapshot["messages"][0];
+        assert_eq!(message["text"], caption);
+        assert_eq!(
+            message["images"],
+            json!(["data:image/png;base64,YQ==", "data:image/jpeg;base64,Yg=="])
+        );
+    }
+
+    #[test]
+    fn image_only_turns_survive_but_empty_and_injected_turns_do_not() {
+        for codex in [false, true] {
+            let mut timeline = Timeline::new(codex, String::new());
+            let empty = if codex {
+                json!({"type":"response_item","payload":{"type":"message","role":"user","content":[]}})
+            } else {
+                json!({"type":"user","message":{"content":[]}})
+            };
+            let mut data = format!("{empty}\n");
+            for text in [
+                "",
+                "<image name=example>",
+                if codex {
+                    "<environment_context>"
+                } else {
+                    "<system-reminder>"
+                },
+            ] {
+                let record = if codex {
+                    json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
+                        {"type":"input_text","text":text},
+                        {"type":"input_image","image_url":"data:image/png;base64,YQ=="}
+                    ]}})
+                } else {
+                    json!({"type":"user","message":{"content":[
+                        {"type":"text","text":text},
+                        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}}
+                    ]}})
+                };
+                data.push_str(&format!("{record}\n"));
+            }
+            timeline.feed(data.as_bytes(), 0);
+            let snapshot = timeline.snapshot(0, 0);
+            assert_eq!(snapshot["nextSeq"], 2);
+            assert_eq!(snapshot["messages"][0]["text"], "");
+            assert_eq!(
+                snapshot["messages"][0]["images"][0],
+                "data:image/png;base64,YQ=="
+            );
+            assert_eq!(snapshot["messages"][1]["text"], "<image name=example>");
+        }
+    }
+
     #[tokio::test]
     async fn offline_selection_reads_cache_until_reconnected() {
         let mut file = tempfile::NamedTempFile::new().unwrap();

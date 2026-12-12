@@ -6,7 +6,7 @@
 //! MainActivity, then runs the same connect-tcp loop as dumbpipe: bind a local
 //! TCP port and forward every accepted connection to the ticket's endpoint.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
@@ -18,7 +18,7 @@ use iroh::{
     endpoint::{Connection, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
-use jni::JNIEnv;
+use jni::EnvUnowned;
 use jni::objects::JObject;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -64,32 +64,32 @@ pub unsafe extern "C" fn rct_pipe_device_key(secret: *const c_char, output: *mut
 
 /// Store the Java VM and application context that iroh's Android resolver needs.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_hoss_remote_1come_1troll_1phone_MainActivity_nativeInit(
-    env: JNIEnv,
-    _this: JObject,
-    context: JObject,
+pub extern "system" fn Java_com_hoss_remote_1come_1troll_1phone_MainActivity_nativeInit<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    context: JObject<'local>,
 ) {
-    // An activity relaunch calls onCreate again. The Android context store
-    // panics on a second initialization, so set it once per process.
-    INIT.call_once(|| {
-        let Ok(vm) = env.get_java_vm() else {
-            return;
-        };
-        let Ok(global) = env.new_global_ref(context) else {
-            return;
-        };
-        // A local reference dies with this call. The resolver uses the context on
-        // other threads, so keep a global reference for the process lifetime.
-        let context_ptr = global.as_raw() as *mut c_void;
-        std::mem::forget(global);
-        // SAFETY: both pointers come from the Java VM and a global reference that lives for the process.
-        unsafe {
-            ndk_context::initialize_android_context(
-                vm.get_java_vm_pointer() as *mut c_void,
-                context_ptr,
-            );
-        }
-    });
+    // Android can recreate the activity while the original VM stays alive.
+    if INIT.is_completed() {
+        return;
+    }
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let vm = env.get_java_vm()?;
+        let global = env.new_global_ref(context)?;
+        INIT.call_once(|| {
+            // SAFETY: the VM outlives the application. Transfer the global
+            // reference to the process-wide resolver exactly once so it
+            // remains valid on other threads after this JNI call returns.
+            unsafe {
+                ndk_context::initialize_android_context(
+                    vm.get_raw().cast(),
+                    global.into_raw().cast(),
+                );
+            }
+        });
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
 }
 
 /// Start forwarding the local port to the ticket. 0 means the runtime started.

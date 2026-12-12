@@ -751,13 +751,36 @@ pub fn overlay(options: &Options, help: bool) -> io::Result<()> {
         .or_else(|| env::var("TMUX_PANE").ok())
         .ok_or_else(|| io::Error::other("Missing target pane"))?;
     let _lock = rt::lock(&rt::state_root()?.join("help.lock"), false)?;
-    if help
-        && (!crate::prefix::armed(options)?
-            || field(options, &pane, "#{window_zoomed_flag}")? == "1")
-    {
-        return Ok(());
-    }
-    if !help {
+    // Query the overlay roles, zoom and dimensions together. Each extra tmux
+    // process here delays the first frame after a prefix key.
+    let dimensions = if help {
+        if !crate::prefix::armed(options)? {
+            return Ok(());
+        }
+        let rows = model::tmux(
+            &options.socket,
+            &[
+                "list-panes",
+                "-t",
+                &pane,
+                "-F",
+                "#{window_width} #{window_height}\t#{window_zoomed_flag}\t#{@window_sidebar}",
+            ],
+        )?;
+        let mut geometry = None;
+        for row in rows.lines() {
+            let mut fields = row.split('\t');
+            geometry = fields.next();
+            let zoomed = fields.next() == Some("1");
+            let already_open = fields.next() == Some("3");
+            if zoomed || already_open {
+                return Ok(());
+            }
+        }
+        geometry
+            .ok_or_else(|| io::Error::other("Missing overlay target"))?
+            .to_owned()
+    } else {
         let entry = context(options, None)?;
         model::tmux(
             &options.socket,
@@ -770,21 +793,17 @@ pub fn overlay(options: &Options, help: bool) -> io::Result<()> {
                 &entry.pane,
             ],
         )?;
-    }
-    if help
-        && model::tmux(
-            &options.socket,
-            &["list-panes", "-t", &pane, "-F", "#{@window_sidebar}"],
-        )?
-        .lines()
-        .any(|role| role == "3")
-    {
-        return Ok(());
-    }
-    let dimensions = field(options, &pane, "#{window_width} #{window_height}")?;
-    let fields: Vec<_> = dimensions.split_whitespace().collect();
-    let window_width = fields[0].parse::<u16>().unwrap_or(80);
-    let window_height = fields[1].parse::<u16>().unwrap_or(24);
+        field(options, &pane, "#{window_width} #{window_height}")?
+    };
+    let mut fields = dimensions.split_whitespace();
+    let window_width = fields
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(80);
+    let window_height = fields
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(24);
     let width = window_width
         .saturating_sub(2)
         .min(if help { 44 } else { 28 })
@@ -825,6 +844,9 @@ pub fn overlay(options: &Options, help: bool) -> io::Result<()> {
         "300".into(),
     ]);
     let overlay = rt::call(options, args)?;
+    let command = rt::command(options, if help { "prefix-help" } else { "overlay" }, None)?;
+    // Keep the placeholder until the role and border are set. A single tmux
+    // command list preserves that order without spawning three clients.
     model::tmux(
         &options.socket,
         &[
@@ -834,21 +856,19 @@ pub fn overlay(options: &Options, help: bool) -> io::Result<()> {
             &overlay,
             "@window_sidebar",
             if help { "3" } else { "2" },
-        ],
-    )?;
-    model::tmux(
-        &options.socket,
-        &["set-option", "-p", "-t", &overlay, "pane-border-format", ""],
-    )?;
-    let command = rt::command(options, if help { "prefix-help" } else { "overlay" }, None)?;
-    rt::call(
-        options,
-        vec![
-            "respawn-pane".into(),
-            "-k".into(),
-            "-t".into(),
-            overlay.clone(),
-            command,
+            ";",
+            "set-option",
+            "-p",
+            "-t",
+            &overlay,
+            "pane-border-format",
+            "",
+            ";",
+            "respawn-pane",
+            "-k",
+            "-t",
+            &overlay,
+            &command,
         ],
     )?;
     if !help {
