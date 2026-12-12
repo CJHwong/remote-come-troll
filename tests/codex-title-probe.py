@@ -2,52 +2,14 @@
 """Check automatic names with a real Codex process and an isolated profile."""
 
 import json
-import os
 from pathlib import Path
 import queue
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 
-REPOSITORY = Path(__file__).resolve().parents[1]
-
-
-def install(root):
-    profile = root / "profile"
-    profile.mkdir()
-    (root / "workspace").mkdir()
-    authentication = Path.home() / ".codex/auth.json"
-    if not authentication.is_file():
-        raise RuntimeError("Codex authentication is unavailable")
-    (profile / "auth.json").symlink_to(authentication)
-    (profile / "config.toml").write_text(
-        'model = "gpt-6-luna"\n'
-        'model_reasoning_effort = "low"\n'
-        'approval_policy = "never"\n'
-        'sandbox_mode = "danger-full-access"\n'
-    )
-    environment = dict(
-        os.environ, CODEX_HOME=str(profile), RC_TROLL_DIR=str(root / "events")
-    )
-    subprocess.run(
-        [
-            sys.executable,
-            str(REPOSITORY / "install.py"),
-            "--apply",
-            "--claude-config",
-            str(root / "claude"),
-            "--codex-home",
-            str(profile),
-        ],
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=15,
-    )
-    return environment
+from probe_home import prepare
 
 
 def read_output(process, messages):
@@ -91,13 +53,13 @@ def run_codex(root, environment):
                 break
             if message.get("type") == "thread.started":
                 session = message["thread_id"]
-                set_name(root / "profile", session, "rc-troll title probe")
+                set_name(root / ".codex", session, "rc-troll title probe")
             if (
                 message.get("type") == "item.completed"
                 and message.get("item", {}).get("type") == "command_execution"
             ):
                 assert session is not None
-                set_name(root / "profile", session, "rc-troll renamed probe")
+                set_name(root / ".codex", session, "rc-troll renamed probe")
                 renamed = True
         else:
             raise RuntimeError("Codex title probe timed out")
@@ -117,7 +79,7 @@ def run_codex(root, environment):
 def main():
     with tempfile.TemporaryDirectory(prefix="rc-troll-codex-title-") as directory:
         root = Path(directory)
-        environment = install(root)
+        environment = prepare(root, ("codex",))
         session = run_codex(root, environment)
         records = [
             json.loads(line)

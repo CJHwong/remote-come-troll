@@ -1,0 +1,283 @@
+use crate::{
+    config::Config,
+    discovery::Session,
+    error::{ApiError, Result},
+    transport::Host,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use regex::Regex;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+use tokio::io::AsyncReadExt;
+static LOCATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*\.[A-Za-z][A-Za-z0-9]{0,7}):\d+(?::\d+)?$").unwrap());
+fn clean(path: &str) -> &str {
+    let p = path.trim();
+    let p = p.strip_prefix('@').unwrap_or(p);
+    p.strip_prefix("./").unwrap_or(p)
+}
+fn image_type(path: &Path) -> Option<&'static str> {
+    Some(
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            "bmp" => "image/bmp",
+            "ico" => "image/x-icon",
+            "avif" => "image/avif",
+            _ => return None,
+        },
+    )
+}
+fn roots(c: &Config, s: &Session) -> Vec<PathBuf> {
+    let mut roots = vec![
+        PathBuf::from(&s.cwd),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+    ];
+    roots.extend(c.safety.extra_roots.iter().map(PathBuf::from));
+    roots
+        .into_iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect()
+}
+fn resolve(roots: &[PathBuf], path: &str) -> Result<(PathBuf, PathBuf)> {
+    let mut outside = false;
+    for root in roots {
+        let candidate = root.join(path);
+        if let Ok(real) = candidate.canonicalize() {
+            if !real.starts_with(root) {
+                outside = true;
+                continue;
+            }
+            if real.is_file() {
+                let rel = real.strip_prefix(root).unwrap().to_owned();
+                return Ok((real, rel));
+            }
+        } else if candidate.is_absolute() && !candidate.starts_with(root) {
+            outside = true
+        }
+    }
+    if outside {
+        Err(ApiError::new(
+            403,
+            "outside",
+            "the file is outside the session folder",
+        ))
+    } else {
+        Err(ApiError::new(
+            404,
+            "missing",
+            format!("the file does not exist: {path}"),
+        ))
+    }
+}
+async fn remote(c: &Config, s: &Session, payload: Value) -> Result<Value> {
+    let r = c
+        .remote
+        .iter()
+        .find(|r| r.name == s.host)
+        .ok_or_else(|| ApiError::new(409, "host", "this remote host is not configured"))?;
+    let data = serde_json::to_vec(&payload).expect("JSON value");
+    let helper = format!("{}/bin/rc-troll", r.state_dir.trim_end_matches('/'));
+    let output = Host::remote(&r.name, &r.ssh)
+        .run(&[&helper, "remote-files"], Some(&data), 30)
+        .await
+        .map_err(|_| ApiError::new(502, "remote", "the remote host did not answer"))?;
+    if !output.status.success() {
+        return Err(ApiError::new(
+            502,
+            "remote",
+            "the remote file command failed",
+        ));
+    }
+    let v: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| ApiError::new(502, "remote", "the remote host returned invalid data"))?;
+    match v["error"].as_str() {
+        Some("outside") => Err(ApiError::new(
+            403,
+            "outside",
+            "the file is outside the session folder",
+        )),
+        Some("missing") => Err(ApiError::new(404, "missing", "the file does not exist")),
+        Some("too_large") => Err(ApiError::new(
+            413,
+            "too_large",
+            "the file is too large to view",
+        )),
+        Some(_) => Err(ApiError::new(502, "remote", "could not read remote file")),
+        None => Ok(v),
+    }
+}
+pub async fn exist(c: &Config, s: &Session, paths: &[String]) -> Result<Value> {
+    if s.host != "Local" && !s.cwd.is_empty() {
+        return remote(c, s, json!({"root":s.cwd,"paths":paths})).await;
+    }
+    let c = c.clone();
+    let s = s.clone();
+    let paths = paths.to_vec();
+    let files = tokio::task::spawn_blocking(move || {
+        let roots = roots(&c, &s);
+        let mut files = serde_json::Map::new();
+        for path in paths {
+            files.insert(
+                path.clone(),
+                Value::Bool(s.host == "Local" && resolve(&roots, clean(&path)).is_ok()),
+            );
+        }
+        files
+    })
+    .await
+    .map_err(|e| ApiError::new(500, "files", format!("file lookup failed: {e}")))?;
+    Ok(json!({"files":files}))
+}
+
+/// Canonicalize and check a path off the async reactor.
+async fn locate(c: &Config, s: &Session, path: &str) -> Result<(PathBuf, PathBuf)> {
+    let c = c.clone();
+    let s = s.clone();
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || resolve(&roots(&c, &s), &path))
+        .await
+        .map_err(|e| ApiError::new(500, "files", format!("file lookup failed: {e}")))?
+}
+pub async fn read(c: &Config, s: &Session, path: &str) -> Result<Value> {
+    let path = clean(path);
+    let captures = LOCATION.captures(path);
+    let path = captures
+        .as_ref()
+        .and_then(|m| m.get(1))
+        .map_or(path, |m| m.as_str());
+    if path.is_empty() || path.contains('\0') || s.cwd.is_empty() {
+        return Err(ApiError::new(400, "path", "invalid file path"));
+    }
+    if s.host != "Local" {
+        let image = image_type(Path::new(path));
+        let limit = if image.is_some() {
+            c.safety.max_image_bytes
+        } else {
+            c.safety.max_file_bytes
+        };
+        return remote(
+            c,
+            s,
+            json!({"root":s.cwd,"path":path,"limit":limit,"image":image}),
+        )
+        .await;
+    }
+    let (real, relative) = locate(c, s, path).await?;
+    let image = image_type(&real);
+    let limit = if image.is_some() {
+        c.safety.max_image_bytes
+    } else {
+        c.safety.max_file_bytes
+    };
+    let err = |_| ApiError::new(400, "read", "the file could not be read");
+    let file = tokio::fs::File::open(&real).await.map_err(err)?;
+    let mut bytes = vec![];
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(err)?;
+    if bytes.len() > limit {
+        return Err(ApiError::new(
+            413,
+            "too_large",
+            "the file is too large to view",
+        ));
+    }
+    Ok(render(
+        json!({"path":real,"relative":relative}),
+        image,
+        &bytes,
+    ))
+}
+fn render(mut v: Value, image: Option<&str>, bytes: &[u8]) -> Value {
+    v["size"] = json!(bytes.len());
+    if let Some(t) = image {
+        v["kind"] = json!("image");
+        v["mediaType"] = json!(t);
+        v["dataUrl"] = json!(format!("data:{t};base64,{}", STANDARD.encode(bytes)))
+    } else {
+        v["kind"] = json!("text");
+        v["text"] = json!(String::from_utf8_lossy(bytes))
+    }
+    v
+}
+
+// The SSH peer receives paths through stdin only. Apply the same containment
+// check and renderer as local previews, scoped to this one session root.
+fn peer_request(v: &Value) -> std::io::Result<Value> {
+    use std::io::{Error, ErrorKind, Read};
+    let invalid = || Error::new(ErrorKind::InvalidInput, "invalid file request");
+    let root = Path::new(v["root"].as_str().ok_or_else(invalid)?);
+    if !root.is_absolute() {
+        return Err(invalid());
+    }
+    let roots = [root.canonicalize()?];
+    if let Some(paths) = v["paths"].as_array() {
+        let mut files = serde_json::Map::new();
+        for p in paths {
+            let path = p.as_str().ok_or_else(invalid)?;
+            files.insert(
+                path.into(),
+                Value::Bool(resolve(&roots, clean(path)).is_ok()),
+            );
+        }
+        return Ok(json!({"files":files}));
+    }
+    let path = v["path"].as_str().ok_or_else(invalid)?;
+    let limit = v["limit"].as_u64().ok_or_else(invalid)?;
+    let real = match resolve(&roots, path) {
+        Ok((real, _)) => real,
+        Err(e) => return Ok(json!({"error":e.code})),
+    };
+    let mut bytes = Vec::new();
+    std::fs::File::open(real)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Ok(json!({"error":"too_large"}));
+    }
+    Ok(render(
+        json!({"path":path,"relative":path}),
+        v["image"].as_str(),
+        &bytes,
+    ))
+}
+pub fn remote_files() -> std::result::Result<(), String> {
+    let v: Value = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
+    let response = peer_request(&v).map_err(|e| e.to_string())?;
+    println!("{response}");
+    Ok(())
+}
+
+#[test]
+fn remote_previews_obey_root_type_and_byte_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("work");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("text"), b"ok").unwrap();
+    let other = tmp.path().join("other");
+    std::fs::write(&other, b"private").unwrap();
+    std::os::unix::fs::symlink(other, root.join("link")).unwrap();
+    let read = |path: &str, limit: usize| {
+        peer_request(&json!({"root":root,"path":path,"limit":limit})).unwrap()
+    };
+    assert_eq!(read("text", 2)["text"], "ok");
+    assert_eq!(read("text", 1)["error"], "too_large");
+    assert_eq!(read("link", 10)["error"], "outside");
+    assert_eq!(read("../other", 10)["error"], "outside");
+    let image =
+        peer_request(&json!({"root":root,"path":"text","limit":2,"image":"image/png"})).unwrap();
+    assert_eq!(image["dataUrl"], "data:image/png;base64,b2s=");
+    let found = peer_request(&json!({"root":root,"paths":["text","link","missing"]})).unwrap();
+    assert_eq!(
+        found["files"],
+        json!({"text":true,"link":false,"missing":false})
+    );
+}

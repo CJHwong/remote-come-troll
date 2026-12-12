@@ -3,11 +3,15 @@
 Each of these is a decision that looks odd until you know what it stands on. Most of them
 were measured, not assumed.
 
-## The menu and web console share one session list
+## The menu and web console share one session store
 
 The macOS app runs discovery on a worker thread and reads the session store directly.
 Starting the web server adds an HTTP listener in the same process.
-Phone and browser clients read the same rows through `/api/state` and `/api/events`.
+The menu includes standalone terminal sessions reported by hooks. The phone and
+browser use `/api/state` and `/api/events` to see only sessions that discovery
+matched to a tmux pane through the agent’s process tree. A pane ID in a hook
+alone is insufficient. If a machine goes offline, its last verified sessions
+remain visible as read-only until it reconnects.
 Stopping that listener leaves the store and discovery running.
 An independent `rc-troll serve` process uses the same code.
 
@@ -45,9 +49,9 @@ It leaves the imported archive intact.
 
 The macOS panel and optional tmux sidebar read the events written by the same hooks.
 The terminal installer adds no agent hooks, and the sidebar needs no running macOS panel.
-Run `bash build.sh` to package the Rust panel from `macos/`.
+Run `bash build.sh` to package the Rust panel from `crates/macos/`.
 
-The sidebar lives under `tmux/` and has one Rust executable with a built-in installer.
+The sidebar lives under `crates/tmux/` and has one Rust executable with a built-in installer.
 With `--shared`, one renderer serves all enabled windows and sessions on each tmux server.
 The sidebar panes run no renderer processes of their own.
 Menus, overlays, recovery, snapshots, and shortcut detection run in Rust.
@@ -55,8 +59,8 @@ The terminal reads the shared events without a Python helper.
 It saves conversation recovery data separately from the shared event history.
 Clearing a row in the sidebar also clears it in the panel. A press on the status dot and a selection of the content pane both count.
 A panel click does not clear the sidebar.
-See the [terminal explanation](../tmux/docs/explanation.md) for layout and recovery behavior.
-See the [terminal reference](../tmux/docs/reference.md) for supported hosts, controls, and recovery limits.
+See the [terminal explanation](../crates/tmux/docs/explanation.md) for layout and recovery behavior.
+See the [terminal reference](../crates/tmux/docs/reference.md) for supported hosts, controls, and recovery limits.
 
 ## One writer per file
 
@@ -73,7 +77,7 @@ The hook writes locally, so a failed network connection cannot delay an agent.
 
 The shared marketplace command runs the native recorder with a three-second timeout and returns success even when the executable is missing. The recorder returns an empty JSON response for malformed input or storage failures. It takes the agent process ID from the invoking shell and writes only the fields needed by the session store.
 
-The earlier shell hooks still serve sessions that cached their old registration. The build parses those scripts and checks their quoting because exit code 2 can block a tool call. New installations use the bundled marketplace.
+The marketplace calls the Rust recorder. Remote event streaming and file previews run as subcommands of that same executable. Only the optional storage migration creates forwarding scripts for sessions with cached paths.
 
 ## A remote click needs a route
 
@@ -125,11 +129,11 @@ until that session ends.
 
 ## A dot turns blue when you have seen it
 
-Red means a session wants you and you have not dealt with it. Clicking the row deals with
-it, so the dot turns blue and the badge stops counting it. The dot turns red again only
-when the session asks again: a finished turn, a failure, a permission prompt, or a
-notification. Tool work and finished subagents do not ask. Claude repeats an idle ask as a
-notification in the same turn, and that reminder keeps the dot blue.
+Clicking a red row marks it as seen. The dot turns blue and the badge stops
+counting it. A new question, permission prompt, notification or finished turn
+can turn it red again. A [Codex question](reference.md#codex-questions) keeps
+its original acknowledgement while background tools run. Claude's repeated
+idle reminder in the same turn also keeps a seen dot blue.
 
 A ready session also has a blue dot before work starts or resumes.
 Claude's start source distinguishes a new session, resume, clear, and completed compaction.

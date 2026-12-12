@@ -2,13 +2,13 @@
 
 Tasks, one at a time. Each one ends with what you should see.
 
-These guides describe the macOS panel and shared event collection.
-For the terminal interface, see the [tmux guide](../tmux/README.md).
+For a first run, follow [your first session on Mac](tutorial.md).
+For the terminal interface, see the [tmux guide](../crates/tmux/README.md).
 
 ## Build or update the macOS app
 
 Use macOS 14 or later with Rust, Cargo, and the Xcode Command Line Tools.
-Use Python 3.9 or later for the SSH stream helper and Python 3.11 or later for migration and tests. The legacy shell hook tests use `jq`.
+Python 3.11 or later is used by the optional migration tools and tests. The app and its SSH helpers run without Python.
 The optional tmux component is not a build dependency.
 
 1. Open a terminal in the repository root.
@@ -121,6 +121,61 @@ Each jump shares one deadline across its commands.
 
 SSH navigation selects the pane on the remote machine. If tmux has a custom installation path, set the host’s tmux override once.
 
+## Use the web console
+
+1. Start Claude Code or Codex in a tmux pane. The web console and phone show verified tmux sessions. The Mac menu also includes standalone terminal tabs.
+2. Right-click the menu bar icon and choose **Start Server**. Choose **Open Web Console** or open <http://127.0.0.1:8787> if you kept the default port.
+3. Select a session. Use the composer to send a message, [review a long paste](#paste-text) or [attach an image](#paste-images). Select **Terminal** to answer a prompt directly in the pane.
+
+On desktop, click the terminal output to type. On Android, tap **Keyboard**. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.
+
+For Android access, choose **Connect Phone…** and [pair the phone](../apps/phone/README.md#pair-and-verify). **Stop Server** leaves menu tracking active. The app remembers the server setting for each configuration.
+
+For a [standalone server](../crates/server/README.md), run `rc-troll serve` with the menu app closed. Only one process can write the [session checkpoint](how-it-works.md#checkpoint-and-recovery) for a state directory.
+
+## Change settings
+
+Right-click the menu icon and choose **Settings…**. Use **Machines** for SSH aliases and **Web & Phone** for the port and sharing. **Advanced → Open TOML** opens `~/.config/remote-come-troll/config.toml`. Local sessions work without a configuration file.
+
+After saving, check the server address in Settings. An invalid file leaves the previous settings active. A port change takes effect once the new listener opens. Changing sharing settings can reconnect phone clients.
+
+To import a former server configuration, preview the changes from the repository root.
+
+```sh
+./target/release/rc-troll migrate-config --server /path/to/rc-troll.toml
+```
+
+Review the summary, then repeat with `--apply`. The import preserves the identity path and navigation routes. To try a separate configuration, supply the same `--config PATH` to the migration, menu and server commands.
+
+## Paste text
+
+In the web or phone composer, paste as usual. On Android, you can also tap a clip in your keyboard's clipboard. A single paste with at least 1,000 characters or 10 lines becomes a **Pasted text** card. Shorter pastes go into the text field. Open a card to read the full text, choose **Show in text field** to edit it at the cursor, or use **×** to remove it. Each session keeps its own draft in browser memory until you send or reload the page.
+
+You can combine four text cards with four images. **Send** replays each card as a separate paste in the order shown, pastes the text field last and presses Enter once. Include any line breaks you want between blocks. Text goes directly to the tmux pane. The cards and your message share the configured `safety.max_message_bytes` limit, which defaults to 32,768 UTF-8 bytes.
+
+## Paste images
+
+**Web and phone.** Paste a screenshot in the composer, drag in an image or choose **+**. Up to four thumbnails stay with the selected session's draft. Each shows its compressed size. Tap a thumbnail to inspect it or zoom in. Swipe between images or use the arrow keys. Remove one with **×**, add an optional caption, then press **Send**. The image stays on this device until you send. If delivery is uncertain, inspect the terminal draft before retrying. The terminal keyboard panel continues to handle text and keys.
+
+In the conversation, images appear above the message. Tap a thumbnail or a numbered image reference in the text to open the same viewer.
+
+**SSH and Mosh.** Update the local runtime and the one on the destination machine. Substitute your SSH alias for `office` and the actual location of your Mac app.
+
+```sh
+rct="$HOME/Applications/Remote Come Troll.app/Contents/MacOS/rc-troll"
+"$rct" setup --component runtime --apply
+"$rct" setup --remote office --component runtime --apply
+"$rct" attach office
+```
+
+Add a tmux session name after the alias to select it. Use `--socket /absolute/socket/path` for another tmux server. SSH is the default. Use `--via mosh` or `--via mosh-tailcat` with the corresponding transport installed. Mosh carries the interactive terminal. The image takes a separate, noninteractive SSH connection to the same machine. The Tailcat variant uses its SSH proxy.
+
+In a fresh attachment, focus a Claude Code or Codex prompt and press **Ctrl+V**. The path arrives as a bracketed paste. Check the draft and press Enter yourself. A plain text clipboard leaves the key available to the terminal. Use the normal terminal paste shortcut for text. Existing terminals need a new attachment to use the local clipboard handler. Leave the tmux server and agent processes running.
+
+The local terminal reads the clipboard only on the image shortcut. On macOS it reads the native pasteboard. Linux uses `wl-paste` or `xclip`. The receiver matches the originating tmux client and checks its foreground pane before accepting bytes and again before inserting the path. A focus change aborts the paste. This does not require a global Ctrl+V binding, OSC 52 clipboard access or terminal passthrough.
+
+**Image size and storage.** Both paths resize automatically before transmission. The long edge is at most 1,280 pixels and each attachment is at most 256 KiB. Wide or noisy pictures may shrink further. Small screenshots can stay PNG. JPEG output uses a white backdrop for transparency. Accepted sources are limited to 25 MiB and 64 million pixels. Images are private files under `~/.local/state/rc-troll/images/` on the agent machine. The next image saved there removes generated files older than 24 hours. Delete a sensitive image sooner once the agent has read it.
+
 ## Close a run an orchestrator finished
 
 An orchestrator that runs an agent per turn and tears the pane down after each turn
@@ -167,6 +222,17 @@ On a fresh Mac, Guided Setup finds the available command-line tools. You can reo
 
 **Recent events** means the machine recorded an event from that agent in the minute before the displayed check time. **Quiet** means the last event was older. An idle agent can be quiet. **Possible gap** means a transcript changed recently without a corresponding event. **Renderer active** means a shared tmux renderer process was running. A warning about two hook sources identifies a profile with both direct settings hooks and an enabled plugin. These can record an event twice.
 
+To install from the command line, point `rct` at the app you built. The first command after the assignment inspects the machine. Run the install command for each agent you use.
+
+```sh
+rct=".build/Remote Come Troll.app/Contents/MacOS/rc-troll"
+"$rct" setup
+"$rct" setup --component claude --apply
+"$rct" setup --component codex --apply
+```
+
+Both clients use the same [plugin manifest](../plugins/remote-come-troll/.claude-plugin/plugin.json) and [hook definitions](../plugins/remote-come-troll/hooks/hooks.json). Review commands with `/hooks` in each Codex profile. Start a fresh Claude Code session or run `/reload-plugins`.
+
 The command `rc-troll setup --component runtime --apply` deploys the native recorder, SSH helper and local marketplace only. **Diagnostics → Repair Components** does the same. The marketplace root is `~/.local/state/rc-troll/marketplace`. The agent install actions also deploy these files and run the equivalent of the following commands for their profiles.
 
 ```sh
@@ -189,16 +255,16 @@ After a turn, use **Check Again** to verify the last event. See the [cutover che
 
 1. In **Settings → Machines**, add an SSH alias that works without interactive prompts. Choose **Test & Manage**.
 2. Select the remote machine in **Integrations**. Install or migrate each agent and optionally the tmux sidebar. Approve the Codex plugin locally on that machine.
-3. For the command line, use `rc-troll setup --remote office` to inspect, then add `--component claude --apply`, `--component codex --apply` or `--component tmux --apply`. The SSH account needs a compatible OS and CPU for this build, `shasum`, and Python 3 for event streaming. Status checks reuse the installed recorder if its digest matches the bundled build. For other checks and deployments, the app sends the executable to a private temporary file, verifies its digest, and removes it when done.
+3. For the command line, use `rc-troll setup --remote office` to inspect, then add `--component claude --apply`, `--component codex --apply` or `--component tmux --apply`. The SSH account needs a compatible OS and CPU for this build and `shasum`. Status checks reuse the installed recorder if its digest matches the bundled build. For other checks and deployments, the app sends the executable to a private temporary file, verifies its digest, and removes it when done.
 4. Check the remote’s event times and confirm the session list updates.
 
 Each host writes events locally under `~/.local/state/rc-troll`.
-Each host also installs its own scripts there, including `bin/stream-events.py`.
+Each host uses `bin/rc-troll stream` for SSH event updates and `bin/rc-troll remote-files` for file previews. Deploy the runtime on each host before restarting a client with the new routes.
 Synced settings can reference the same deployment path on each machine.
 Run the installer on each machine to create the programs at that path.
 Neither event delivery nor script deployment requires Syncthing.
 
-To use the sidebar on that host, follow [Install on another machine](../tmux/docs/how-to.md#install-on-another-machine).
+To use the sidebar on that host, follow [Install on another machine](../crates/tmux/docs/how-to.md#install-on-another-machine).
 The sidebar reads that host's local events and works without a local macOS panel.
 
 The receiver caches remote events under `~/.local/state/rc-troll/remote/<host>/hosts`.
@@ -213,7 +279,7 @@ A vanished remote process gets the same 60-second grace period as a local proces
 Preview the storage layout from the repository root with `python3 scripts/migrate-storage.py`. Keep backups of both directories and the configuration. The scripts do not need a GitHub rename to operate.
 
 - **New installations** use `~/.local/state/rc-troll` immediately. No storage migration is necessary.
-- **An older store alone** can use the macOS directory migration. Pause sync on both machines and inspect the dry run, including any orchestrator files supplied with `--bridge-caller PATH`. Run the same command with `--apply` only after checking the plan. The tool archives the original files, swaps directories and preserves compatibility launchers for sessions with cached commands. It rewrites legacy registrations. Switch the agent integrations separately.
+- **An older store alone** can use the macOS directory migration. Pause sync on both machines and inspect the dry run, including any orchestrator files supplied with `--bridge-caller PATH`. Run the same command with `--apply` only after checking the plan. The tool archives the original files, swaps directories and preserves compatibility launchers for sessions with cached commands. Build the app first so the migration can copy its standalone recorder. Agent registrations and Codex approvals stay unchanged. Switch each integration through Settings after the storage move.
 - **Both stores already populated** require a separate event check. Run `python3 scripts/merge-stores.py --verify`. It compares complete local event records for the seven retained calendar days and leaves older history and foreign logs in the source archive. A version 1 marker records an earlier import and does not certify the version 2 configuration migration. If records are missing, stop writers, including the menu app, server and hooks, then use `python3 scripts/merge-stores.py --apply` and verify again. Preserve the backup and source archive. Avoid swapping populated directories.
 - **Configuration** stays in `~/.config/remote-come-troll/config.toml`. Run `rc-troll migrate-config` to inspect old route and server files. Review the proposed changes before using `--apply`. Keep the original pairing identity and existing agent homes.
 

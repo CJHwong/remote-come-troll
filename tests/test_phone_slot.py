@@ -11,7 +11,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGE = ROOT / "server/web/page.html"
+PAGE = ROOT / "crates/server/web/page.html"
 PHONE = ROOT / "apps/phone/lib/browser_page.dart"
 
 VOID = {

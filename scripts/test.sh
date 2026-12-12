@@ -4,12 +4,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-HOOK="$HERE/hooks/rc-troll-hook.sh"
-
-# Guard every deployed script before anything else. One implementation, in a
-# script, because the commit hook runs the same rule.
-echo "deployed script guards"
-bash "$HERE/scripts/guard-hooks.sh"
+cargo build --manifest-path "$HERE/Cargo.toml" --locked -p rc-troll --bin rc-troll --target-dir "$HERE/target"
+export RC_TROLL_TEST_BINARY="$HERE/target/debug/rc-troll"
 
 # What the hook writes, driven with a payload instead of an agent. A subagent tool
 # call must leave no record: those were most of the file on a busy machine and the
@@ -18,18 +14,18 @@ bash "$HERE/scripts/guard-hooks.sh"
 PROBE="$(mktemp -d)"
 mkdir -p "$PROBE/hosts"
 printf '%s' '{"hook_event_name":"PreToolUse","session_id":"p1","agent_id":"a1","cwd":"/w","tool_name":"Bash"}' \
-    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$RC_TROLL_TEST_BINARY" hook claude
 if [ -n "$(ls -A "$PROBE/hosts" 2>/dev/null)" ]; then
     echo "  FAIL: the hook wrote a record for a subagent tool call"
     rm -r "$PROBE"
     exit 1
 fi
 printf '%s' '{"hook_event_name":"SubagentStart","session_id":"p1","agent_id":"a1","cwd":"/w"}' \
-    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$RC_TROLL_TEST_BINARY" hook claude
 printf '%s' '{"hook_event_name":"SessionStart","session_id":"p1","cwd":"/w","session_title":"Builder Workshop"}' \
-    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$RC_TROLL_TEST_BINARY" hook claude
 printf '%s' '{"hook_event_name":"PreToolUse","session_id":"p1","cwd":"/w","tool_name":"Bash"}' \
-    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$RC_TROLL_TEST_BINARY" hook claude
 grep -q '"title":"Builder Workshop"' "$PROBE"/hosts/*.jsonl 2>/dev/null || {
     echo "  FAIL: the hook dropped the name Claude Code gives the session"
     exit 1
@@ -59,7 +55,7 @@ rm -r "$PROBE"
 PROBE="$(mktemp -d)"
 mkdir -p "$PROBE/hosts"
 printf '%s' '{"hook_event_name":"SessionStart","session_id":"t1","cwd":"/w"}' \
-    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$RC_TROLL_TEST_BINARY" hook claude
 grep -q '"tty":null' "$PROBE"/hosts/*.jsonl 2>/dev/null || {
     echo "  FAIL: a process with no terminal recorded a tty"
     cat "$PROBE"/hosts/*.jsonl
@@ -95,7 +91,7 @@ case "$EXPECTED_TTY" in
         ;;
 esac
 printf '%s' '{"hook_event_name":"SessionStart","session_id":"t2","cwd":"/w"}' \
-    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID="$WITH_TTY" "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID="$WITH_TTY" "$RC_TROLL_TEST_BINARY" hook claude
 stop_tty_holder
 grep -q "\"tty\":\"/dev/$EXPECTED_TTY\"" "$PROBE"/hosts/*.jsonl 2>/dev/null || {
     echo "  FAIL: a process on /dev/$EXPECTED_TTY did not record that tty"
@@ -108,10 +104,12 @@ rm -r "$PROBE"
 echo
 
 python3 -m unittest discover -s "$HERE/tests" -p 'test_*.py'
-cargo test --locked --manifest-path "$HERE/tmux/Cargo.toml" --lib --quiet
-cargo test --locked --manifest-path "$HERE/tmux/Cargo.toml" --test remote_install --quiet
+cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --lib --quiet
+cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --test remote_install --quiet
 if command -v tmux >/dev/null 2>&1; then
-    cargo test --locked --manifest-path "$HERE/tmux/Cargo.toml" --test native --quiet -- --test-threads=2
+    # These pty tests measure wall time. Concurrent tmux servers and renderers
+    # compete for the same runner and distort the prefix and drag measurements.
+    cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --test native --quiet -- --test-threads=1
 else
     echo "SKIP: terminal integration checks require tmux"
 fi
@@ -130,6 +128,7 @@ with tempfile.TemporaryDirectory() as temp:
     home = Path(temp)
     env = dict(HOME=temp, PATH="/usr/bin:/bin:/usr/sbin:/sbin")
     app = Path(sys.argv[1]) / "Contents"
+    assert not list(app.rglob("*.py")), "unexpected Python runtime in signed app"
     report = json.loads(subprocess.check_output(
         [app / "MacOS/rc-troll", "setup", "--apply", "--json"], env=env, cwd=home))
     assert all(report[k] for k in ("marketplace", "runtime", "stream"))

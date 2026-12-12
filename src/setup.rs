@@ -16,7 +16,6 @@ use std::{
 
 const ID: &str = "remote-come-troll@rc-troll";
 const OLD: &str = "remote-come-troll@agents";
-const STREAM: &[u8] = include_bytes!("../scripts/stream-events.py");
 macro_rules! asset {
     ($path:literal) => {
         ($path, include_bytes!(concat!("../", $path)).as_slice())
@@ -251,7 +250,9 @@ fn registration(bin: &Path, profile: &Path, agent: &str) -> Result<Value, String
             .filter_map(|group| group["hooks"].as_array())
             .flatten()
             .filter_map(|handler| handler["command"].as_str())
-            .any(|cmd| cmd.contains("rc-troll-hook.sh") || cmd.contains("rc-troll-managed-hook"))
+            .any(|cmd| cmd.contains("agent-stat-hook.sh")
+                || cmd.contains("rc-troll-hook.sh")
+                || cmd.contains("rc-troll-managed-hook"))
     );
     if !profile.is_dir() {
         return Ok(v);
@@ -433,7 +434,8 @@ fn install_agent(
             .map_err(err)?;
         if row["direct"] == true
             && fs::read_to_string(profile.join("settings.json")).is_ok_and(|s| {
-                s.contains("rc-troll-hook.sh") && !s.contains("rc-troll-managed-hook")
+                (s.contains("agent-stat-hook.sh") || s.contains("rc-troll-hook.sh"))
+                    && !s.contains("rc-troll-managed-hook")
             })
         {
             return Err("Unrecognized direct Claude hook. Remove it first.".into());
@@ -626,9 +628,9 @@ fn recent_activity(root: &Path, depth: usize, last: i64, budget: &mut usize) -> 
 }
 fn inventory(home: &Path, state: &Path, exe: &[u8]) -> Value {
     let market = state.join("marketplace");
+    let runtime = fs::read(state.join("bin/rc-troll")).is_ok_and(|b| b == exe);
     let mut data = json!({
-        "runtime":fs::read(state.join("bin/rc-troll")).is_ok_and(|b|b==exe),
-        "stream":fs::read(state.join("bin/stream-events.py")).is_ok_and(|b|b==STREAM),
+        "runtime":runtime, "stream":runtime,
         "marketplace":ASSETS.iter().all(|(path,bytes)|fs::read(market.join(path)).is_ok_and(|b|b==*bytes)),
         "version":serde_json::from_slice::<Value>(include_bytes!("../plugins/remote-come-troll/.claude-plugin/plugin.json")).unwrap()["version"],
         "events":last_events(state)
@@ -730,7 +732,6 @@ fn local(opts: &Options) -> Result<Value, String> {
             )?;
         } else {
             deploy(&state.join("bin/rc-troll"), &exe, 0o700)?;
-            deploy(&state.join("bin/stream-events.py"), STREAM, 0o700)?;
             for (path, bytes) in ASSETS {
                 deploy(&market.join(path), bytes, 0o600)?;
             }

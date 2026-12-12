@@ -1,0 +1,901 @@
+//! Join live processes to the tmux panes which own them. Metadata alone never opens a terminal target.
+mod board;
+pub(crate) mod retention;
+use board::Board;
+pub use retention::checkpoint;
+mod events;
+mod profiles;
+mod remote_profiles;
+mod remotes;
+mod scan;
+
+use crate::{
+    config::Config,
+    terminal::{list_panes, process_table},
+    transport::Host,
+};
+use events::{Event, Reader};
+use remotes::Remote;
+use scan::Origin;
+pub(crate) use scan::Rollouts;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::CStr,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use time::{PrimitiveDateTime, macros::format_description};
+use tokio::sync::{Mutex, watch};
+
+pub use rc_troll_session::LiveRow as Session;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    All,
+    Tmux,
+}
+
+type RolloutCache = HashMap<PathBuf, (Instant, Rollouts)>;
+#[derive(Default)]
+struct Local {
+    reader: Reader,
+    scanned: Option<Instant>,
+    rows: Vec<Session>,
+    error: String,
+    rollouts: Arc<Mutex<RolloutCache>>,
+}
+pub(crate) fn now_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+#[derive(Clone)]
+pub struct Discovery {
+    config: Arc<Config>,
+    hostname: Arc<str>,
+    board: Board,
+    writable: bool,
+    local: Arc<Mutex<Local>>,
+    changes: watch::Sender<()>,
+    remotes: Vec<Arc<Remote>>,
+    ttl: Duration,
+}
+impl Discovery {
+    #[cfg(test)]
+    pub fn new(config: Config) -> Self {
+        Self::open(config, false)
+    }
+    pub fn open(config: Config, writable: bool) -> Self {
+        Self::with_changes(config, writable, watch::channel(()).0)
+    }
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+    fn with_changes(config: Config, writable: bool, changes: watch::Sender<()>) -> Self {
+        let board = Board::new(&config.agents.state_dir, writable);
+        let ttl = Duration::from_secs_f64(config.agents.discovery_ttl);
+        let remotes = config
+            .remote
+            .iter()
+            .cloned()
+            .map(|r| {
+                Remote::new(
+                    r,
+                    config.agents.state_dir.clone(),
+                    ttl,
+                    board.clone(),
+                    changes.clone(),
+                )
+            })
+            .collect();
+        Self {
+            config: Arc::new(config),
+            hostname: hostname().into(),
+            board,
+            writable,
+            local: Arc::default(),
+            changes,
+            remotes,
+            ttl,
+        }
+    }
+    pub fn reconfigured(&self, next: &Config) -> Self {
+        if self.config.agents.state_dir != next.agents.state_dir {
+            return Self::with_changes(next.clone(), self.writable, self.changes.clone());
+        }
+        let local_changed = self.config.agents.claude_bin != next.agents.claude_bin
+            || self.config.agents.claude_config_dirs != next.agents.claude_config_dirs
+            || self.config.agents.codex_home != next.agents.codex_home
+            || self.config.agents.state_dir != next.agents.state_dir
+            || self.config.agents.infer_codex_home != next.agents.infer_codex_home
+            || self.config.agents.infer_claude_profiles != next.agents.infer_claude_profiles;
+        let ttl = Duration::from_secs_f64(next.agents.discovery_ttl);
+        let remotes = next
+            .remote
+            .iter()
+            .map(|config| {
+                let existing = self.remotes.iter().find(|r| {
+                    r.config == *config
+                        && ttl == self.ttl
+                        && self.config.agents.state_dir == next.agents.state_dir
+                });
+                existing.cloned().unwrap_or_else(|| {
+                    Remote::new(
+                        config.clone(),
+                        next.agents.state_dir.clone(),
+                        ttl,
+                        self.board.clone(),
+                        self.changes.clone(),
+                    )
+                })
+            })
+            .collect();
+        Self {
+            config: Arc::new(next.clone()),
+            hostname: self.hostname.clone(),
+            board: self.board.clone(),
+            writable: self.writable,
+            changes: self.changes.clone(),
+            local: if local_changed {
+                Arc::default()
+            } else {
+                self.local.clone()
+            },
+            remotes,
+            ttl,
+        }
+    }
+    pub async fn sessions(&self, force: bool) -> Vec<Session> {
+        let mut rows = self.local_rows(force).await;
+        for remote in &self.remotes {
+            rows.extend(remote.rows(force).await);
+        }
+        self.board.apply_events(&mut rows);
+        merge(rows)
+    }
+    pub async fn view(&self, force: bool) -> Vec<Session> {
+        self.view_for(force, Scope::All).await
+    }
+    pub async fn console_view(&self) -> Vec<Session> {
+        self.view_for(false, Scope::Tmux).await
+    }
+    async fn view_for(&self, force: bool, scope: Scope) -> Vec<Session> {
+        let rows = self.sessions(force).await;
+        let mut hosts = std::collections::BTreeMap::from([("Local".into(), "connected".into())]);
+        for remote in &self.remotes {
+            let (error, loading) = remote.info();
+            let status = if loading {
+                "catching up"
+            } else if error.is_empty() {
+                "connected"
+            } else {
+                "offline"
+            };
+            hosts.insert(remote.config.name.clone(), status.to_owned());
+        }
+        self.board.select(rows, hosts, scope)
+    }
+
+    pub fn mark(&self, action: rc_troll_session::Action) -> std::io::Result<()> {
+        self.board.mark(action)
+    }
+
+    pub async fn find(&self, id: &str, force: bool) -> Option<Session> {
+        self.sessions(force)
+            .await
+            .into_iter()
+            .find(|s| s.session_id == id)
+    }
+    async fn local_rows(&self, force: bool) -> Vec<Session> {
+        let mut local = self.local.lock().await;
+        self.board.read(
+            &mut local.reader,
+            &self.config.agents.state_dir,
+            &self.hostname,
+            "Local",
+        );
+        // Read new records on every wakeup. Only the expensive process and
+        // profile scan observes the TTL. Its lock never gates an event read.
+        let scans = local.rollouts.clone();
+        if force || local.scanned.is_none() {
+            drop(local);
+            let mut cache = scans.lock().await;
+            if force || self.local.lock().await.scanned.is_none() {
+                self.refresh_local(&mut cache).await;
+            }
+            return self.local.lock().await.rows.clone();
+        }
+        if local.scanned.is_some_and(|t| t.elapsed() >= self.ttl)
+            && let Ok(mut cache) = scans.try_lock_owned()
+        {
+            let discovery = self.clone();
+            tokio::spawn(async move {
+                discovery.refresh_local(&mut cache).await;
+                discovery.changes.send_replace(());
+            });
+        }
+        local.rows.clone()
+    }
+    async fn refresh_local(&self, cache: &mut RolloutCache) {
+        let host = Host::local();
+        let (panes, procs) = tokio::join!(list_panes(&host, "tmux"), process_table(&host));
+        let (rows, error) = match (panes, procs) {
+            (Ok(panes), Ok(procs)) => {
+                self.board.processes("Local", &procs);
+                let events = self.local.lock().await.reader.events.clone();
+                (
+                    self.local_scan(cache, &events, &panes, &procs).await,
+                    String::new(),
+                )
+            }
+            (Err(e), _) | (_, Err(e)) => (vec![], e),
+        };
+        let mut local = self.local.lock().await;
+        local.rows = rows;
+        local.error = error;
+        local.scanned = Some(Instant::now());
+    }
+    async fn local_scan(
+        &self,
+        rollouts: &mut RolloutCache,
+        events: &events::Events,
+        panes: &scan::Panes,
+        procs: &scan::Processes,
+    ) -> Vec<Session> {
+        if panes.is_empty() || procs.is_empty() {
+            return vec![];
+        }
+        let config = &self.config.agents;
+        let claude_hints = profiles::session_homes("claude", events, panes, procs);
+        let homes = profiles::local_homes(
+            "claude",
+            &config.claude_config_dirs,
+            config.infer_claude_profiles,
+            &claude_hints,
+            events,
+        );
+        let registries: Vec<_> = homes.iter().map(|p| (p, scan::local_registry(p))).collect();
+        let all: Vec<_> = registries
+            .iter()
+            .flat_map(|(_, v)| v.iter().cloned())
+            .collect();
+        let official_needed = scan::missing_claude(panes, procs, &all, events);
+        let mut rows = Vec::new();
+        for (path, registry) in registries {
+            let profile = profiles::profile_name(path);
+            let dir = path.to_string_lossy();
+            let official = if official_needed {
+                scan::official(&Host::local(), &config.claude_bin, &dir)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                vec![]
+            };
+            let origin = Origin {
+                host: "Local",
+                hostname: &self.hostname,
+                ssh: "",
+                config: &dir,
+                profile,
+            };
+            rows.extend(scan::claude_rows(
+                &origin, panes, procs, &registry, &official,
+            ));
+        }
+        let mut rows = profiles::select_claude(rows, events);
+        let home = config.codex_home.to_string_lossy();
+        let origin = Origin {
+            host: "Local",
+            hostname: &self.hostname,
+            ssh: "",
+            config: &home,
+            profile: "codex",
+        };
+        let mut codex = scan::codex_rows(&origin, panes, procs, events);
+        let hints = profiles::session_homes("codex", events, panes, procs);
+        let homes = profiles::local_homes(
+            "codex",
+            std::slice::from_ref(&config.codex_home),
+            config.infer_codex_home,
+            &hints,
+            events,
+        );
+        rollouts.retain(|p, _| homes.contains(p));
+        for path in &homes {
+            if rollouts.get(path).is_none_or(|(t, i)| {
+                t.elapsed() > Duration::from_secs(5) && i.outdated(path, &codex)
+            }) {
+                rollouts.insert(path.clone(), (Instant::now(), Rollouts::read(path)));
+            }
+        }
+        for row in &mut codex {
+            let mut candidates = homes.iter().collect::<Vec<_>>();
+            candidates.sort_by_key(|p| !profiles::prefer_home(row, events, p));
+            for path in candidates {
+                let index = &rollouts[path].1;
+                let hinted = events
+                    .latest
+                    .get(&row.session_id)
+                    .map(|e| e.transcript_path.as_str())
+                    .unwrap_or("");
+                let location = if !hinted.is_empty()
+                    && profiles::verified_rollout(path, Path::new(hinted), &row.session_id)
+                {
+                    hinted.to_owned()
+                } else {
+                    let located = index.path(&row.session_id);
+                    if located.is_empty()
+                        || !profiles::verified_rollout(path, Path::new(&located), &row.session_id)
+                    {
+                        continue;
+                    }
+                    located
+                };
+                row.transcript_path = location;
+                row.config_dir = path.to_string_lossy().into_owned();
+                if events.title(&row.session_id).is_empty()
+                    && let Some(title) = index.titles.get(&row.session_id)
+                {
+                    row.title.clone_from(title);
+                }
+                break;
+            }
+        }
+        for path in &homes {
+            let dir = path.to_string_lossy();
+            let origin = Origin {
+                config: &dir,
+                ..origin
+            };
+            codex.extend(
+                rollouts[path]
+                    .1
+                    .fallback(&origin, &codex, panes, procs, events),
+            );
+        }
+        scan::complete_codex_titles(&mut codex);
+        rows.extend(codex);
+        rows
+    }
+    pub async fn diagnostics(&self) -> Value {
+        let mut errors = serde_json::Map::new();
+        let mut loading = Vec::new();
+        for remote in &self.remotes {
+            let (error, in_flight) = remote.info();
+            if !error.is_empty() {
+                errors.insert(remote.config.name.clone(), Value::String(error));
+            }
+            if in_flight {
+                loading.push(&remote.config.name);
+            }
+        }
+        let available = crate::transport::local_program("tmux").is_some();
+        json!({"discoveryError":self.local.lock().await.error,"tmuxAvailable":available,"remoteErrors":errors,"remoteLoading":loading})
+    }
+    pub async fn confirms_codex_thread(&self, s: &Session) -> bool {
+        if !s.codex_thread_verified {
+            return false;
+        }
+        let (host, events) = if s.host == "Local" {
+            let mut local = self.local.lock().await;
+            self.board.read(
+                &mut local.reader,
+                &self.config.agents.state_dir,
+                &self.hostname,
+                "Local",
+            );
+            (Host::local(), local.reader.events.clone())
+        } else {
+            let Some(remote) = self.remotes.iter().find(|r| r.config.name == s.host) else {
+                return false;
+            };
+            let Ok(events) = remote.fresh_events().await else {
+                return false;
+            };
+            (Host::remote(&s.host, &remote.config.ssh), events)
+        };
+        let pid = s.agent_pid.to_string();
+        let Ok(output) = host
+            .run(
+                &[
+                    "env", "LC_ALL=C", "TZ=UTC", "ps", "-p", &pid, "-o", "lstart=",
+                ],
+                None,
+                5,
+            )
+            .await
+        else {
+            return false;
+        };
+        if !output.status.success() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let format = format_description!(
+            "[weekday repr:short] [month repr:short] [day padding:none] [hour]:[minute]:[second] [year]"
+        );
+        let Ok(start) = PrimitiveDateTime::parse(&text, &format) else {
+            return false;
+        };
+        let threads: HashSet<_> = events
+            .latest
+            .values()
+            .filter(|e| {
+                e.agent == "codex"
+                    && e.pid == s.agent_pid
+                    && !e.ended()
+                    && e.pid_ts >= start.assume_utc().unix_timestamp() as f64
+            })
+            .map(|e| &e.id)
+            .collect();
+        threads.len() == 1 && threads.contains(&s.session_id)
+    }
+    pub async fn claude_waiting_for(&self, s: &Session) -> Result<String, String> {
+        let rows = if s.host == "Local" {
+            scan::official(
+                &Host::local(),
+                &self.config.agents.claude_bin,
+                &s.config_dir,
+            )
+            .await?
+        } else {
+            let r = self
+                .remotes
+                .iter()
+                .find(|r| r.config.name == s.host)
+                .ok_or("The session's host is unavailable.")?;
+            scan::official(
+                &Host::remote(&s.host, &r.config.ssh),
+                &r.config.claude_bin,
+                &s.config_dir,
+            )
+            .await?
+        };
+        let row = rows.into_iter().find(|v| {
+            string(v, "sessionId") == s.session_id && integer(v, "pid") == Some(s.agent_pid.into())
+        });
+        if let Some(row) = row {
+            match string(&row, "status") {
+                "busy" | "idle" => return Ok(String::new()),
+                "waiting" if !string(&row, "waitingFor").is_empty() => {
+                    return Ok(string(&row, "waitingFor").into());
+                }
+                _ => {}
+            }
+        }
+        Err("Could not verify the current Claude session status.".into())
+    }
+}
+fn merge(rows: Vec<Session>) -> Vec<Session> {
+    let mut panes = HashMap::new();
+    let mut threads = HashMap::new();
+    for s in &rows {
+        if s.codex_thread_verified {
+            *panes
+                .entry((s.host.clone(), s.pane_id.clone()))
+                .or_insert(0) += 1;
+        }
+        if s.runtime == "codex" {
+            *threads.entry(s.session_id.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut unique: HashMap<String, Session> = HashMap::new();
+    for mut s in rows {
+        if panes
+            .get(&(s.host.clone(), s.pane_id.clone()))
+            .is_some_and(|n| *n > 1)
+            || threads.get(&s.session_id).is_some_and(|n| *n > 1)
+        {
+            s.codex_thread_verified = false;
+        }
+        if unique
+            .get(&s.session_id)
+            .is_none_or(|old| old.updated_at.unwrap_or(0) <= s.updated_at.unwrap_or(0))
+        {
+            unique.insert(s.session_id.clone(), s);
+        }
+    }
+    let mut rows: Vec<_> = unique.into_values().collect();
+    let rank = |status: &str| match status {
+        "needs_you" => 0,
+        "busy" => 1,
+        "idle" => 2,
+        "unknown" => 3,
+        _ => 9,
+    };
+    rows.sort_by_cached_key(|s| {
+        (
+            rank(&s.status),
+            std::cmp::Reverse(s.updated_at.unwrap_or(0)),
+            s.title.to_lowercase(),
+            s.session_id.clone(),
+        )
+    });
+    rows
+}
+fn overlay(s: &mut Session, e: &Event, now: f64) {
+    if !s.matches_event(&e.session) {
+        return;
+    }
+    s.updated_at = s
+        .activity_ms()
+        .max(Some(e.session.last.saturating_mul(1000)));
+    let seen = events::marker_parts(&s.seen);
+    let acknowledged = e.acknowledged(seen);
+    let folded = e.state(now, seen);
+    // Registry status timestamps are milliseconds. Ignore transcript file
+    // mtimes, which can advance without any change of phase.
+    if s.newer_status_than(e.session.phase_time()) {
+        return;
+    }
+    s.needs_input = e.needs_input();
+    let dot = match folded {
+        "working" => "working",
+        "done" | "waiting" if !acknowledged => "attention",
+        "done" | "waiting" | "idle" => "ready",
+        "failed" => "failed",
+        "interrupted" => "interrupted",
+        "closed" => "closed",
+        _ => return,
+    };
+    s.dot_state = dot.into();
+    s.status = match dot {
+        "working" => "busy",
+        "attention" => "needs_you",
+        "failed" if !acknowledged => "needs_you",
+        _ => "idle",
+    }
+    .into();
+    s.status_detail = if s.needs_input {
+        e.input_detail()
+    } else {
+        match folded {
+            "done" => "finished",
+            "failed" => "failed",
+            "interrupted" => "interrupted",
+            "closed" => "closed",
+            _ => "",
+        }
+    }
+    .into();
+}
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+fn string<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+fn integer(v: &Value, k: &str) -> Option<i64> {
+    v[k].as_i64()
+        .or_else(|| v[k].as_str().and_then(|s| s.parse().ok()))
+}
+fn children(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect()
+}
+pub fn hostname() -> String {
+    let mut data: [libc::c_char; 256] = [0; 256];
+    // SAFETY: reserve the final zero in case the system truncates the hostname.
+    if unsafe { libc::gethostname(data.as_mut_ptr(), data.len() - 1) } != 0 {
+        return "".into();
+    }
+    // SAFETY: data ends in a zero even when the hostname fills the buffer.
+    unsafe { CStr::from_ptr(data.as_ptr()) }
+        .to_string_lossy()
+        .trim_end_matches(".local")
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::{Pane, Proc};
+    use serde_json::json;
+    use std::io::Write;
+
+    #[test]
+    fn stale_registry_targets_cannot_escape_the_agent_process_tree() {
+        let panes = HashMap::from([
+            (
+                "%old".into(),
+                Pane {
+                    pane_id: "%old".into(),
+                    pane_pid: 400,
+                    ..Default::default()
+                },
+            ),
+            (
+                "%live".into(),
+                Pane {
+                    pane_id: "%live".into(),
+                    pane_pid: 100,
+                    title: "✳ task".into(),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let procs = HashMap::from([
+            (
+                200,
+                Proc {
+                    started: String::new(),
+                    pid: 200,
+                    ppid: 100,
+                    stat: "S".into(),
+                    comm: "/bin/claude".into(),
+                },
+            ),
+            (
+                300,
+                Proc {
+                    started: String::new(),
+                    pid: 300,
+                    ppid: 1,
+                    stat: "S".into(),
+                    comm: "/bin/claude".into(),
+                },
+            ),
+            (
+                203,
+                Proc {
+                    started: String::new(),
+                    pid: 203,
+                    ppid: 100,
+                    stat: "Z".into(),
+                    comm: "/bin/claude".into(),
+                },
+            ),
+        ]);
+        let registry = vec![
+            json!({"sessionId":"one","pid":200,"tmux":"work.%old","status":"idle"}),
+            json!({"sessionId":"outside","pid":300}),
+            json!({"sessionId":"dead","pid":203}),
+        ];
+        assert!(!scan::missing_claude(
+            &panes,
+            &procs,
+            &registry,
+            &events::Events::default()
+        ));
+        let origin = Origin {
+            host: "host",
+            hostname: "host",
+            ssh: "host",
+            profile: "claude",
+            config: "~/.claude",
+        };
+        let rows = scan::claude_rows(&origin, &panes, &procs, &registry, &[]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pane_id, "%live");
+        assert_eq!(rows[0].title, "task");
+    }
+    #[test]
+    fn replay_waits_for_newline_and_keeps_the_latest_named_event() {
+        let root =
+            std::env::temp_dir().join(format!("rc-troll-events-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("test.jsonl");
+        let mut f = fs::File::create(&path).unwrap();
+        writeln!(f,"{}",json!({"session":"a","agent":"codex","event":"SessionStart","ts":10,"title":"named","agent_pid":20})).unwrap();
+        write!(f,"{}",json!({"session":"a","agent":"codex","event":"PermissionRequest","ts":11,"agent_pid":20})).unwrap();
+        let mut r = Reader::default();
+        let mut store = rc_troll_session::Store::default();
+        r.read(&mut store, &root, "test", "Local").unwrap();
+        assert_eq!(r.events.latest["a"].kind, "SessionStart");
+        writeln!(f).unwrap();
+        r.read(&mut store, &root, "test", "Local").unwrap();
+        assert_eq!(r.events.title("a"), "named");
+        let mut row = Session {
+            runtime: "codex".into(),
+            status: "busy".into(),
+            status_official: true,
+            updated_at: Some(11010),
+            ..Default::default()
+        };
+        overlay(&mut row, &r.events.latest["a"], 11.);
+        assert_eq!(row.dot(), "attention");
+        assert!(row.needs_input);
+        row.seen = format!(
+            "{}:{}",
+            path.file_name().unwrap().to_string_lossy(),
+            f.metadata().unwrap().len()
+        );
+        overlay(&mut row, &r.events.latest["a"], 11.);
+        assert_eq!(row.dot(), "ready");
+        assert!(row.needs_input);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn fresh_registry_phase_wins_over_a_stale_hook() {
+        let mut events = events::Events::default();
+        events.ingest_at(
+            br#"{"session":"x","ts":10,"event":"Stop","agent":"claude"}"#,
+            "day",
+            90,
+        );
+        let mut row = Session {
+            status_official: true,
+            runtime: "claude".into(),
+            status: "busy".into(),
+            status_updated_at: Some(14_000),
+            ..Default::default()
+        };
+        overlay(&mut row, &events.latest["x"], 15.);
+        assert_eq!(row.dot(), "working");
+        row.status_updated_at = Some(9_000);
+        overlay(&mut row, &events.latest["x"], 15.);
+        assert_eq!(row.dot(), "attention");
+    }
+    #[test]
+    fn duplicate_thread_and_pane_claims_keep_rows_but_disable_delivery() {
+        let row = Session {
+            runtime: "codex".into(),
+            session_id: "a".into(),
+            host: "Local".into(),
+            pane_id: "%0".into(),
+            codex_thread_verified: true,
+            ..Default::default()
+        };
+        let other = Session {
+            session_id: "b".into(),
+            ..row.clone()
+        };
+        let remote = Session {
+            host: "office".into(),
+            updated_at: Some(100),
+            ..row.clone()
+        };
+        let result = merge(vec![row, other, remote]);
+        assert_eq!(result.len(), 2);
+        assert!(result.iter().all(|s| !s.codex_thread_verified));
+        assert_eq!(
+            result.iter().find(|s| s.session_id == "a").unwrap().host,
+            "office"
+        );
+    }
+}
+
+#[cfg(test)]
+mod freshness_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[tokio::test]
+    async fn console_requires_a_scanned_pane_without_hiding_other_sessions_from_the_menu() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("hosts");
+        fs::create_dir(&dir).unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = root.path().into();
+        let d = Discovery::new(config);
+        let mut log =
+            fs::File::create(dir.join(format!("{}-2099-02-03.jsonl", d.hostname))).unwrap();
+        for (id, pane) in [("direct", ""), ("stale", "%7"), ("verified", "%8")] {
+            writeln!(
+                log,
+                "{}",
+                json!({
+                    "agent":"codex", "event":"Stop", "ts":now_secs() as i64,
+                    "session":id, "title":id, "tmux":pane,
+                })
+            )
+            .unwrap();
+        }
+        {
+            let mut local = d.local.lock().await;
+            local.scanned = Some(Instant::now());
+            local.rows.push(Session {
+                host: "Local".into(),
+                session_id: "verified".into(),
+                runtime: "codex".into(),
+                agent_pid: 101,
+                pane_id: "%7".into(),
+                ..Default::default()
+            });
+        }
+        let console = d.console_view().await;
+        assert_eq!(console.len(), 1);
+        assert_eq!(console[0].session_id, "verified");
+        assert_eq!(console[0].pane_id, "%7");
+        assert_eq!(console[0].dot(), "attention");
+        assert_eq!(d.view(false).await.len(), 3);
+
+        // The process can outlive its pane. Previous hook metadata must not
+        // keep the thread in the console once its target disappears.
+        d.local.lock().await.rows.clear();
+        assert!(d.console_view().await.is_empty());
+        assert_eq!(d.view(false).await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn local_hooks_bypass_the_scan_timer_and_a_running_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("hosts");
+        fs::create_dir(&dir).unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = root.path().into();
+        let d = Discovery::new(config);
+        let mut file =
+            fs::File::create(dir.join(format!("{}-2099-02-03.jsonl", d.hostname))).unwrap();
+        let scanned = Instant::now() - Duration::from_secs(60);
+        let scan = {
+            let mut local = d.local.lock().await;
+            local.scanned = Some(scanned);
+            local.rows = vec![Session {
+                session_id: "active".into(),
+                host: "Local".into(),
+                agent_pid: 101,
+                runtime: "codex".into(),
+                status: "idle".into(),
+                updated_at: Some(1000),
+                ..Default::default()
+            }];
+            local.rollouts.clone().lock_owned().await
+        };
+        let record = |pid, kind: &str, ts| json!({"agent":"codex","agent_pid":pid,"event":kind,"ts":ts,"session":"active"});
+        writeln!(file, "{}", record(101, "UserPromptSubmit", 50)).unwrap();
+        let row = d.view(false).await.remove(0);
+        assert_eq!(row.dot(), "working");
+        assert_eq!(row.updated_at, Some(50_000));
+        writeln!(file, "{}", record(101, "Stop", 51)).unwrap();
+        assert_eq!(d.view(false).await[0].dot(), "attention");
+        writeln!(file, "{}", record(101, "SessionEnd", 52)).unwrap();
+        assert!(d.view(false).await.is_empty());
+        writeln!(file, "{}", record(101, "SessionStart", 53)).unwrap();
+        let resumed = d.view(false).await.remove(0);
+        assert_eq!(resumed.dot(), "ready");
+        assert_eq!(resumed.updated_at, Some(53_000));
+        writeln!(file, "{}", record(12345, "SessionEnd", 54)).unwrap();
+        assert_eq!(d.view(false).await[0].agent_pid, 101);
+        assert_eq!(d.local.lock().await.scanned, Some(scanned));
+        drop(scan);
+    }
+
+    #[test]
+    fn a_late_reminder_does_not_restore_work_that_the_registry_says_finished() {
+        let mut e = events::Events::default();
+        e.ingest_at(
+            br#"{"event":"PreToolUse","ts":10,"agent":"claude","session":"s"}"#,
+            "day",
+            100,
+        );
+        e.ingest_at(
+            br#"{"event":"Notification","ts":200,"agent":"claude","session":"s"}"#,
+            "day",
+            150,
+        );
+        let mut row = Session {
+            runtime: "claude".into(),
+            status: "idle".into(),
+            status_official: true,
+            status_updated_at: Some(100000),
+            ..Default::default()
+        };
+        overlay(&mut row, &e.latest["s"], 210.);
+        assert_eq!(row.dot(), "ready");
+        e.ingest_at(
+            br#"{"event":"UserPromptSubmit","ts":210,"agent":"claude","session":"s"}"#,
+            "day",
+            200,
+        );
+        overlay(&mut row, &e.latest["s"], 211.);
+        assert_eq!(row.dot(), "working");
+        assert_eq!(row.updated_at, Some(210000));
+    }
+}

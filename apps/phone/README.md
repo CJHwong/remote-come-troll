@@ -19,7 +19,7 @@ The repository includes an ARM64 native library under `android/app/src/main/jniL
 
 1. Start the desktop web server and open **Connect Phone… → Start Sharing**.
 2. Scan the private QR code in the Android app. Keep the code out of logs, tickets and screenshots.
-3. Confirm the same sessions appear on both devices. Background and reopen the app, change networks and verify the saved pairing reconnects. A disconnected SSH machine should leave local sessions usable.
+3. Confirm the phone and web console show the same tmux sessions. Standalone terminal tabs stay in the Mac menu. Background and reopen the app, change networks and verify the saved pairing reconnects. A disconnected SSH machine should leave local sessions usable.
 4. To revoke the pairing, use **Replace Code…** on the Mac. Previous devices will need to pair again.
 
 ## Release signing

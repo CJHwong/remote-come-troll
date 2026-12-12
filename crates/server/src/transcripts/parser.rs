@@ -1,0 +1,482 @@
+use super::tools;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_MESSAGES: usize = 800;
+const CLAUDE_INJECTED: &[&str] = &[
+    "<local-command-caveat>",
+    "<command-name>",
+    "<local-command-stdout>",
+    "<system-reminder>",
+    "<user-prompt-submit-hook>",
+    "<attachment>",
+    "<task-notification>",
+];
+const CODEX_INJECTED: &[&str] = &[
+    "<environment_context>",
+    "<user_instructions>",
+    "<permissions instructions>",
+    "<INSTRUCTIONS>",
+    "# AGENTS.md instructions",
+    "## Skills",
+];
+fn str_at<'a>(data: &'a Value, key: &str) -> &'a str {
+    data[key].as_str().unwrap_or("")
+}
+fn blocks(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn join(value: &Value, kinds: &[&str]) -> String {
+    blocks(value)
+        .iter()
+        .filter(|b| kinds.contains(&str_at(b, "type")))
+        .filter_map(|b| b["text"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+// Codex stores local paths in a separate pair of text blocks around each
+// clipboard image. Only discard the pair when it wraps an actual image.
+fn codex_user_text(content: &Value) -> String {
+    let mut parts = blocks(content);
+    let mut text = Vec::new();
+    while let Some((block, tail)) = parts.split_first() {
+        let body = str_at(block, "text");
+        if let [image, close, rest @ ..] = tail
+            && block["type"] == "input_text"
+            && body.trim().starts_with("<image name=")
+            && body.trim_end().ends_with('>')
+            && !body.trim().contains('\n')
+            && image["type"] == "input_image"
+            && close["type"] == "input_text"
+            && str_at(close, "text").trim() == "</image>"
+        {
+            parts = rest;
+            continue;
+        }
+        if matches!(str_at(block, "type"), "input_text" | "text") && !body.trim().is_empty() {
+            text.push(body);
+        }
+        parts = tail;
+    }
+    text.join("\n\n")
+}
+fn images(value: &Value) -> Vec<String> {
+    blocks(value)
+        .iter()
+        .filter_map(|b| {
+            let (media, data) = match str_at(b, "type") {
+                "input_image" => {
+                    let (header, data) = str_at(b, "image_url")
+                        .strip_prefix("data:")?
+                        .split_once(',')?;
+                    (header.split(';').next()?, data)
+                }
+                "image" if b["source"]["type"] == "base64" => (
+                    str_at(&b["source"], "media_type"),
+                    str_at(&b["source"], "data"),
+                ),
+                _ => return None,
+            };
+            (matches!(
+                media,
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            ) && !data.is_empty()
+                && data.len() <= 5_000_000 * 4 / 3 + 4)
+                .then(|| format!("data:{media};base64,{data}"))
+        })
+        .collect()
+}
+fn injected(text: &str, prefixes: &[&str]) -> bool {
+    let body = text.trim_start();
+    prefixes.iter().any(|prefix| body.starts_with(prefix))
+}
+fn question_reply(text: &str) -> Option<String> {
+    let body = text
+        .trim()
+        .strip_prefix("<send_user_message_question_reply>")?
+        .strip_suffix("</send_user_message_question_reply>")?;
+    let replies = serde_json::from_str::<Vec<Value>>(body).ok()?;
+    if replies.is_empty() {
+        return None;
+    }
+    Some(
+        replies
+            .iter()
+            .map(|r| {
+                Some(format!(
+                    "{}\n{}",
+                    r["question"].as_str()?,
+                    r["answer"].as_str()?
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?
+            .join("\n\n"),
+    )
+}
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+#[derive(Clone, Copy)]
+pub struct Boundary {
+    pub offset: u64,
+    pub end: u64,
+    pub ordinal: usize,
+}
+pub struct Timeline {
+    codex: bool,
+    pub title: String,
+    pub next: i64,
+    pub messages: VecDeque<Value>,
+    pub offsets: HashMap<i64, Boundary>,
+    pub partial: Vec<u8>,
+    pending: HashMap<String, (i64, Value)>,
+    tasks: HashMap<String, (i64, Value)>,
+    queued: HashSet<String>,
+    stamp: i64,
+}
+impl Timeline {
+    pub fn new(codex: bool, title: String) -> Self {
+        Self {
+            codex,
+            title,
+            next: 1,
+            messages: Default::default(),
+            offsets: Default::default(),
+            partial: Vec::new(),
+            pending: Default::default(),
+            tasks: Default::default(),
+            queued: Default::default(),
+            stamp: 0,
+        }
+    }
+    pub fn feed(&mut self, data: &[u8], start: u64) {
+        self.feed_until(data, start, None);
+    }
+    /// A single Claude record can contain several visible messages. Stop at
+    /// the selected message inside the boundary record when paging backward.
+    pub fn feed_until(&mut self, data: &[u8], start: u64, boundary: Option<Boundary>) {
+        self.stamp = now_ms();
+        let mut bytes = data;
+        let mut position = start.saturating_sub(self.partial.len() as u64);
+        while let Some(pos) = bytes.iter().position(|b| *b == b'\n') {
+            let line = &bytes[..pos];
+            let size = self.partial.len() + line.len() + 1;
+            let parsed = if self.partial.is_empty() {
+                serde_json::from_slice(line)
+            } else {
+                self.partial.extend_from_slice(line);
+                let value = serde_json::from_slice(&self.partial);
+                self.partial.clear();
+                value
+            };
+            if let Ok(rec) = parsed {
+                let before = self.next;
+                if self.codex {
+                    self.codex_record(&rec);
+                } else {
+                    let stop = boundary
+                        .filter(|b| b.offset == position)
+                        .map_or(i64::MAX, |b| before + b.ordinal as i64);
+                    self.claude_record(&rec, stop);
+                }
+                for seq in before..self.next {
+                    self.offsets.insert(
+                        seq,
+                        Boundary {
+                            offset: position,
+                            end: position + size as u64,
+                            ordinal: (seq - before) as usize,
+                        },
+                    );
+                }
+            }
+            position += size as u64;
+            bytes = &bytes[pos + 1..];
+        }
+        self.partial.extend_from_slice(bytes);
+    }
+    fn emit(&mut self, role: &str, kind: &str, text: &str, ts: &Value) -> &mut Value {
+        let seq = self.next;
+        self.next += 1;
+        if self.messages.len() == MAX_MESSAGES {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(json!({"seq":seq,"role":role,"kind":kind,"text":text,"ts":ts.as_str(),"updatedAt":self.stamp}));
+        self.messages.back_mut().expect("just appended")
+    }
+    fn tool(&mut self, id: &str, name: &str, input: &Value, ts: &Value) {
+        let value = tools::make(id, if name.is_empty() { "tool" } else { name }, input);
+        let seq = self.next;
+        self.emit("assistant", "tool", "", ts)["tool"] = value.clone();
+        if !id.is_empty() {
+            self.pending.insert(id.into(), (seq, value));
+        }
+    }
+    fn publish_tool(&mut self, seq: i64, value: &Value) {
+        let Some(first) = self.messages.front().and_then(|v| v["seq"].as_i64()) else {
+            return;
+        };
+        if let Some(message) = usize::try_from(seq - first)
+            .ok()
+            .and_then(|i| self.messages.get_mut(i))
+        {
+            message["tool"] = value.clone();
+            message["updatedAt"] = self.stamp.into();
+        }
+    }
+    fn change_task(&mut self, id: &str, key: &str, value: Value) {
+        if let Some((seq, tool)) = self.tasks.get_mut(id) {
+            tool[key] = value;
+            let (seq, tool) = (*seq, tool.clone());
+            self.publish_tool(seq, &tool);
+        }
+    }
+    fn finish(&mut self, id: &str, failed: bool, text: &str) {
+        let Some((seq, mut tool)) = self.pending.remove(id) else {
+            return;
+        };
+        if let Some(stop) = tool["stopTaskId"].as_str() {
+            self.change_task(stop, "status", "stopped".into());
+        }
+        let mut task_id = None;
+        if let Some(cell) = tools::cell(text)
+            && tool["kind"] == "shell"
+            && tool["sessionId"].is_null()
+        {
+            task_id = Some(format!("cell-{cell}"));
+            tool["background"] = true.into();
+            tool["cellId"] = cell.into();
+        } else if tool["background"] == true
+            && let Some((id, path)) = tools::background(text)
+        {
+            task_id = Some(id.into());
+            tool["outputPath"] = path.into();
+        }
+        if let Some(task) = task_id {
+            tool["taskId"] = task.clone().into();
+            tool["status"] = "running".into();
+            self.tasks.insert(task, (seq, tool.clone()));
+        } else {
+            if let Some(cell) = tool["cellId"].as_str()
+                && let Some(session) = tools::session(text)
+            {
+                self.change_task(&format!("cell-{cell}"), "sessionId", session.into());
+                tool["sessionId"] = session.into();
+            }
+            if let Some(session) = tool["sessionId"].as_i64()
+                && let Some(exit) = tools::exit_code(text)
+                && let Some((id, _)) = self
+                    .tasks
+                    .iter()
+                    .find(|(_, (_, t))| t["sessionId"].as_i64() == Some(session))
+            {
+                self.change_task(
+                    &id.to_owned(),
+                    "status",
+                    if exit == 0 { "ok" } else { "error" }.into(),
+                );
+            }
+            tool["status"] = if failed { "error" } else { "ok" }.into();
+        }
+        self.publish_tool(seq, &tool);
+    }
+    fn claude_record(&mut self, rec: &Value, stop: i64) {
+        let ts = &rec["timestamp"];
+        let content = &rec["message"]["content"];
+        match str_at(rec, "type") {
+            "ai-title" | "custom-title" => {
+                if let Some(title) = ["aiTitle", "customTitle", "title"]
+                    .iter()
+                    .find_map(|k| rec[k].as_str().map(str::trim).filter(|s| !s.is_empty()))
+                {
+                    self.title = title.into()
+                }
+            }
+            "queue-operation" if rec["operation"] == "enqueue" => {
+                let text = str_at(rec, "content");
+                if !text.trim().is_empty() && !injected(text, CLAUDE_INJECTED) {
+                    self.queued.insert(text.trim().into());
+                    self.emit("user", "text", text, ts);
+                }
+            }
+            _ if rec["isSidechain"] == true => (),
+            "assistant" => {
+                if let Some(text) = content.as_str() {
+                    if !text.trim().is_empty() {
+                        self.emit("assistant", "text", text, ts);
+                    }
+                    return;
+                }
+                let mut pending = Vec::new();
+                for b in blocks(content) {
+                    if self.next >= stop {
+                        return;
+                    }
+                    match str_at(b, "type") {
+                        "text" if !str_at(b, "text").is_empty() => pending.push(str_at(b, "text")),
+                        "tool_use" => {
+                            if !pending.is_empty() {
+                                self.emit("assistant", "text", &pending.join("\n\n"), ts);
+                                pending.clear();
+                                if self.next >= stop {
+                                    return;
+                                }
+                            }
+                            self.tool(str_at(b, "id"), str_at(b, "name"), &b["input"], ts);
+                        }
+                        _ => (),
+                    }
+                }
+                if !pending.is_empty() {
+                    self.emit("assistant", "text", &pending.join("\n\n"), ts);
+                }
+            }
+            "user" if rec["isMeta"] != true => self.claude_user(rec, content, ts),
+            _ => (),
+        }
+    }
+    fn claude_user(&mut self, rec: &Value, content: &Value, ts: &Value) {
+        let mut result = false;
+        for b in blocks(content)
+            .iter()
+            .filter(|b| b["type"] == "tool_result")
+        {
+            result = true;
+            let output = &b["content"];
+            let text = output
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| join(output, &["text"]));
+            self.finish(str_at(b, "tool_use_id"), b["is_error"] == true, &text);
+        }
+        if result || !rec["toolUseResult"].is_null() {
+            return;
+        }
+        let text = content
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| join(content, &["text"]));
+        if let Some((id, status)) = tools::notification(&text) {
+            let status = match status.to_lowercase().as_str() {
+                "completed" | "ok" | "success" => "ok",
+                "failed" | "error" => "error",
+                "stopped" => "stopped",
+                _ => return,
+            };
+            self.change_task(id, "status", status.into());
+            return;
+        }
+        if !self.queued.remove(text.trim()) {
+            self.user_message(&text, content, ts, CLAUDE_INJECTED);
+        }
+    }
+    fn user_message(
+        &mut self,
+        text: &str,
+        content: &Value,
+        ts: &Value,
+        injected_prefixes: &[&str],
+    ) {
+        if injected(text, injected_prefixes) {
+            return;
+        }
+        let urls = images(content);
+        if text.trim().is_empty() && urls.is_empty() {
+            return;
+        }
+        let msg = self.emit("user", "text", text, ts);
+        if !urls.is_empty() {
+            msg["images"] = json!(urls);
+        }
+    }
+    fn codex_record(&mut self, rec: &Value) {
+        if rec["type"] != "response_item" {
+            return;
+        }
+        let p = &rec["payload"];
+        let ts = &rec["timestamp"];
+        let content = &p["content"];
+        match str_at(p, "type") {
+            "message" if p["role"] == "user" => {
+                let text = codex_user_text(content);
+                self.user_message(
+                    &question_reply(&text).unwrap_or(text),
+                    content,
+                    ts,
+                    CODEX_INJECTED,
+                );
+            }
+            "message" if p["role"] == "assistant" => {
+                let text = join(content, &["output_text", "text"]);
+                if !text.trim().is_empty() {
+                    self.emit("assistant", "text", &text, ts);
+                }
+            }
+            "custom_tool_call" | "function_call" => {
+                let id = p["call_id"].as_str().unwrap_or_else(|| str_at(p, "id"));
+                self.tool(
+                    id,
+                    str_at(p, "name"),
+                    p.get("input").unwrap_or(&p["arguments"]),
+                    ts,
+                );
+                if p["status"] == "error" {
+                    self.finish(id, true, "")
+                }
+            }
+            "custom_tool_call_output" | "function_call_output" => {
+                let out = &p["output"];
+                let text = out
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| join(out, &["text", "input_text"]));
+                self.finish(
+                    str_at(p, "call_id"),
+                    p["is_error"] == true || p["status"] == "error",
+                    &text,
+                );
+            }
+            _ => (),
+        }
+    }
+    pub fn task_path(&self, id: &str) -> Option<&str> {
+        self.tasks.get(id)?.1["outputPath"].as_str()
+    }
+    pub fn snapshot(&self, after: i64, since: i64) -> Value {
+        let latest = self.next - 1;
+        let first = self
+            .messages
+            .front()
+            .and_then(|m| m["seq"].as_i64())
+            .unwrap_or(0);
+        let reset = first > 0 && after > 0 && (after > latest || after < first - 1);
+        let messages = self
+            .messages
+            .iter()
+            .filter(|m| reset || m["seq"].as_i64().unwrap_or(0) > after)
+            .collect::<Vec<_>>();
+        let updates = self
+            .messages
+            .iter()
+            .filter(|m| {
+                since > 0
+                    && !reset
+                    && after > 0
+                    && m["kind"] == "tool"
+                    && m["seq"].as_i64().unwrap_or(0) <= after
+                    && m["updatedAt"].as_i64().unwrap_or(0) >= since
+            })
+            .collect::<Vec<_>>();
+        let earlier = self
+            .offsets
+            .get(&first)
+            .is_some_and(|b| b.offset > 0 || b.ordinal > 0);
+        json!({"messages":messages,"toolUpdates":updates,"reset":reset,"nextSeq":latest,"earliestSeq":first,"hasEarlier":earlier,"title":self.title})
+    }
+}

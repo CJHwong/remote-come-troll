@@ -8,16 +8,17 @@ changing the code. Keep that split.
 | Command | What it does |
 |---|---|
 | `bash build.sh` | Build and sign the native macOS app. |
-| `macos/Try.command --check` | Exercise the native panel and its controls against an isolated tmux server. |
-| `macos/Try.command --snapshot` | Print the session snapshot from the current event store. |
+| `crates/macos/Try.command --check` | Exercise the native panel and its controls against an isolated tmux server. |
+| `crates/macos/Try.command --snapshot` | Print the session snapshot from the current event store. |
 | `bash scripts/test.sh` | The unit tests, then the app build. Run it before you claim anything. |
-| `cargo test --locked -p rc-troll-tmux -- --test-threads=2` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
+| `cargo test --locked -p rc-troll-tmux -- --test-threads=1` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
 | `cargo clippy --locked -p rc-troll-tmux --all-targets -- -D warnings` | Native terminal lint checks. |
 | `cargo build --release --locked -p rc-troll-tmux` | Build the terminal executable. |
 | `target/release/rc-troll-tmux install` | Preview terminal deployment without writes. |
 | `target/release/rc-troll-tmux install --shared --apply --reload --restart` | Deploy one shared renderer per server and replace sidebar processes. |
 | `target/release/rc-troll-tmux install --remote <host> --shared --apply` | The same install over ssh on a host with no checkout. Same flags, except `--home` and `--socket`. |
-| `python3 -m unittest discover -s tests -p 'test_stream_events.py'` | Tests the stream helper with isolated event files. |
+| `python3 -m unittest discover -s tests -p 'test_stream_events.py'` | Run after `cargo build --bin rc-troll` to check the native stream with isolated event files. |
+| `python3 tests/terminal-keyboard-probe.py --images target/debug/rc-troll` | Playwright desktop and mobile checks for image and text cards, including exact ordered pastes into isolated tmux. |
 | `python3 tests/codex-title-probe.py` | Checks name capture and renames through real Codex hooks in an isolated profile. |
 | `python3 tests/shared-render-probe.py --binary target/release/rc-troll-tmux` | Compare renderer memory in isolated tmux servers. |
 | `python3 tests/shared-performance-probe.py --binary target/release/rc-troll-tmux --baseline <saved-binary>` | Compare shared renderer processor use and tmux launches in isolated servers. |
@@ -25,18 +26,29 @@ changing the code. Keep that split.
 | `rc-troll setup` | Check local components and agent registrations. |
 | `rc-troll setup --component claude --apply` | Install the bundled marketplace plugin. Repeat for `codex` and review its hooks in the client. Avoid legacy settings-hook installs. |
 | `rc-troll setup --remote HOST` | Inspect the remote installation over SSH. |
-| `python3 tests/live-probe.py` | A real `claude` and a real `codex` against throwaway config trees. Points `HOME` at a temp tree. |
+| `python3 tests/live-probe.py` | Launch both clients in a disposable home. Review the Codex hooks in the interactive prompt. |
 | `python3 tests/close-probe.py [claude\|codex]` | What a closed session reports, under a real pty. |
 | `python3 scripts/demo-events.py /tmp/demo` | A synthetic events tree covering every state, plus a second machine. |
+
+## Continuous integration
+
+[Project checks](.github/workflows/project-checks.yml) runs on pull requests, pushes to `main` and manual dispatches. Keep the check names in sync with GitHub’s protection settings for `main`.
+
+| Check | Coverage |
+|---|---|
+| `quality` | Actionlint, ShellCheck, Ruff, Rust formatting and dependency policy |
+| `native` | macOS workspace Clippy, tests, signed app build and recorder verification |
+| `linux-x64` and `linux-arm64` | CLI build and Rust tests for the executable and server |
+| `phone` | Locked Flutter dependencies, analysis, tests and an ARM64 Android debug APK |
+
+The x64 Linux job also runs the two browser probes with Chrome and `@playwright/cli@0.1.23`. Run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll` for offline, keyboard and reconnect checks. Add `--images` for attachments. Both use an isolated tmux server.
 
 ## Rules that are not style
 
 1. **The hook must exit 0 and never hang.** Exit code 2 from a hook means "block
    the tool call", so a hook that fails takes the whole agent down with it, and the
    registered timeout is 3 seconds.
-2. **No apostrophe in a comment in `hooks/*.sh`.** The hook's jq program is one
-   single-quoted string, so one apostrophe in a comment ends it early and makes the
-   file unparseable. `scripts/test.sh` checks for this before it builds.
+2. **Ship one recorder.** The marketplace runs `rc-troll hook auto`. Keep the native stream, file previews and recorder usable on hosts without Python or a checkout.
 3. **One writer per file in the events directory, and never truncate.** Each host
    writes its own history. The stream helper serves only that host's files.
    The file name carries the host. Remote caches belong to the receiver.
@@ -64,7 +76,6 @@ with `prek run --all-files`, and never bypass it.
 |---|---|
 | `ruff check`, `ruff format` | The Python files. |
 | `shellcheck -x` | The shell scripts, following sources. |
-| `hook scripts parse, with no apostrophe in a comment` | The two scripts in `hooks/`, through `scripts/guard-hooks.sh`. |
 | `commitlint` | The commit message, at the commit-msg stage, judged by `@commitlint/config-conventional` through `.commitlintrc.yaml`. The convention is `type(scope): subject` in lower case, with a `[why]` and a `[how]` body. |
 | The hygiene hooks | Trailing whitespace, end of file, mixed line endings, JSON validity, merge conflicts, large files, private keys. |
 | The pre-push stage | `scripts/test.sh`, so a push carries passing tests and a building app. |
@@ -77,11 +88,9 @@ Use isolated event folders and separate writer processes for a stream probe befo
 
 | Path | What it is |
 |---|---|
-| `macos/src/` | The macOS app, session model, event reader, native controls, and navigation. |
-| `tmux/` | The optional terminal interface, its installer, configuration template, and tests. It reads the shared events without adding hooks. |
+| `crates/macos/src/` | The macOS app, session model, event reader, native controls, and navigation. |
+| `crates/tmux/` | The optional terminal interface, its installer, configuration template, and tests. It reads the shared events without adding hooks. |
 | `plugins/remote-come-troll/`, `src/setup.rs`, `crates/hooks/` | Shared plugin, native installer and recorder. |
-| `hooks/` | Older shell commands for migration, legacy sessions and regression tests. |
-| `install.py` | Legacy settings migration and tests. New deployments use `rc-troll setup`. |
 | `scripts/` | The test gate and the demo event generator. |
 | `tests/` | The unit tests, and two probes that drive real agents. |
 | `docs/` | The guides, the reference and the reasons, for a person using the panel. `README.md` is the short version and points at them. |
@@ -96,14 +105,13 @@ tests that prove cleanup. Do not add an old-name alias outside a migration.
 
 Build the app after changes to `plugins/remote-come-troll` or the native recorder. Relaunch it and use Settings → Integrations to deploy changes.
 Run the installer on each machine, or `--remote <host>` for a machine with no checkout.
-It deploys scripts under
-`~/.local/state/rc-troll/bin`, including `stream-events.py`.
+It deploys `~/.local/state/rc-troll/bin/rc-troll` for recording, streaming and file previews.
 The terminal installer is separate. It deploys under `~/.agents/tmux/`.
 Its `--remote <host>` sends this binary over ssh and runs the install there in the login shell,
 because a Homebrew tmux is not on the plain ssh path.
 Keep `--shared` in terminal installation and upgrade commands to retain one renderer per server.
 Omitting the flag selects separate renderers.
-The shared service and input bindings live in `tmux/src/shared.rs` and `tmux/src/shared_input.rs`.
+The shared service and input bindings live in `crates/tmux/src/shared.rs` and `crates/tmux/src/shared_input.rs`.
 Its recovery state stays under `~/.local/state/rc-troll-tmux/`.
 Keep personal snapshots, logs, generated configuration, and backups out of the source tree.
 Synced agent settings can reference the same absolute path on each machine.

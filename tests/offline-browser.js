@@ -1,4 +1,4 @@
-// Run with playwright-cli run-code --filename=tests/offline-browser.js against the menu app.
+// Open the fixture server in Playwright before running this script.
 // Only static assets come from the running server. All sessions are fixtures.
 async (page) => {
   for (const mobile of [false, true]) {
@@ -40,7 +40,7 @@ async (page) => {
     const check = (ok, reason) => { if (!ok) throw new Error(reason); };
     const visible = selector => tab.locator(selector).waitFor({ timeout: 3500 });
     try {
-      await tab.goto("http://127.0.0.1:8787/");
+      await tab.goto(page.url());
       await tab.waitForSelector('[data-session="local"][aria-current="true"]', { state: "attached", timeout: 5000 });
       check(await tab.locator("#composer").isEnabled(), "Local composer unavailable");
       if (mobile) {

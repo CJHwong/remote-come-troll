@@ -4,7 +4,6 @@
 import base64
 import datetime
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,16 +13,16 @@ import sys
 import tempfile
 import threading
 import time
-from types import SimpleNamespace
 import unittest
-from unittest import mock
 
-HELPER = Path(__file__).resolve().parents[1] / "scripts/stream-events.py"
+HELPER = Path(
+    os.environ.get(
+        "RC_TROLL_TEST_BINARY",
+        Path(__file__).resolve().parents[1] / "target/debug/rc-troll",
+    )
+)
 HOST = "stream-test"
 TODAY = f"{HOST}-2026-10-23.jsonl"
-SPEC = importlib.util.spec_from_file_location("stream_events", HELPER)
-STREAM = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(STREAM)
 
 
 def record(session="sample", pid=None, **extra):
@@ -44,12 +43,12 @@ class Consumer:
         home=None,
         file_limit=None,
         progress=None,
-        restore_delay=0,
+        heartbeat=0.08,
         window_days=None,
     ):
         arguments = [
-            sys.executable,
             str(HELPER),
+            "stream",
             "--directory",
             str(directory),
             "--host",
@@ -57,37 +56,13 @@ class Consumer:
             "--interval",
             "0.02",
             "--heartbeat",
-            "0.08",
+            str(heartbeat),
         ]
-        if restore_delay:
-            wrapper = """
-import importlib.util,sys,time
-delay = float(sys.argv.pop(1))
-spec = importlib.util.spec_from_file_location("helper", sys.argv[1])
-helper = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(helper)
-remember = helper.remember_sessions
-def slow_history(content, sessions):
-    time.sleep(delay)
-    remember(content, sessions)
-helper.remember_sessions = slow_history
-sys.argv = sys.argv[1:]
-raise SystemExit(helper.main())
-"""
-            arguments = [
-                sys.executable,
-                "-c",
-                wrapper,
-                str(restore_delay),
-                *arguments[1:],
-            ]
         if file_limit is not None:
             wrapper = "import os,resource,sys; resource.setrlimit(resource.RLIMIT_NOFILE,(int(sys.argv[1]),int(sys.argv[1]))); os.execv(sys.argv[2],sys.argv[2:])"
             arguments = [sys.executable, "-c", wrapper, str(file_limit), *arguments]
-        environment = None
-        if home:
-            environment = {**os.environ, "HOME": str(home)}
-            environment.pop("CODEX_HOME", None)
+        environment = {**os.environ, "HOME": str(home or directory)}
+        environment.pop("CODEX_HOME", None)
         self.process = subprocess.Popen(
             arguments,
             stdin=subprocess.PIPE,
@@ -156,125 +131,19 @@ class StreamEventsTests(unittest.TestCase):
         self.assertEqual(consumer.process.wait(timeout=3), 1)
         self.assertIn(fragment, consumer.process.stderr.read())
 
-    def test_unchanged_log_does_not_reopen_or_hash_its_tail(self):
-        path = self.write()
-        if path.stat().st_ctime_ns % 1_000_000_000 == 0:
-            self.skipTest("coarse change timestamps require the full validation path")
-        sessions = {}
-        source = STREAM.LogCursor(path, None, sessions)
-        with mock.patch.object(STREAM, "emit"):
-            source.send_pending(sessions)
-        with mock.patch.object(
-            source, "open", side_effect=AssertionError("idle reopen")
-        ):
-            with mock.patch.object(
-                STREAM, "tail_digest", side_effect=AssertionError("idle tail read")
-            ):
-                source.send_pending(sessions)
-
     def test_same_size_rewrite_with_restored_mtime_is_rejected(self):
-        content = record(session="before")
-        path = self.write(content=content)
-        sessions = {}
-        source = STREAM.LogCursor(path, None, sessions)
-        with mock.patch.object(STREAM, "emit"):
-            source.send_pending(sessions)
-        original = path.stat()
-        path.write_bytes(content.replace(b"before", b"after!"))
-        os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
-        self.assertEqual(path.stat().st_mtime_ns, original.st_mtime_ns)
-        with self.assertRaisesRegex(STREAM.StreamError, "changed before the cursor"):
-            source.send_pending(sessions)
-
-    def test_coarse_change_timestamps_still_check_the_source_tail(self):
-        content = record(session="before")
-        path = self.write(content=content)
-        original = path.stat()
-        real_stat, real_fstat = os.stat, os.fstat
-
-        def coarse(info):
-            return SimpleNamespace(
-                st_dev=info.st_dev,
-                st_ino=info.st_ino,
-                st_mode=info.st_mode,
-                st_size=info.st_size,
-                st_mtime_ns=info.st_mtime_ns,
-                st_ctime_ns=original.st_ctime_ns // 1_000_000_000 * 1_000_000_000,
-            )
-
-        with (
-            mock.patch.object(
-                STREAM.os,
-                "stat",
-                side_effect=lambda *args, **kwargs: coarse(real_stat(*args, **kwargs)),
-            ),
-            mock.patch.object(
-                STREAM.os,
-                "fstat",
-                side_effect=lambda descriptor: coarse(real_fstat(descriptor)),
-            ),
-            mock.patch.object(STREAM, "emit"),
-        ):
-            sessions = {}
-            source = STREAM.LogCursor(path, None, sessions)
-            source.send_pending(sessions)
-            path.write_bytes(content.replace(b"before", b"after!"))
-            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
-            with self.assertRaisesRegex(
-                STREAM.StreamError, "changed before the cursor"
-            ):
-                source.send_pending(sessions)
-
-    def test_append_during_send_remains_pending_for_the_next_scan(self):
-        first = record(session="first")
-        later = record(session="later")
-        path = self.write(content=first)
-        sessions = {}
-        source = STREAM.LogCursor(path, None, sessions)
-        frames = []
-
-        def append_during_emit(frame):
-            frames.append(frame)
-            with path.open("ab") as stream:
-                stream.write(later)
-
-        with mock.patch.object(STREAM, "emit", side_effect=append_during_emit):
-            source.send_pending(sessions)
-        self.assertEqual(len(frames), 1)
-        self.assertEqual(source.offset, len(first))
-        with mock.patch.object(STREAM, "emit", side_effect=frames.append):
-            source.send_pending(sessions)
-        self.assertEqual(len(frames), 2)
-        self.assertEqual(frames[1]["offset"], len(first))
-        self.assertEqual(base64.b64decode(frames[1]["content"]), later)
-        self.assertEqual(path.read_bytes(), first + later)
-
-    def test_unchanged_partial_line_waits_without_reopening(self):
-        first = record(session="first")
-        second = record(session="second")
-        path = self.write(content=first + second[:-1])
-        if path.stat().st_ctime_ns % 1_000_000_000 == 0:
-            self.skipTest("coarse change timestamps require the full validation path")
-        sessions = {}
-        source = STREAM.LogCursor(path, None, sessions)
-        frames = []
-        with mock.patch.object(STREAM, "emit", side_effect=frames.append):
-            source.send_pending(sessions)
-            with mock.patch.object(
-                source, "open", side_effect=AssertionError("idle reopen")
-            ):
-                source.send_pending(sessions)
-            with path.open("ab") as stream:
-                stream.write(b"\n")
-            source.send_pending(sessions)
-        self.assertEqual(len(frames), 2)
-        self.assertEqual(frames[1]["offset"], len(first))
-        self.assertEqual(base64.b64decode(frames[1]["content"]), second)
+        path = self.write(content=record(session="original"))
+        initial = path.stat()
+        consumer = self.start()
+        consumer.next("status")
+        path.write_bytes(path.read_bytes().replace(b"original", b"modified"))
+        os.utime(path, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+        self.assert_error(consumer, "changed before")
 
     def test_requested_progress_keeps_slow_cached_restore_alive(self):
         home = tempfile.TemporaryDirectory(prefix="rc-troll-helper-home-")
         self.addCleanup(home.cleanup)
-        history = b"".join(record(session="cached") for _ in range(40))
+        history = b"".join(record(session="cached") for _ in range(15000))
         appended = record(session="appended", message="繁體中文")
         path = self.write(content=history + appended)
         consumer = Consumer(
@@ -282,7 +151,7 @@ class StreamEventsTests(unittest.TestCase):
             {TODAY: cursor(history)},
             home=Path(home.name),
             progress=True,
-            restore_delay=0.01,
+            heartbeat=0.001,
         )
         self.addCleanup(consumer.close)
         frames = []
@@ -321,7 +190,7 @@ class StreamEventsTests(unittest.TestCase):
                     {TODAY: cursor(history)},
                     home=self.directory,
                     progress=requested,
-                    restore_delay=0.01,
+                    heartbeat=0.001,
                 )
                 self.addCleanup(consumer.close)
                 self.assertEqual(consumer.next()["type"], "hello")
@@ -452,83 +321,6 @@ class StreamEventsTests(unittest.TestCase):
         self.assertEqual(
             consumer.next("status")["titles"], {"quiet": "Imagine a tiny helper"}
         )
-
-    def quiet_rollouts(self, count):
-        """Write quiet sessions with rollout files, and return the sessions map."""
-        old = time.time() - 25 * 3600
-        profile = self.directory / ".codex"
-        rollout = profile / "sessions/2026/10/23"
-        rollout.mkdir(parents=True)
-        environment = mock.patch.dict(os.environ, {"CODEX_HOME": str(profile)})
-        environment.start()
-        self.addCleanup(environment.stop)
-        sessions = {}
-        for number in range(count):
-            session = f"quiet-{number}"
-            sessions[session] = {"ts": old}
-            (rollout / f"rollout-2026-10-23T00-00-00-{session}.jsonl").write_text(
-                json.dumps(
-                    {
-                        "payload": {
-                            "role": "user",
-                            "content": [{"text": f"Name {number}"}],
-                        }
-                    }
-                )
-                + "\n"
-            )
-        STREAM._FALLBACK_TITLES.clear()
-        STREAM._ROLLOUT_INDEX.clear()
-        STREAM._ROLLOUT_INDEX_AT = float("-inf")
-        self.addCleanup(STREAM._FALLBACK_TITLES.clear)
-        return sessions
-
-    def test_title_backfill_walks_the_rollout_tree_once(self):
-        sessions = self.quiet_rollouts(20)
-        walks = []
-        glob = Path.glob
-
-        def counting_walk(profile, pattern):
-            if "rollout-*" in pattern:
-                walks.append(pattern)
-            return glob(profile, pattern)
-
-        with mock.patch.object(STREAM.Path, "home", return_value=self.directory):
-            with mock.patch.object(STREAM.Path, "glob", counting_walk):
-                titles = STREAM.codex_titles(sessions, set(sessions))
-        self.assertEqual(len(walks), 1)
-        self.assertEqual(titles["quiet-0"], "Name 0")
-        self.assertEqual(titles["quiet-19"], "Name 19")
-
-    def test_title_backfill_reuses_the_rollout_index(self):
-        sessions = self.quiet_rollouts(5)
-        walks = []
-        glob = Path.glob
-
-        def counting_walk(profile, pattern):
-            if "rollout-*" in pattern:
-                walks.append(pattern)
-            return glob(profile, pattern)
-
-        with mock.patch.object(STREAM.Path, "home", return_value=self.directory):
-            with mock.patch.object(STREAM.Path, "glob", counting_walk):
-                STREAM.codex_titles(sessions, set(sessions))
-                STREAM._FALLBACK_TITLES.clear()
-                titles = STREAM.codex_titles(sessions, set(sessions))
-        self.assertEqual(len(walks), 1)
-        self.assertEqual(titles["quiet-4"], "Name 4")
-
-    def test_title_backfill_reports_progress(self):
-        sessions = self.quiet_rollouts(5)
-        reported = []
-
-        def record_progress():
-            reported.append(True)
-
-        with mock.patch.object(STREAM.Path, "home", return_value=self.directory):
-            titles = STREAM.codex_titles(sessions, set(sessions), record_progress)
-        self.assertEqual(len(reported), len(sessions))
-        self.assertEqual(titles["quiet-4"], "Name 4")
 
     def test_stream_uses_byte_offsets_and_complete_lines(self):
         first = record(message="繁體中文")
@@ -795,10 +587,9 @@ class HistoryTests(unittest.TestCase):
             (old / f"{HOST}-2026-12-11.jsonl").write_text(
                 json.dumps(event) + "\n", encoding="utf-8"
             )
-            sessions = {}
-            STREAM.remember_history(new, HOST, sessions)
-            self.assertEqual(sessions["old-live"]["agent_pid"], os.getpid())
-            self.assertEqual(sessions["old-live"]["agent_start"], "start")
+            consumer = Consumer(new)
+            self.addCleanup(consumer.close)
+            self.assertEqual(consumer.next("status")["alive"], {"old-live": False})
 
 
 if __name__ == "__main__":

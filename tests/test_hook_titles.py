@@ -4,12 +4,16 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks/rc-troll-hook.sh"
+HOOK = Path(
+    os.environ.get(
+        "RC_TROLL_TEST_BINARY",
+        Path(__file__).resolve().parents[1] / "target/debug/rc-troll",
+    )
+)
 SESSION = "01a1456c-85a3-7312-b94d-5a38b040104f"
 
 
@@ -53,7 +57,7 @@ class HookTitleTests(unittest.TestCase):
         payload = {"hook_event_name": kind, "session_id": SESSION, "cwd": "/probe"}
         payload.update(fields)
         result = subprocess.run(
-            [str(HOOK), agent],
+            [str(HOOK), "hook", agent],
             input=json.dumps(payload),
             capture_output=True,
             text=True,
@@ -241,33 +245,11 @@ class HookTitleTests(unittest.TestCase):
         self.assert_record(records, "Parent name")
         self.assertEqual(records[-1]["agent_id"], "child")
 
-    def test_index_read_failure_retries_event_without_index(self):
-        real_jq = shutil.which("jq")
-        self.assertIsNotNone(real_jq)
-        self.index([{"id": SESSION, "thread_name": "Indexed name"}])
-        binaries = self.directory / "bin"
-        binaries.mkdir()
-        marker = self.directory / "jq-failed"
-        stub = binaries / "jq"
-        stub.write_text(
-            "#!/bin/sh\n"
-            'case " $* " in\n'
-            "  *session_index.jsonl*)\n"
-            f'    if [ ! -e "{marker}" ]; then\n'
-            f'      : > "{marker}"\n'
-            "      exit 1\n"
-            "    fi\n"
-            "    ;;\n"
-            "esac\n"
-            f'exec "{real_jq}" "$@"\n'
-        )
-        stub.chmod(0o755)
-        self.environment["PATH"] = str(binaries) + os.pathsep + self.environment["PATH"]
-        records = self.hook()
-        self.assertTrue(
-            marker.exists(), "fixture never triggers the indexed jq failure"
-        )
-        self.assert_record(records, None)
+    def test_invalid_utf8_in_index_preserves_previous_name(self):
+        index = self.index([{"id": SESSION, "thread_name": "Available"}])
+        with index.open("ab") as stream:
+            stream.write(b"\xff\n")
+        self.assert_record(self.hook(), "Available")
 
 
 if __name__ == "__main__":

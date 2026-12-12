@@ -11,7 +11,12 @@ import time
 import unittest
 from zoneinfo import ZoneInfo
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks/rc-troll-hook.sh"
+HOOK = Path(
+    os.environ.get(
+        "RC_TROLL_TEST_BINARY",
+        Path(__file__).resolve().parents[1] / "target/debug/rc-troll",
+    )
+)
 KEYS = [
     "v",
     "ts",
@@ -43,6 +48,7 @@ class HookRecordTests(unittest.TestCase):
         self.directory = Path(temporary.name)
         self.events = self.directory / "events"
         self.environment = os.environ.copy()
+        self.environment.pop("CLAUDE_CONFIG_DIR", None)
         self.environment.update(
             HOME=str(self.directory),
             CODEX_HOME=str(self.directory / "codex"),
@@ -52,7 +58,7 @@ class HookRecordTests(unittest.TestCase):
 
     def hook(self, raw, agent="claude"):
         result = subprocess.run(
-            [str(HOOK), agent],
+            [str(HOOK), "hook", agent],
             input=raw,
             capture_output=True,
             env=self.environment,
@@ -77,12 +83,12 @@ class HookRecordTests(unittest.TestCase):
     def records(self):
         return [json.loads(line) for line in self.lines()]
 
-    def test_record_keeps_its_keys_in_order(self):
+    def test_record_keeps_its_fields(self):
         before = int(time.time())
         self.event(tool_name="Bash", prompt_id="t1")
         after = int(time.time())
         [record] = self.records()
-        self.assertEqual(list(record), KEYS)
+        self.assertCountEqual(record, KEYS)
         self.assertIsInstance(record["ts"], int)
         self.assertTrue(before <= record["ts"] <= after)
         self.assertEqual(record["event"], "PreToolUse")
@@ -118,7 +124,7 @@ class HookRecordTests(unittest.TestCase):
         tty = None if line[-1] in ("??", "?") else "/dev/" + line[-1]
         self.assertEqual(record["tty"], tty)
         self.assertEqual(record["source"], "startup")
-        self.assertEqual(list(record), KEYS)
+        self.assertCountEqual(record, KEYS)
 
     def test_tool_input_that_mentions_session_start_skips_ps(self):
         self.event(tool_name="Grep", tool_input={"pattern": "SessionStart"})

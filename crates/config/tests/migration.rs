@@ -129,7 +129,7 @@ tmux="/opt/test/tmux"
     assert_eq!(routes["office"].tab, "Remote window");
     assert_eq!(
         routes["lab"].events.last().unwrap(),
-        "python3 .local/state/rc-troll/bin/stream-events.py"
+        ".local/state/rc-troll/bin/rc-troll stream"
     );
 }
 
@@ -200,4 +200,28 @@ fn legacy_route_with_local_tmux_fallback_keeps_its_navigation_behavior() {
     assert!(!config.remote[0].shorthand);
     assert_eq!(config.routes()["office"].events, ["legacy-stream"]);
     assert!(config.routes()["office"].tmux.is_empty());
+}
+
+#[test]
+fn upgrades_only_the_old_default_stream_command() {
+    let f = Setup::new();
+    fs::write(
+        &f.server,
+        r#"
+[routes.first]
+events=["ssh","one","python3 .local/state/rc-troll/bin/stream-events.py"]
+[routes.custom]
+events=["ssh","two","python3 /other/stream-events.py"]
+"#,
+    )
+    .unwrap();
+    let routes = Config::load(Some(&f.server)).unwrap().routes();
+    assert_eq!(
+        routes["first"].events[2],
+        ".local/state/rc-troll/bin/rc-troll stream"
+    );
+    assert_eq!(
+        routes["custom"].events[2],
+        "python3 /other/stream-events.py"
+    );
 }
