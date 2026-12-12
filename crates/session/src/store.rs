@@ -1,0 +1,439 @@
+use crate::{Event, Position, Session, State, receipt_covers};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+
+/// One live row from the discovery. The store merges it with the event session.
+#[derive(Clone, Default, Debug)]
+pub struct LiveRow {
+    pub history: Option<Session>,
+    pub connection: String,
+    pub session_id: String,
+    pub runtime: String,
+    pub profile: String,
+    pub title: String,
+    pub status: String,
+    pub status_detail: String,
+    pub dot_state: String,
+    pub needs_input: bool,
+    pub status_official: bool,
+    pub status_updated_at: Option<i64>,
+    pub seen: String,
+    pub cwd: String,
+    pub pane_id: String,
+    pub tmux_target: String,
+    pub agent_pid: i32,
+    pub transcript_path: String,
+    pub started_at: Option<i64>,
+    pub updated_at: Option<i64>,
+    pub config_dir: String,
+    pub host: String,
+    pub ssh: String,
+    pub codex_thread_verified: bool,
+}
+impl LiveRow {
+    pub fn matches_event(&self, session: &Session) -> bool {
+        (self.runtime.is_empty() || session.agent.is_empty() || session.agent == self.runtime)
+            && session
+                .pid
+                .is_none_or(|pid| self.agent_pid <= 0 || pid == self.agent_pid)
+    }
+    pub fn activity_ms(&self) -> Option<i64> {
+        self.updated_at.max(self.status_updated_at)
+    }
+    pub fn newer_status_than(&self, hook_seconds: i64) -> bool {
+        self.status_official
+            && self
+                .status_updated_at
+                .is_some_and(|ts| ts > hook_seconds.saturating_mul(1000).saturating_add(1500))
+    }
+    pub fn dot(&self) -> &str {
+        if !self.dot_state.is_empty() {
+            return &self.dot_state;
+        }
+        match self.status.as_str() {
+            "needs_you" => "attention",
+            "busy" => "working",
+            "idle" => "ready",
+            _ => "unknown",
+        }
+    }
+    pub fn public(&self) -> Value {
+        json!({"id":self.session_id,"runtime":self.runtime,"profile":self.profile,"title":self.title,
+            "status":self.status,"statusDetail":self.status_detail,"dotState":self.dot(),"needsInput":self.needs_input,"cwd":self.cwd,"paneId":self.pane_id,
+            "tmuxTarget":self.tmux_target,"startedAt":self.started_at,"updatedAt":self.updated_at,
+            "hasTranscript":!self.transcript_path.is_empty(),"host":self.host})
+    }
+}
+/// The one acknowledgement and dismissal record, keyed by "host/id".
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Memory {
+    pub dismissed: BTreeMap<String, i64>,
+    pub acknowledged: BTreeMap<String, i64>,
+    pub dismissed_positions: BTreeMap<String, Position>,
+    pub acknowledged_positions: BTreeMap<String, Position>,
+}
+
+impl Memory {
+    fn parts(&self, dismiss: bool) -> (&BTreeMap<String, i64>, &BTreeMap<String, Position>) {
+        if dismiss {
+            (&self.dismissed, &self.dismissed_positions)
+        } else {
+            (&self.acknowledged, &self.acknowledged_positions)
+        }
+    }
+
+    pub fn covered(&self, key: &str, session: &Session, dismiss: bool) -> bool {
+        let (times, positions) = self.parts(dismiss);
+        receipt_covers(
+            times.get(key).copied(),
+            positions.get(key),
+            if session.ask_position.is_some() {
+                session.asked
+            } else {
+                session.last
+            },
+            session.ask_position.as_ref().map(Position::parts),
+        )
+    }
+
+    pub fn invalidate(&mut self, host: &str, file: &str) {
+        let prefix = format!("{host}/");
+        for (times, positions) in [
+            (&mut self.dismissed, &mut self.dismissed_positions),
+            (&mut self.acknowledged, &mut self.acknowledged_positions),
+        ] {
+            positions.retain(|key, pos| {
+                if key.starts_with(&prefix) && pos.file == file {
+                    times.remove(key);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
+    pub fn import(&mut self, other: &Self, source: &str, host: &str) {
+        for dismiss in [false, true] {
+            let (times, positions) = other.parts(dismiss);
+            for (key, time) in times {
+                if let Some((name, id)) = key.split_once('/')
+                    && name == source
+                {
+                    self.mark(&format!("{host}/{id}"), *time, positions.get(key), dismiss);
+                }
+            }
+        }
+    }
+
+    pub fn covered_at(&self, key: &str, asked: i64, dismiss: bool) -> bool {
+        let (times, positions) = self.parts(dismiss);
+        receipt_covers(times.get(key).copied(), positions.get(key), asked, None)
+    }
+
+    pub fn mark(&mut self, key: &str, time: i64, pos: Option<&Position>, dismiss: bool) {
+        let (times, positions) = if dismiss {
+            (&mut self.dismissed, &mut self.dismissed_positions)
+        } else {
+            (&mut self.acknowledged, &mut self.acknowledged_positions)
+        };
+        let timestamp = times.entry(key.into()).or_default();
+        *timestamp = (*timestamp).max(time);
+        if let Some(p) = pos
+            && positions.get(key).is_none_or(|old| old < p)
+        {
+            positions.insert(key.into(), p.clone());
+        }
+    }
+}
+
+pub enum Action {
+    Event(String, Box<Event>, Position),
+    Live(String, Vec<LiveRow>),
+    Connection(String, String),
+    Ack(String, i64, Option<Position>),
+    Dismiss(String, i64, Option<Position>),
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Store {
+    pub local: String,
+    pub sessions: BTreeMap<String, Session>,
+    #[serde(skip)]
+    pub live: BTreeMap<String, LiveRow>,
+    #[serde(skip)]
+    pub connections: BTreeMap<String, String>,
+    pub memory: Memory,
+    pub cursors: BTreeMap<String, Position>,
+    pub files: BTreeMap<String, FileCursor>,
+}
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
+pub struct FileCursor {
+    pub inode: u64,
+    pub size: u64,
+    pub modified: (i64, i64),
+    pub offset: u64,
+    pub records: u64,
+    pub clean: bool,
+}
+
+pub struct Visible<'a> {
+    pub host: &'a str,
+    pub id: &'a str,
+    pub session: &'a Session,
+    pub live: Option<&'a LiveRow>,
+    pub connection: Option<&'a String>,
+    pub ack: bool,
+}
+
+impl Store {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        match fs::read(path) {
+            Ok(data) => serde_json::from_slice(&data).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let parent = path.parent().unwrap_or(Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(&serde_json::to_vec(self)?)?;
+        temp.as_file().sync_all()?;
+        temp.persist(path).map_err(|e| e.error)?;
+        fs::File::open(parent)?.sync_all()
+    }
+
+    pub fn reduce(&mut self, action: Action) {
+        match action {
+            Action::Event(host, event, position) => {
+                let event = *event;
+                let Some(id) = event.session.clone().filter(|id| !id.is_empty()) else {
+                    return;
+                };
+                let key = format!("{host}/{id}");
+                let cursor = self.cursors.entry(host).or_insert_with(|| position.clone());
+                if *cursor < position {
+                    *cursor = position.clone();
+                }
+                if event.event == "Acknowledged" {
+                    if let (Some(file), Some(offset)) = (event.file, event.offset)
+                        && !file.is_empty()
+                        && !file.contains(['/', '\\'])
+                        && offset > 0
+                    {
+                        self.memory
+                            .mark(&key, event.ts, Some(&Position { file, offset }), false);
+                    }
+                    return;
+                }
+                if (event.event == "RunEnd"
+                    || event.agent_id.as_deref().is_some_and(|s| !s.is_empty()))
+                    && !self.sessions.contains_key(&key)
+                {
+                    return;
+                }
+                self.sessions.entry(key).or_default().apply(event, position);
+            }
+            Action::Live(host, rows) => {
+                // A successful discovery is a replacement, including an empty result.
+                self.live
+                    .retain(|key, _| key.split_once('/').is_none_or(|(name, _)| name != host));
+                for row in rows {
+                    let key = format!("{host}/{}", row.session_id);
+                    let session = self.sessions.entry(key.clone()).or_default();
+                    // The event phase is needed for the next event, even while the
+                    // live process supplies a different presentation state.
+                    if session.position.is_none() {
+                        session.agent.clone_from(&row.runtime);
+                        session.cwd.clone_from(&row.cwd);
+                        session.launch.clone_from(&row.cwd);
+                        session.title.clone_from(&row.title);
+                        session.pane.clone_from(&row.pane_id);
+                        session.pid = (row.agent_pid > 0).then_some(row.agent_pid);
+                        session.last = row.updated_at.unwrap_or(0) / 1000;
+                        session.state = live_state(&row);
+                    }
+                    self.live.insert(key, row);
+                }
+                self.sessions
+                    .retain(|key, s| s.position.is_some() || self.live.contains_key(key));
+            }
+            Action::Connection(host, status) => {
+                self.connections.insert(host, status);
+            }
+            Action::Ack(key, at, pos) => self.memory.mark(&key, at, pos.as_ref(), false),
+            Action::Dismiss(key, at, pos) => self.memory.mark(&key, at, pos.as_ref(), true),
+        }
+    }
+
+    pub fn visible(&self, now: i64) -> Vec<Visible<'_>> {
+        let mut rows = Vec::new();
+        for (key, session) in &self.sessions {
+            let Some((host, id)) = key.split_once('/') else {
+                continue;
+            };
+            let live = self.live.get(key);
+            if session.terminated && live.is_none_or(|row| row.matches_event(session)) {
+                continue;
+            }
+            if live.is_none()
+                && (session.position.is_none()
+                    || !session.visible(now)
+                    || (session.pid.is_some() && session.alive != Some(true)))
+            {
+                continue;
+            }
+            let covered = |dismiss| {
+                if let Some(row) = live
+                    && (session.position.is_none()
+                        || row.newer_status_than(session.phase_time())
+                        || !row.matches_event(session))
+                {
+                    let (times, _) = self.memory.parts(dismiss);
+                    return times
+                        .get(key)
+                        .is_some_and(|t| *t >= row.activity_ms().unwrap_or_default() / 1000);
+                }
+                self.memory.covered(key, session, dismiss)
+            };
+            if covered(true) {
+                continue;
+            }
+            rows.push(Visible {
+                host,
+                id,
+                session,
+                live,
+                connection: self.connections.get(host),
+                ack: covered(false),
+            });
+        }
+        rows
+    }
+}
+
+fn live_state(row: &LiveRow) -> State {
+    if row.needs_input || row.status == "needs_you" {
+        State::Waiting
+    } else if row.status == "busy" {
+        State::Running
+    } else {
+        State::Idle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live(id: &str, status: &str, needs: bool) -> LiveRow {
+        LiveRow {
+            host: "office".into(),
+            session_id: id.into(),
+            runtime: "claude".into(),
+            title: "Live title".into(),
+            status: status.into(),
+            needs_input: needs,
+            cwd: "/tmp/work".into(),
+            pane_id: "%1".into(),
+            updated_at: Some(1_000_000),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn live_only_session_is_visible() {
+        let mut store = Store {
+            local: "laptop".into(),
+            ..Default::default()
+        };
+        store.reduce(Action::Live(
+            "office".into(),
+            vec![live("a", "busy", false)],
+        ));
+        let rows = store.visible(1_000_001);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].host, "office");
+        assert_eq!(rows[0].session.state, State::Running);
+        assert!(rows[0].live.is_some());
+    }
+
+    #[test]
+    fn live_status_overlays_logged_title_without_mutating_history() {
+        let mut store = Store {
+            local: "laptop".into(),
+            ..Default::default()
+        };
+        let event: Event = serde_json::from_str(
+            r#"{"ts":1000,"event":"Stop","session":"a","title":"Event title","cwd":"/tmp/event"}"#,
+        )
+        .unwrap();
+        store.reduce(Action::Event(
+            "laptop".into(),
+            Box::new(event),
+            Position {
+                file: "x".into(),
+                offset: 1,
+            },
+        ));
+        store.reduce(Action::Live(
+            "laptop".into(),
+            vec![live("a", "busy", false)],
+        ));
+        let rows = store.visible(1_000_001);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].live.unwrap().status, "busy");
+        assert_eq!(rows[0].session.state, State::Idle);
+        assert_eq!(rows[0].session.title, "Event title");
+    }
+
+    #[test]
+    fn dismissed_session_is_hidden() {
+        let mut store = Store {
+            local: "laptop".into(),
+            ..Default::default()
+        };
+        store.reduce(Action::Live(
+            "laptop".into(),
+            vec![live("a", "busy", false)],
+        ));
+        store.reduce(Action::Dismiss("laptop/a".into(), 1_000_001, None));
+        assert!(store.visible(1_000_002).is_empty());
+    }
+
+    #[test]
+    fn checkpoint_round_trip() {
+        let mut store = Store {
+            local: "laptop".into(),
+            ..Default::default()
+        };
+        store.reduce(Action::Live(
+            "laptop".into(),
+            vec![live("a", "busy", false)],
+        ));
+        store.reduce(Action::Ack("laptop/a".into(), 1_000_001, None));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        store.save(&path).unwrap();
+        let mut restored = Store::load(&path).unwrap();
+        assert!(restored.visible(1_000_002).is_empty());
+        restored.reduce(Action::Live(
+            "laptop".into(),
+            vec![live("a", "idle", false)],
+        ));
+        let rows = restored.visible(1_000_002);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].ack);
+    }
+}

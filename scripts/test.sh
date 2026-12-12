@@ -4,7 +4,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-HOOK="$HERE/hooks/agent-stat-hook.sh"
+HOOK="$HERE/hooks/rc-troll-hook.sh"
 
 # Guard every deployed script before anything else. One implementation, in a
 # script, because the commit hook runs the same rule.
@@ -18,18 +18,18 @@ bash "$HERE/scripts/guard-hooks.sh"
 PROBE="$(mktemp -d)"
 mkdir -p "$PROBE/hosts"
 printf '%s' '{"hook_event_name":"PreToolUse","session_id":"p1","agent_id":"a1","cwd":"/w","tool_name":"Bash"}' \
-    | AGENT_STAT_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
 if [ -n "$(ls -A "$PROBE/hosts" 2>/dev/null)" ]; then
     echo "  FAIL: the hook wrote a record for a subagent tool call"
     rm -r "$PROBE"
     exit 1
 fi
 printf '%s' '{"hook_event_name":"SubagentStart","session_id":"p1","agent_id":"a1","cwd":"/w"}' \
-    | AGENT_STAT_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
 printf '%s' '{"hook_event_name":"SessionStart","session_id":"p1","cwd":"/w","session_title":"Builder Workshop"}' \
-    | AGENT_STAT_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
 printf '%s' '{"hook_event_name":"PreToolUse","session_id":"p1","cwd":"/w","tool_name":"Bash"}' \
-    | AGENT_STAT_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
 grep -q '"title":"Builder Workshop"' "$PROBE"/hosts/*.jsonl 2>/dev/null || {
     echo "  FAIL: the hook dropped the name Claude Code gives the session"
     exit 1
@@ -59,7 +59,7 @@ rm -r "$PROBE"
 PROBE="$(mktemp -d)"
 mkdir -p "$PROBE/hosts"
 printf '%s' '{"hook_event_name":"SessionStart","session_id":"t1","cwd":"/w"}' \
-    | AGENT_STAT_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID=1 "$HOOK" claude
 grep -q '"tty":null' "$PROBE"/hosts/*.jsonl 2>/dev/null || {
     echo "  FAIL: a process with no terminal recorded a tty"
     cat "$PROBE"/hosts/*.jsonl
@@ -95,7 +95,7 @@ case "$EXPECTED_TTY" in
         ;;
 esac
 printf '%s' '{"hook_event_name":"SessionStart","session_id":"t2","cwd":"/w"}' \
-    | AGENT_STAT_DIR="$PROBE" AGENT_HOOK_AGENT_PID="$WITH_TTY" "$HOOK" claude
+    | RC_TROLL_DIR="$PROBE" AGENT_HOOK_AGENT_PID="$WITH_TTY" "$HOOK" claude
 stop_tty_holder
 grep -q "\"tty\":\"/dev/$EXPECTED_TTY\"" "$PROBE"/hosts/*.jsonl 2>/dev/null || {
     echo "  FAIL: a process on /dev/$EXPECTED_TTY did not record that tty"
@@ -117,6 +117,28 @@ else
 fi
 
 echo
-cargo test --locked --manifest-path "$HERE/Cargo.toml" --workspace --exclude agent-stat-tmux
+cargo test --locked --manifest-path "$HERE/Cargo.toml" --workspace --exclude rc-troll-tmux
 echo "building the app"
 "$HERE/build.sh"
+
+# Exercise a *deployed* copy from the signed app. A binary extracted from
+# Contents/MacOS can pass all the in-tree tests yet be killed outside its bundle.
+python3 - "$HERE/.build/Remote Come Troll.app" <<'PY'
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as temp:
+    home = Path(temp)
+    env = dict(HOME=temp, PATH="/usr/bin:/bin:/usr/sbin:/sbin")
+    app = Path(sys.argv[1]) / "Contents"
+    report = json.loads(subprocess.check_output(
+        [app / "MacOS/rc-troll", "setup", "--apply", "--json"], env=env, cwd=home))
+    assert all(report[k] for k in ("marketplace", "runtime", "stream"))
+    state = home / ".local/state/rc-troll"
+    binary = state / "bin/rc-troll"
+    assert binary.read_bytes() == (app / "Helpers/rc-troll-deploy").read_bytes()
+    subprocess.run(["codesign", "--verify", "--strict", binary], check=True)
+    subprocess.run([binary, "hook", "auto"], input=b'{"hook_event_name":"Stop","session_id":"test"}',
+                   env=env, cwd=home, check=True, stdout=subprocess.PIPE)
+    assert list((state / "hosts").glob("*.jsonl"))
+    print("Verified standalone signature and native hook from the signed app.")
+PY

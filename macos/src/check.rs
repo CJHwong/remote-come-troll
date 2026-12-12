@@ -19,6 +19,7 @@ fn button(root: &NSView, action: Sel) -> Option<Retained<NSButton>> {
 }
 fn click(c: &Controller, action: Sel) {
     let root = c.state().panel.contentView().expect("content view");
+    // SAFETY: Check clicks run on the main thread; the button is in the panel and implements this action.
     unsafe {
         button(&root, action)
             .expect("panel action")
@@ -49,13 +50,15 @@ fn check_icon(c: &Controller) {
     let (tx, rx) = mpsc::channel();
     let _observer = status_icon::ScreenNotifications::watch(c.mtm(), tx);
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
-    // Workspace notifications posted to this process-local center only exercise this check.
+    // SAFETY: AppKit exports these notification names as immutable framework constants.
+    // Posted to this process-local center, they only exercise this check.
     for (name, expected) in unsafe {
         [
             (NSWorkspaceScreensDidSleepNotification, false),
             (NSWorkspaceScreensDidWakeNotification, true),
         ]
     } {
+        // SAFETY: The name is a live AppKit constant and the object may be nil.
         unsafe {
             center.postNotificationName_object(name, None);
         }
@@ -63,7 +66,7 @@ fn check_icon(c: &Controller) {
     }
 }
 pub(super) fn isolated_options() -> Result<MenuOptions, String> {
-    let dir = std::env::var("AGENT_STAT_CHECK_DIR").map_err(|_| "use Try.command --check")?;
+    let dir = std::env::var("RC_TROLL_CHECK_DIR").map_err(|_| "use Try.command --check")?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     Ok(MenuOptions {
         host: "127.0.0.1".into(),
@@ -124,19 +127,24 @@ fn check_server_ownership(options: MenuOptions) -> Result<(), String> {
     owner.start()?;
     owner.shutdown();
     assert_eq!(observer.status()?, Status::Off);
-    click_menu(Status::Off, "Start server");
+    click_menu(Status::Off, "Start Server");
     wait_server(&mut observer, Status::External)?;
-    click_menu(Status::Owned, "Stop server");
+    click_menu(Status::Owned, "Stop Server");
     wait_server(&mut observer, Status::Off)?;
     on_main(|c| {
         let external = c.build_menu(Status::External);
         let edit = external
-            .itemWithTitle(&NSString::from_str("Open config file"))
+            .itemWithTitle(&NSString::from_str("Settings…"))
             .expect("config menu item");
-        assert_eq!(edit.action(), Some(sel!(openConfig:)));
-        assert!(external.indexOfItemWithTitle(&NSString::from_str("Open web console")) >= 0);
+        assert_eq!(edit.action(), Some(sel!(openSettings:)));
+        assert!(external.indexOfItemWithTitle(&NSString::from_str("Open config file")) < 0);
+        external.performActionForItemAtIndex(
+            external.indexOfItemWithTitle(&NSString::from_str("Settings…")),
+        );
+        preferences::check(c);
+        assert!(external.indexOfItemWithTitle(&NSString::from_str("Open Web Console")) >= 0);
         assert_eq!(
-            external.indexOfItemWithTitle(&NSString::from_str("Stop server")),
+            external.indexOfItemWithTitle(&NSString::from_str("Stop Server")),
             -1
         );
     });
@@ -158,7 +166,7 @@ fn check_reload(options: &MenuOptions) -> Result<(), String> {
     use std::{fs, path::Path};
     let path = options.config.as_deref().ok_or("missing check config")?;
     let root =
-        Path::new(&std::env::var("AGENT_STAT_CHECK_DIR").map_err(|e| e.to_string())?).to_owned();
+        Path::new(&std::env::var("RC_TROLL_CHECK_DIR").map_err(|e| e.to_string())?).to_owned();
     if path.parent() != Some(root.as_path()) {
         return Err("using a non-fixture config during check".into());
     }
@@ -222,7 +230,12 @@ fn check_reload(options: &MenuOptions) -> Result<(), String> {
     }
     save(&source)?;
     until(
-        || tab().is_none() && unsafe { libc::kill(pid, 0) } < 0,
+        || {
+            tab().is_none() && {
+                // SAFETY: The PID belongs to the event stream this check started; signal 0 only probes it.
+                (unsafe { libc::kill(pid, 0) }) < 0
+            }
+        },
         "removed event stream",
     )?;
     fs::remove_file(pidfile).map_err(|e| e.to_string())?;
@@ -231,8 +244,8 @@ fn check_reload(options: &MenuOptions) -> Result<(), String> {
     }
     let other = root.join("next-event-root");
     let change_root = source.replace(
-        &format!("agentstat_dir = \"{}\"", root.display()),
-        &format!("agentstat_dir = \"{}\"", other.display()),
+        &format!("state_dir = \"{}\"", root.display()),
+        &format!("state_dir = \"{}\"", other.display()),
     );
     save(&change_root)?;
     until(
@@ -244,15 +257,26 @@ fn check_reload(options: &MenuOptions) -> Result<(), String> {
         || crate::settings().is_some_and(|settings| settings.events == root),
         "event directory restoration",
     )?;
+    until(
+        || {
+            !other.join(".state.lock").exists()
+                || std::fs::File::open(other.join(".state.lock"))
+                    .is_ok_and(|f| f.try_lock().is_ok())
+        },
+        "checkpoint unlock",
+    )?;
+    if other.join(".state.lock").exists() {
+        fs::remove_file(other.join(".state.lock")).map_err(|e| e.to_string())?;
+    }
     fs::remove_dir(other).map_err(|e| e.to_string())?;
     println!("Verified atomic config saves, invalid-edit recovery and retained stream PID.");
     Ok(())
 }
 pub fn run(options: MenuOptions) {
-    let dir = std::env::var("AGENT_STAT_CHECK_DIR").expect("use Try.command --check");
-    assert_eq!(std::env::var("AGENT_STAT_DIR").as_deref(), Ok(dir.as_str()));
+    let dir = std::env::var("RC_TROLL_CHECK_DIR").expect("use Try.command --check");
+    assert_eq!(std::env::var("RC_TROLL_DIR").as_deref(), Ok(dir.as_str()));
     assert_eq!(
-        std::env::var("AGENT_STAT_MEMORY").unwrap(),
+        std::env::var("RC_TROLL_MEMORY").unwrap(),
         format!("{dir}/memory.json")
     );
     thread::spawn(move || {
@@ -290,8 +314,10 @@ fn advance(c: &Controller, _: usize) {
     };
     PHASE.with(|phase| match phase.get() {
         0 if count == 1 && attention == 1 => {
+            c.open();phase.set(3);
+        }
+        3 if s.panel.isVisible()=>{
             check_icon(c);
-            c.open();
             assert!(s.panel.isVisible() && !s.panel.isKeyWindow());
             assert_eq!(s.panel.frame().size.width,WIDTH);
             view::check_row_text(c.mtm(), c, &s.snapshot.borrow().as_ref().unwrap().groups[0].rows[0]);

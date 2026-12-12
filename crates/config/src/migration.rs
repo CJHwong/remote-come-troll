@@ -111,10 +111,10 @@ impl Migration {
         let routes_path = if let Some(path) = routes {
             path.to_owned()
         } else {
-            match env::var("AGENT_STAT_ROUTES").ok().filter(|p| !p.is_empty()) {
+            match env::var("RC_TROLL_ROUTES").ok().filter(|p| !p.is_empty()) {
                 Some(path) => super::expand(Path::new(&path))?,
                 None => PathBuf::from(env::var_os("HOME").ok_or("missing home directory")?)
-                    .join(".config/agent-stat/routes.json"),
+                    .join(".config/rc-troll/routes.json"),
             }
         };
         let dest = Input::read(destination, false)?;

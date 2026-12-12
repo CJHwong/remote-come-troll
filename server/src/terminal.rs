@@ -32,6 +32,7 @@ pub struct Pane {
 }
 #[derive(Debug, Clone, Default)]
 pub struct Proc {
+    pub started: String,
     pub pid: i32,
     pub ppid: i32,
     pub stat: String,
@@ -97,7 +98,11 @@ pub async fn list_panes(host: &Host, binary: &str) -> Result<HashMap<String, Pan
 
 pub async fn process_table(host: &Host) -> Result<HashMap<i32, Proc>, String> {
     let ps = host
-        .run(&["ps", "-ax", "-o", "pid=,ppid=,stat=,comm="], None, 10)
+        .run(
+            &["ps", "-ax", "-o", "pid=,ppid=,stat=,lstart=,comm="],
+            None,
+            10,
+        )
         .await?;
     if !ps.status.success() {
         return Err(format!(
@@ -113,6 +118,7 @@ pub async fn process_table(host: &Host) -> Result<HashMap<i32, Proc>, String> {
                 pid: fields.next()?.parse().ok()?,
                 ppid: fields.next()?.parse().ok()?,
                 stat: fields.next()?.into(),
+                started: fields.by_ref().take(5).collect::<Vec<_>>().join(" "),
                 comm: fields.collect::<Vec<_>>().join(" "),
             };
             Some((proc.pid, proc))

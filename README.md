@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/agent-stat-icon.webp" width="96" height="96" alt="agent-stat icon: three terminal rows with status dots">
+  <img src="apps/phone/assets/logo.png" width="96" height="96" alt="Remote Come Troll">
 </p>
 
 <h1 align="center">Remote Come Troll</h1>
@@ -20,7 +20,7 @@ The `rc-troll` executable includes the macOS app, web server, tmux sidebar, and 
   </tr>
   <tr>
     <td valign="top" width="38%"><a href="docs/assets/macos-panel.png"><img src="docs/assets/macos-panel.png" width="380" alt="macOS panel with Claude Code and Codex sessions grouped under laptop and office"></a></td>
-    <td valign="top" width="62%"><a href="docs/assets/tmux-sidebar.png"><img src="docs/assets/tmux-sidebar.png" width="640" alt="tmux sidebar beside actual agent-stat test output"></a></td>
+    <td valign="top" width="62%"><a href="docs/assets/tmux-sidebar.png"><img src="docs/assets/tmux-sidebar.png" width="640" alt="tmux sidebar beside actual rc-troll test output"></a></td>
   </tr>
   <tr>
     <td>See session status across machines. Click a session to return to its work.</td>
@@ -37,7 +37,7 @@ The `rc-troll` executable includes the macOS app, web server, tmux sidebar, and 
 - **Use either interface.** The tmux sidebar works without the macOS app. Both read the same hook events.
 - **Share the renderer.** With `--shared`, enabled tmux windows use one renderer per server.
 
-The hooks write events and agent-stat reads them. It does not modify or wrap Claude Code or Codex.
+The hooks write events and rc-troll reads them. It does not modify or wrap Claude Code or Codex.
 
 ## Build and run the macOS app
 
@@ -49,13 +49,17 @@ Build and open the signed app from the repository root.
 open ".build/Remote Come Troll.app"
 ```
 
-Right-click the menu icon to start the server. Open the web interface on port 8787. Quit the app to stop a server it started. Use `rc-troll serve` for an independently managed server. Use **Connect** in the web interface to enable phone access.
+For existing installations, read the [cutover checklist](docs/cutover.md) before switching plugins or moving storage.
+
+The menu app tracks sessions even with the web server off. Right-click the icon and choose **Start Server** to open the web interface on port 8787. The menu and web share the same session list in one process. **Stop Server** leaves the menu running. The app remembers this choice per configuration. Choose **Connect Phone…** to control sharing, scan the pairing code or review devices.
+
+For a standalone server, run `rc-troll serve`. Only one process can write the session checkpoint for a given state directory. The app keeps seven calendar days of raw events. See [checkpoint and recovery](docs/how-it-works.md#checkpoint-and-recovery) for details.
 
 In the web console, open **Terminal** and click the output to type into the displayed pane. On a phone, tap **Keyboard** to type with the native keyboard. The toolbar provides Esc, Tab, arrows, Enter, and a one-shot Ctrl modifier. Paste inserts clipboard text without adding Enter. After a connection error, check the pane before typing again.
 
 ### Configuration
 
-The menu and server read `~/.config/remote-come-troll/config.toml`. Right-click the menu icon and select **Open config file** to edit it in the default text editor. Saving the file updates the running menu and server. Invalid settings keep the previous configuration active. Port changes take effect only after the new listener opens. Changing the sharing configuration can reconnect phone clients.
+The menu and server read `~/.config/remote-come-troll/config.toml`. Right-click the menu icon and select **Settings…**. The five sections cover launch and badge preferences, SSH machines, integrations, web and phone access, and advanced options. **Advanced → Open TOML** opens the underlying file. Saving the file updates the running menu and server. Invalid settings keep the previous configuration active. Port changes take effect only after the new listener opens. Changing the sharing configuration can reconnect phone clients.
 
 Local sessions work without a config file. To monitor a machine you already reach with `ssh office`, add its alias:
 
@@ -73,15 +77,21 @@ To import an existing server configuration, preview the migration first. Supply 
 
 Review the summary. Repeat with `--apply` to write the configuration. The import retains device identity paths and navigation routes. To test separately, pass an alternate `--config PATH` to migration, menu, and server commands.
 
-### Native hooks
+### Install the shared plugin
 
-Existing hooks continue to supply session events. To switch to native hooks, install the app in its permanent location first. Use the executable inside that bundle to preview the registration.
+Open **Settings → General → Guided Setup** or select a machine under **Integrations**. Open **Details** for each agent you use. Installation places a private recorder and the bundled marketplace on that machine and registers the same plugin through both clients’ marketplace commands. Review the commands in Codex with `/hooks` in each profile. Start a fresh Claude Code session or run `/reload-plugins`.
+
+The same operations are available from the executable inside the app. An inspection without `--apply` leaves the integrations unchanged.
 
 ```sh
-"/Applications/Remote Come Troll.app/Contents/MacOS/rc-troll" install-hooks
+rct="/Applications/Remote Come Troll.app/Contents/MacOS/rc-troll"
+"$rct" setup
+"$rct" setup --component claude --apply
+"$rct" setup --component codex --apply
+"$rct" setup --remote office
 ```
 
-Repeat with `--apply` to register the hook commands. The installer needs Python 3.11 or later. Each hook invocation executes native code. Events stay in `~/.local/state/agent-stat`. Orchestrators can report a completed run with `rc-troll run-end SESSION_ID`.
+The marketplace is `rc-troll`, with one plugin named `remote-come-troll`. Both clients use [the same manifest](plugins/remote-come-troll/.claude-plugin/plugin.json) and [hook definitions](plugins/remote-come-troll/hooks/hooks.json). The recorder and events live under `~/.local/state/rc-troll`. Each machine needs its own deployment. See [installation and migration](docs/guides.md#install-or-migrate-agent-integrations) before replacing older hooks. Orchestrators can report completion with `rc-troll run-end SESSION_ID`.
 
 ## Terminal interface
 

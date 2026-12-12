@@ -168,5 +168,5 @@ This pass does not measure total application processor use or memory use.
 ## Historical evidence
 
 The raw results and synthetic probes reside under the local state directory:
-`agent-stat/audits/2026-11-05-navigation/performance/`.
+`rc-troll/audits/2026-11-05-navigation/performance/`.
 These measurements describe the November 2026 Swift implementation.

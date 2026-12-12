@@ -58,14 +58,11 @@ impl RemoteConfig {
     }
     fn generated_route(&self) -> Route {
         // Relative to the SSH account's initial home directory.
-        let directory = self
-            .agentstat_dir
-            .strip_prefix("~/")
-            .unwrap_or(&self.agentstat_dir);
+        let directory = self.state_dir.strip_prefix("~/").unwrap_or(&self.state_dir);
         let directory = if directory == "~" { "." } else { directory };
         let helper = format!("{}/bin/stream-events.py", directory.trim_end_matches('/'));
         let mut events = format!("python3 {}", shell_word(&helper));
-        if directory != ".local/state/agent-stat" {
+        if directory != ".local/state/rc-troll" {
             events.push_str(" --directory ");
             events.push_str(&shell_word(directory));
         }

@@ -8,17 +8,27 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A shared Claude Code and Codex marketplace, a separately signed deployable copy of the recorder, and checkout-free SSH setup.
+- Native macOS Settings, per-machine integration checks, guided setup and a read-only view of cached sessions while a machine reconnects.
+- A [cutover checklist](docs/cutover.md) and a retained-event check for existing split stores.
+
 - Dumbpipe remote access with a v3 ticket QR, a bundled `rc-troll-pipe`, and an
   in-process Android transport.
 - Console-first phone navigation: onboarding and error are full screens, and a
   saved ticket opens the console.
-- A header connection dot that opens the native scan, copy, and disconnect sheet.
+- A sidebar footer connection control that opens the native scan, copy, and
+  disconnect sheet.
 - Persistent daily logs, request panic capture, `rc-troll doctor`, and an Open
-  logs folder menu item.
+  logs folder action in Settings.
 - CI checks for formatting, clippy, cargo-deny, native tests, and the phone app.
 
 ### Changed
 
+- Renamed the crates, the `rc-troll-tmux` binary, the hook scripts, the
+  environment variables, and the default state, config, and tmux paths from
+  `agent-stat` to `rc-troll`. Inspect the existing storage layout before applying any migration.
+- Codex migrations keep the previous plugin until all replacement hooks are trusted.
+- Android release builds require a release signing configuration.
 - Centralized workspace metadata, lints, and the Rust 1.93 toolchain.
 - Replaced the unmaintained `chrono` crate with `std` and `time`.
 - Added a dedicated `phone` Cargo profile for the Android shared library.

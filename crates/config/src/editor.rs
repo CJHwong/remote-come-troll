@@ -1,0 +1,199 @@
+//! Change only the requested TOML values. Validate with the runtime loader before publishing.
+use super::*;
+use std::io::Write;
+use toml_edit::{DocumentMut, Item, value};
+
+pub fn valid_alias(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-@:+".contains(&b))
+}
+pub enum Edit<'a> {
+    Port(u16),
+    Add(&'a str),
+    Remove(&'a str),
+    Advanced {
+        discovery: f64,
+        idle: f64,
+        refuse: bool,
+    },
+    ShareOnStart(bool),
+}
+pub struct Editor {
+    path: PathBuf,
+    original: String,
+    pub config: Config,
+}
+fn read(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+fn put(doc: &mut DocumentMut, section: &str, key: &str, mut update: Item) -> Result<(), String> {
+    if doc.get(section).is_none() {
+        doc[section] = Item::Table(Default::default());
+    }
+    let table = doc[section]
+        .as_table_like_mut()
+        .ok_or("Invalid configuration table")?;
+    if let Some(old) = table.get(key).and_then(Item::as_value) {
+        *update.as_value_mut().unwrap().decor_mut() = old.decor().clone();
+    }
+    table.insert(key, update);
+    Ok(())
+}
+impl Editor {
+    pub fn open(path: Option<&Path>) -> Result<Self, String> {
+        let file = match path {
+            Some(p) => p.to_owned(),
+            None => default_path()?,
+        };
+        let path = if file.exists() || file.is_symlink() {
+            file.canonicalize().map_err(|e| e.to_string())?
+        } else {
+            file
+        };
+        let original = read(&path)?;
+        let config =
+            compact::decode(migration::parse_document(&original, &path)?)?.resolve(None, &[])?;
+        Ok(Self {
+            path,
+            original,
+            config,
+        })
+    }
+    pub fn save(&mut self, edit: Edit<'_>) -> Result<(), String> {
+        let mut doc = self
+            .original
+            .parse::<DocumentMut>()
+            .map_err(|_| "Cannot edit invalid TOML")?;
+        match edit {
+            Edit::Port(p) => {
+                put(&mut doc, "server", "port", value(i64::from(p)))?;
+                if doc.get("connect").and_then(|c| c.get("port")).is_some() {
+                    put(&mut doc, "connect", "port", value(i64::from(p)))?;
+                }
+            }
+            Edit::Add(name) => {
+                if !valid_alias(name)
+                    || self
+                        .config
+                        .remote
+                        .iter()
+                        .any(|r| r.name == name || r.ssh == name)
+                {
+                    return Err("Enter a unique SSH alias, such as office.".into());
+                }
+                if doc.get("remotes").is_none() {
+                    doc["remotes"] = value(toml_edit::Array::new());
+                }
+                doc["remotes"]
+                    .as_array_mut()
+                    .ok_or("Invalid remotes array")?
+                    .push(name);
+            }
+            Edit::Remove(name) => {
+                if let Some(list) = doc.get_mut("remotes").and_then(Item::as_array_mut) {
+                    list.retain(|v| v.as_str() != Some(name));
+                }
+                if let Some(entries) = doc.get_mut("remote") {
+                    if let Some(list) = entries.as_array_of_tables_mut() {
+                        list.retain(|t| t.get("name").and_then(Item::as_str) != Some(name));
+                    } else if let Some(list) = entries.as_array_mut() {
+                        list.retain(|t| {
+                            t.as_inline_table()
+                                .and_then(|it| it.get("name"))
+                                .and_then(toml_edit::Value::as_str)
+                                != Some(name)
+                        });
+                    }
+                }
+            }
+            Edit::Advanced {
+                discovery,
+                idle,
+                refuse,
+            } => {
+                put(&mut doc, "agents", "discovery_ttl", value(discovery))?;
+                put(&mut doc, "agents", "transcript_idle_interval", value(idle))?;
+                put(&mut doc, "safety", "refuse_on_prompt", value(refuse))?;
+            }
+            Edit::ShareOnStart(on) => put(&mut doc, "connect", "enabled", value(on))?,
+        }
+        let text = doc.to_string();
+        let next =
+            compact::decode(migration::parse_document(&text, &self.path)?)?.resolve(None, &[])?;
+        if next.server.port != self.config.server.port {
+            std::net::TcpListener::bind((next.server.host.as_str(), next.server.port))
+                .map_err(|_| "That port is unavailable. Choose another port.")?;
+        }
+        let parent = self.path.parent().ok_or("Invalid config path")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        file.as_file().sync_all().map_err(|e| e.to_string())?;
+        if read(&self.path)? != self.original {
+            return Err("Configuration changed on disk. Reopen Settings to reload.".into());
+        }
+        file.persist(&self.path).map_err(|e| e.to_string())?;
+        self.config = next;
+        self.original = text;
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn edits_preserve_overrides_comments_and_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let link = root.path().join("link");
+        fs::write(&path,"# hello\nremotes = ['office']\n[[remote]]\nname='office'\n[remote.route]\nattach=['ssh','office']\n[agents]\ndiscovery_ttl = 4.0 # seconds\n").unwrap();
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let mut ed = Editor::open(Some(&link)).unwrap();
+        ed.save(Edit::Add("lab")).unwrap();
+        assert!(ed.save(Edit::Add("lab")).is_err());
+        assert!(ed.save(Edit::Add("-oProxyCommand")).is_err());
+        ed.save(Edit::Advanced {
+            discovery: 8.,
+            idle: 2.,
+            refuse: false,
+        })
+        .unwrap();
+        assert!(link.is_symlink());
+        let text = read(&path).unwrap();
+        for part in ["# hello", "# seconds", "attach=['ssh','office']"] {
+            assert!(text.contains(part), "{text}");
+        }
+        ed.save(Edit::Remove("office")).unwrap();
+        assert_eq!(Config::load(Some(&path)).unwrap().remote.len(), 1);
+    }
+    #[test]
+    fn invalid_stale_and_busy_edits_leave_original_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let mut ed = Editor::open(Some(&path)).unwrap();
+        assert!(ed.save(Edit::Port(0)).is_err());
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert!(
+            ed.save(Edit::Port(socket.local_addr().unwrap().port()))
+                .is_err()
+        );
+        assert!(
+            ed.save(Edit::Advanced {
+                discovery: 0.,
+                idle: 0.,
+                refuse: true
+            })
+            .is_err()
+        );
+        assert!(!path.exists());
+        fs::write(&path, "# changed").unwrap();
+        assert!(ed.save(Edit::Add("lab")).is_err());
+        assert_eq!(read(&path).unwrap(), "# changed");
+    }
+}

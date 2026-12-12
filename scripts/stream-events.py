@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import math
@@ -38,7 +38,7 @@ def file_pattern(host: str) -> re.Pattern:
     return re.compile(re.escape(host) + r"-\d{4}-\d{2}-\d{2}\.jsonl\Z")
 
 
-def read_request(host: str) -> tuple[dict, bool]:
+def read_request(host: str) -> tuple[dict, bool, bool]:
     line = sys.stdin.buffer.readline(1024 * 1024 + 1)
     if len(line) > 1024 * 1024 or not line.endswith(b"\n"):
         raise StreamError("request must be a complete JSON line below 1 MiB")
@@ -58,7 +58,10 @@ def read_request(host: str) -> tuple[dict, bool]:
     progress = request.get("progress", False)
     if type(progress) is not bool:
         raise StreamError("progress must be a boolean")
-    return offsets, progress
+    window = request.get("windowDays")
+    if window is not None and (type(window) is not int or window != 7):
+        raise StreamError("unsupported history window")
+    return offsets, progress, window == 7
 
 
 def validate_request_cursor(host: str, filename: str, cursor: object) -> None:
@@ -423,6 +426,29 @@ def read_titles(path: Path, sessions: dict) -> dict:
     return titles
 
 
+def remember_history(directory: Path, host: str, sessions: dict) -> None:
+    """Add the old store's latest sessions so their live processes still count.
+
+    The old store is the only place that holds the pid and start time of a
+    session started before the hook repair. The liveness scan uses them.
+    """
+    old_hosts = directory.parent / "agent-stat" / "hosts"
+    if not old_hosts.is_dir() or old_hosts.is_symlink():
+        return
+    pattern = file_pattern(host)
+    paths = sorted(
+        path
+        for path in old_hosts.iterdir()
+        if pattern.fullmatch(path.name) and not path.is_symlink()
+    )
+    if not paths:
+        return
+    try:
+        remember_sessions(paths[-1].read_bytes(), sessions)
+    except (OSError, StreamError):
+        return
+
+
 def emit_status(sessions: dict, progress=None) -> None:
     now = time.time()
     if progress is not None:
@@ -433,7 +459,9 @@ def emit_status(sessions: dict, progress=None) -> None:
         for session, row in sessions.items()
         if row["ts"] >= now - SESSION_AGE
     }
-    alive = {session: session_alive(row, processes) for session, row in recent.items()}
+    alive = {
+        session: session_alive(row, processes) for session, row in sessions.items()
+    }
     emit(
         {
             "type": "status",
@@ -449,9 +477,10 @@ def emit_status(sessions: dict, progress=None) -> None:
 
 
 def run(directory: Path, host: str, interval: float, heartbeat: float) -> None:
-    offsets, progress_requested = read_request(host)
+    offsets, progress_requested, windowed = read_request(host)
     sources = {}
     sessions = {}
+    remember_history(directory, host, sessions)
     emit({"type": "hello", "protocol": PROTOCOL, "host": host})
     next_progress = time.monotonic() + min(2, heartbeat)
 
@@ -467,6 +496,16 @@ def run(directory: Path, host: str, interval: float, heartbeat: float) -> None:
     next_heartbeat = 0
     while True:
         paths = source_paths(directory, host)
+        if windowed:
+            # The checkpoint owns older history. Keep integrity checks strict
+            # for every file inside the agreed window, even across midnight.
+            first = datetime.now().date() - timedelta(days=6)
+            oldest = f"{host}-{first.isoformat()}.jsonl"
+            paths = [path for path in paths if path.name >= oldest]
+            for mapping in (offsets, sources):
+                for name in list(mapping):
+                    if name < oldest:
+                        del mapping[name]
         names = {path.name for path in paths}
         if (set(offsets) | set(sources)) - names:
             raise StreamError("a source log is missing")
@@ -488,7 +527,7 @@ def run(directory: Path, host: str, interval: float, heartbeat: float) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--directory", type=Path, default=Path.home() / ".local/state/agent-stat"
+        "--directory", type=Path, default=Path.home() / ".local/state/rc-troll"
     )
     parser.add_argument("--host", default=host_name())
     parser.add_argument("--interval", type=float, default=0.5)

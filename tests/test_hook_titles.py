@@ -9,13 +9,13 @@ import subprocess
 import tempfile
 import unittest
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks/agent-stat-hook.sh"
+HOOK = Path(__file__).resolve().parents[1] / "hooks/rc-troll-hook.sh"
 SESSION = "01a1456c-85a3-7312-b94d-5a38b040104f"
 
 
 class HookTitleTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="agent-stat-hook-titles-")
+        temporary = tempfile.TemporaryDirectory(prefix="rc-troll-hook-titles-")
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.home = self.directory / "home"
@@ -27,7 +27,7 @@ class HookTitleTests(unittest.TestCase):
         self.environment.update(
             HOME=str(self.home),
             CODEX_HOME=str(self.profile),
-            AGENT_STAT_DIR=str(self.events),
+            RC_TROLL_DIR=str(self.events),
             AGENT_HOOK_AGENT_PID=str(os.getpid()),
         )
 

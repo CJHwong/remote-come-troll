@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the agent-stat hooks into Claude Code and Codex.
+"""Install the rc-troll hooks into Claude Code and Codex.
 
 Dry run by default. Pass --apply to write. --claude-config DIR and --codex-home DIR
 point the install at another config tree, which is how the probes stay off a real
@@ -26,9 +26,9 @@ import sys
 import time
 from pathlib import Path
 
-# Marks our entries so a re-run can find and replace exactly them. It matches the
-# old agent-status name too, so a rename cleans up after itself.
-HOOK_TOKEN = "agent-stat"
+# Marks our entries so a re-run can find and replace exactly them. The tuple
+# includes the old names, so this rename cleans up the entries it replaces.
+HOOK_TOKENS = ("rc-troll", "agent-stat", "agent-status")
 
 CLAUDE_EVENTS = [
     "SessionStart",
@@ -88,19 +88,19 @@ def repo_dir() -> Path:
 
 
 def hook_script() -> Path:
-    return repo_dir() / "hooks" / "agent-stat-hook.sh"
+    return repo_dir() / "hooks" / "rc-troll-hook.sh"
 
 
 def bridge_script() -> Path:
     """The end bridge an orchestrator calls, not a hook. Nothing registers it."""
-    return repo_dir() / "hooks" / "agent-stat-run-end.sh"
+    return repo_dir() / "hooks" / "rc-troll-run-end.sh"
 
 
 def events_dir() -> Path:
-    override = os.environ.get("AGENT_STAT_DIR")
+    override = os.environ.get("RC_TROLL_DIR")
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".local" / "state" / "agent-stat"
+    return Path.home() / ".local" / "state" / "rc-troll"
 
 
 # --------------------------------------------------------------------------
@@ -241,9 +241,15 @@ def deploy_script(script: Path, target: Path, apply: bool) -> Path:
     return destination
 
 
+def is_our_command(command: object) -> bool:
+    text = str(command)
+    return any(token in text for token in HOOK_TOKENS) or text.endswith(
+        "# rc-troll-managed-hook"
+    )
+
+
 def is_our_handler(handler: dict) -> bool:
-    command = str(handler.get("command", ""))
-    return HOOK_TOKEN in command or command.endswith("# rc-troll-managed-hook")
+    return is_our_command(handler.get("command", ""))
 
 
 def is_our_group(group: dict) -> bool:
@@ -337,7 +343,7 @@ def group_handler_positions(path: Path, label: str, groups: list):
         if not isinstance(group, dict):
             continue
         for handler_index, handler in enumerate(group.get("hooks", [])):
-            if HOOK_TOKEN in str(handler.get("command", "")):
+            if is_our_command(handler.get("command", "")):
                 continue
             key = f"{path}:{label}:{group_index}:{handler_index}"
             identity = json.dumps(
@@ -428,8 +434,8 @@ def config_dir(flag: str, default: str) -> Path:
 # exactly these, in the same layout.
 REMOTE_FILES = (
     "install.py",
-    "hooks/agent-stat-hook.sh",
-    "hooks/agent-stat-run-end.sh",
+    "hooks/rc-troll-hook.sh",
+    "hooks/rc-troll-run-end.sh",
     "scripts/stream-events.py",
 )
 
@@ -462,8 +468,37 @@ def install_remote(host: str, apply: bool) -> int:
     return result.returncode
 
 
+# --------------------------------------------------------------------------
+# Compatibility entry point. The native app owns marketplace generation and
+# installation. Keep only one set of manifests and hook definitions.
+def install_plugin(apply: bool) -> int:
+    binary = repo_dir() / "target/release/rc-troll"
+    if not binary.is_file():
+        raise SystemExit(
+            "Run bash build.sh first, or open Settings → Integrations in the app."
+        )
+    result = subprocess.run(
+        [
+            str(binary),
+            "setup",
+            "--component",
+            "runtime",
+            *(["--apply"] if apply else []),
+        ]
+    )
+    if result.returncode == 0:
+        print("Use Settings → Integrations to register the plugin for each agent.")
+    return result.returncode
+
+
 def main() -> int:
     apply = "--apply" in sys.argv[1:]
+    if "--plugin" in sys.argv[1:]:
+        if set(sys.argv[1:]) - {"--plugin", "--apply"}:
+            raise SystemExit(
+                "Use rc-troll setup for deployment. The marketplace is machine-local."
+            )
+        return install_plugin(apply)
     if "--remote" in sys.argv[1:]:
         rest = sys.argv[1:]
         at = rest.index("--remote")

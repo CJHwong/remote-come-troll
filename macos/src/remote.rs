@@ -41,7 +41,7 @@ impl Streams {
             let notify = update.clone();
             notify(&host, "catching up");
             let worker = thread::Builder::new()
-                .name(format!("agent-stat-stream-{host}"))
+                .name(format!("rc-troll-stream-{host}"))
                 .spawn(move || {
                     let mut retry = 1;
                     while !cancelled(&control, Duration::ZERO) {
@@ -109,7 +109,7 @@ fn wait(fds: &mut [libc::pollfd], timeout: Duration) -> io::Result<()> {
             .saturating_duration_since(Instant::now())
             .as_millis()
             .min(i32::MAX as u128) as i32;
-        // poll borrows the contiguous slice and initializes revents on return.
+        // SAFETY: poll reads the contiguous slice and writes revents into it on return.
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, millis) } >= 0 {
             return Ok(());
         }
@@ -128,7 +128,7 @@ struct Helper(Child);
 impl Drop for Helper {
     fn drop(&mut self) {
         let group = -(self.0.id() as i32);
-        // The helper owns this process group, including shells and SSH descendants.
+        // SAFETY: The helper leads this process group; SIGTERM targets only its descendants.
         unsafe { libc::kill(group, libc::SIGTERM) };
         let until = Instant::now() + Duration::from_millis(250);
         while Instant::now() < until {
@@ -137,6 +137,7 @@ impl Drop for Helper {
             }
             thread::sleep(Duration::from_millis(10));
         }
+        // SAFETY: The group ID is still the helper's process group; SIGKILL ends any survivor.
         unsafe { libc::kill(group, libc::SIGKILL) };
         if let Err(err) = self.0.wait() {
             eprintln!("Could not reap remote stream helper: {err}");
@@ -145,7 +146,9 @@ impl Drop for Helper {
 }
 
 fn nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: fd belongs to the live socket; F_GETFL reads its flags.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // SAFETY: The descriptor is still valid and F_SETFL applies the new flags.
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -280,7 +283,7 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let path = std::env::temp_dir().join(format!(
-                "agent-stat-stream-test-{}-{stamp}-{serial}",
+                "rc-troll-stream-test-{}-{stamp}-{serial}",
                 std::process::id()
             ));
             fs::create_dir(&path)?;
@@ -383,6 +386,7 @@ sleep 60"#;
         let pid = fs::read_to_string(pidfile)?
             .parse::<i32>()
             .map_err(io::Error::other)?;
+        // SAFETY: The PID came from the fixture helper; signal 0 only probes it.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
         Ok(())
@@ -394,8 +398,12 @@ sleep 60"#;
         let source = fixture.0.join("source");
         let cache = fixture.0.join("cache");
         fs::create_dir_all(source.join("hosts"))?;
-        let name = "fixture-2026-01-01.jsonl";
-        let log = source.join("hosts").join(name);
+        let date = Command::new("date").arg("+%Y-%m-%d").output()?;
+        let name = format!(
+            "fixture-{}.jsonl",
+            String::from_utf8_lossy(&date.stdout).trim()
+        );
+        let log = source.join("hosts").join(&name);
         let first = b"{\"session\":\"sample\",\"ts\":10,\"event\":\"SessionStart\"}\n";
         let second = b"{\"session\":\"sample\",\"ts\":11,\"event\":\"Stop\"}\n";
         fs::write(&log, first)?;
@@ -441,7 +449,7 @@ sleep 60"#;
         let pid = fs::read_to_string(&pidfile)?
             .parse::<i32>()
             .map_err(io::Error::other)?;
-        // The fixture records the PID of its own helper before exec, so only that child is signalled.
+        // SAFETY: The fixture records the PID of the helper it starts; SIGTERM targets it.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
         wait_for("offline")?;
         fs::OpenOptions::new()
@@ -455,6 +463,7 @@ sleep 60"#;
             .map_err(io::Error::other)?;
         assert_ne!(pid, second_pid);
         drop(streams);
+        // SAFETY: The second helper PID came from the fixture; signal 0 only probes it.
         assert_eq!(unsafe { libc::kill(second_pid, 0) }, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
         Ok(())

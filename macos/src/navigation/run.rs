@@ -39,6 +39,7 @@ impl Runner {
                 unsafe extern "C" {
                     fn kill(pid: i32, sig: i32) -> i32;
                 }
+                // SAFETY: The child leads its own process group; signal 9 targets that group.
                 unsafe {
                     kill(-group, 9);
                 }

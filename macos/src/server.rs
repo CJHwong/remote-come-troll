@@ -1,4 +1,4 @@
-//! Only a child launched by this menu can be stopped by it.
+//! Only an in-process listener started by this controller can be stopped by it.
 use super::MenuOptions;
 use objc2::AnyThread;
 use objc2_foundation::{NSString, NSUserDefaults};
@@ -6,31 +6,10 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Write},
     net::{TcpStream, ToSocketAddrs},
-    path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
-
-/// A Finder or login launch does not inherit the shell's PATH.
-fn launch_path() -> std::ffi::OsString {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        dirs.push(home.join(".local/bin"));
-        dirs.push(home.join(".local/share/mise/shims"));
-    }
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    let mut unique = Vec::new();
-    for dir in dirs {
-        if !unique.contains(&dir) {
-            unique.push(dir);
-        }
-    }
-    std::env::join_paths(unique).unwrap_or_default()
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Status {
@@ -40,18 +19,32 @@ pub(super) enum Status {
     Occupied,
 }
 
+/// One reading of the live listener shared by the menu and Settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    pub status: Status,
+    pub address: String,
+}
+
 pub(super) struct Server {
-    child: Option<Child>,
+    listener: Option<rc_troll_server::Listener>,
+    desktop: rc_troll_server::Desktop,
     pending_address: Option<rc_troll_config::ServerConfig>,
-    binary: PathBuf,
     preference_key: String,
     options: MenuOptions,
-    quitting: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    last_output: std::sync::Arc<std::sync::Mutex<String>>,
 }
 
 impl Server {
     pub(super) fn new(options: MenuOptions) -> Result<Self, String> {
+        Self::with_writer(options, false)
+    }
+    fn with_writer(options: MenuOptions, writable: bool) -> Result<Self, String> {
+        let settings = rc_troll_config::Config::load_with(
+            options.config.as_deref(),
+            options.port_override,
+            &[],
+        )?;
+        let desktop = rc_troll_server::Desktop::new(settings, writable)?;
         let config = match &options.config {
             Some(path) => path.clone(),
             None => rc_troll_config::default_path()?,
@@ -66,12 +59,10 @@ impl Server {
         let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
         Ok(Self {
             preference_key: format!("serverOn-{digest:x}"),
-            child: None,
+            listener: None,
+            desktop,
             pending_address: None,
-            binary: std::env::current_exe().map_err(|e| e.to_string())?,
             options,
-            quitting: Default::default(),
-            last_output: Default::default(),
         })
     }
 
@@ -92,7 +83,7 @@ impl Server {
 
     pub(super) fn restore(&mut self) -> Result<(), String> {
         let (prefs, key) = self.preferences()?;
-        if prefs.boolForKey(&key) {
+        if !crate::preferences::flag("forgetServer") && prefs.boolForKey(&key) {
             self.start()?;
         }
         Ok(())
@@ -101,7 +92,7 @@ impl Server {
     pub(super) fn start_and_remember(&mut self) -> Result<(), String> {
         let (prefs, key) = self.preferences()?;
         self.start()?;
-        if self.child.is_some() {
+        if self.listener.is_some() {
             prefs.setBool_forKey(true, &key);
         }
         Ok(())
@@ -212,8 +203,8 @@ impl Server {
             port: self.options.port,
         };
         self.set_address(address.clone());
-        if let Some(child) = &self.child {
-            let pid = child.id();
+        if self.listener.is_some() {
+            let pid = std::process::id();
             if !self
                 .get("/api/health")
                 .ok()
@@ -235,25 +226,13 @@ impl Server {
     }
 
     pub(super) fn status(&mut self) -> Result<Status, String> {
-        if let Some(child) = &mut self.child {
-            if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-                self.refresh_address();
-                return Ok(Status::Owned);
-            }
-            let status = child
-                .try_wait()
-                .map_err(|e| e.to_string())?
-                .map(|status| status.to_string())
-                .unwrap_or_else(|| "unknown status".into());
-            let last = self
-                .last_output
-                .lock()
-                .map(|line| line.clone())
-                .unwrap_or_default();
-            tracing::error!(status = %status, last, "server exited");
-            self.child = None;
+        if self.listener.as_ref().is_some_and(|l| l.finished()) {
+            self.stop()?;
         }
         self.refresh_address();
+        if self.listener.is_some() {
+            return Ok(Status::Owned);
+        }
         Ok(self.probe())
     }
 
@@ -265,65 +244,11 @@ impl Server {
             }
             Status::Off => (),
         }
-        let mut command = Command::new(&self.binary);
-        command.env("PATH", launch_path());
-        if std::env::var_os("LANG").is_none() {
-            command.env("LANG", "en_US.UTF-8");
-        }
-        command.arg("serve");
-        if let Some(path) = &self.options.config {
-            command.arg("--config").arg(path);
-        }
-        if let Some(port) = self.options.port_override {
-            command.arg("--port").arg(port.to_string());
-        }
-        command.stdin(Stdio::null()).stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Could not start the web server: {e}"))?;
-        if let Some(stderr) = child.stderr.take() {
-            let last = self.last_output.clone();
-            thread::spawn(move || {
-                use std::io::BufRead;
-                for line in std::io::BufReader::new(stderr)
-                    .lines()
-                    .map_while(Result::ok)
-                {
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    tracing::warn!(target: "server", "{line}");
-                    if let Ok(mut slot) = last.lock() {
-                        *slot = line;
-                    }
-                }
-            });
-        }
-        self.child = Some(child);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(status) = self
-                .child
-                .as_mut()
-                .expect("owned child")
-                .try_wait()
-                .map_err(|e| e.to_string())?
-            {
-                self.child = None;
-                return Err(format!("The web server exited during startup ({status})."));
-            }
-            if self.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-                return self.stop();
-            }
-            if self.probe() == Status::External {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                self.stop()?;
-                return Err("The web server did not become ready.".into());
-            }
-            thread::sleep(Duration::from_millis(80));
-        }
+        self.listener = Some(
+            self.desktop
+                .start(self.options.config.clone(), self.options.port_override)?,
+        );
+        Ok(())
     }
 
     pub(super) fn open(&mut self) -> Result<(), String> {
@@ -344,34 +269,15 @@ impl Server {
     }
 
     pub(super) fn stop(&mut self) -> Result<(), String> {
-        let Some(child) = self.child.as_mut() else {
-            return Err("This app did not start the web server.".into());
-        };
-        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-            // An unreaped child still owns its PID. No signal ever targets an external listener.
-            let result = unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-            if result != 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() != Some(libc::ESRCH) {
-                    return Err(err.to_string());
-                }
-            }
-            let deadline = Instant::now() + Duration::from_secs(4);
-            while child.try_wait().map_err(|e| e.to_string())?.is_none() {
-                if Instant::now() >= deadline {
-                    child.kill().map_err(|e| e.to_string())?;
-                    child.wait().map_err(|e| e.to_string())?;
-                    break;
-                }
-                thread::sleep(Duration::from_millis(40));
-            }
-        }
-        self.child = None;
-        Ok(())
+        let listener = self
+            .listener
+            .take()
+            .ok_or("This app did not start the web server.")?;
+        self.desktop.stop(listener)
     }
 
     pub(super) fn shutdown(&mut self) {
-        if self.child.is_some()
+        if self.listener.is_some()
             && let Err(e) = self.stop()
         {
             eprintln!("Could not stop the web server: {e}");
@@ -385,7 +291,7 @@ impl Drop for Server {
     }
 }
 
-/// Exercise the host and port used by Open, with a real owned child that watches the same file.
+/// Exercise the host and port used by Open, with an embedded listener that watches the same file.
 pub(super) fn check_address_reload() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = dir.path().join("config.toml");
@@ -412,12 +318,12 @@ pub(super) fn check_address_reload() -> Result<(), String> {
         check: false,
         port_override: None,
     };
+    write(initial)?;
     let mut owner = Server::new(options)?;
     drop(first);
     drop(next);
-    write(initial)?;
     owner.start()?;
-    let pid = owner.child.as_ref().unwrap().id();
+    let pid = std::process::id();
     let accepted = |owner: &mut Server, port, should_fail| {
         let until = Instant::now() + Duration::from_secs(8);
         loop {
@@ -458,34 +364,61 @@ pub(super) fn check_address_reload() -> Result<(), String> {
 #[derive(Clone)]
 pub(super) enum Action {
     Restore,
-    Address(rc_troll_config::ServerConfig),
+    Address(Box<rc_troll_config::Config>),
     Status,
+    Inspect,
+    Phone(rc_troll_server::PhoneAction),
     Start,
     Stop,
     Open,
 }
 
 pub(super) struct Control {
+    pub desktop: rc_troll_server::Desktop,
     tx: std::sync::mpsc::Sender<Action>,
-    quitting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Control {
     pub(super) fn new(options: MenuOptions) -> Result<Self, String> {
-        let mut server = Server::new(options)?;
-        let quitting = server.quitting.clone();
+        let mut server = Server::with_writer(options, true)?;
+        let desktop = server.desktop.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = thread::Builder::new()
             .name("rc-troll-menu-server".into())
             .spawn(move || {
                 for action in rx {
+                    let refresh = matches!(
+                        action,
+                        Action::Inspect
+                            | Action::Restore
+                            | Action::Phone(_)
+                            | Action::Start
+                            | Action::Stop
+                            | Action::Address(_)
+                    );
                     let result = match action {
-                        Action::Status => server
-                            .status()
-                            .map(|state| super::on_main(move |c| c.show_menu(state))),
-                        Action::Address(address) => {
-                            server.requested_address(address);
+                        Action::Inspect => Ok(()),
+                        Action::Phone(action) => server
+                            .listener
+                            .as_ref()
+                            .ok_or_else(|| "Start this app’s web server first.".to_owned())
+                            .and_then(|l| server.desktop.phone(l, action).map(|_| ())),
+                        Action::Status => server.status().map(|status| {
+                            let snapshot = Snapshot {
+                                status,
+                                address: server.authority(),
+                            };
+                            super::on_main(move |c| {
+                                c.server_updated(snapshot, None);
+                                c.show_menu(status);
+                            })
+                        }),
+                        Action::Address(config) => {
+                            if server.listener.is_none() {
+                                server.desktop.reconfigure(*config.clone());
+                            }
+                            server.requested_address(config.server);
                             Ok(())
                         }
                         Action::Restore => server.restore(),
@@ -493,8 +426,33 @@ impl Control {
                         Action::Stop => server.stop_and_remember(),
                         Action::Open => server.open(),
                     };
+                    if refresh && let Ok(state) = server.status() {
+                        let address = server.authority();
+                        let phone = server
+                            .listener
+                            .as_ref()
+                            .and_then(|l| {
+                                server
+                                    .desktop
+                                    .phone(l, rc_troll_server::PhoneAction::Status)
+                                    .ok()
+                            })
+                            .unwrap_or_default();
+                        super::on_main(move |c| {
+                            c.server_updated(
+                                Snapshot {
+                                    status: state,
+                                    address,
+                                },
+                                Some(phone),
+                            )
+                        });
+                    }
                     if let Err(error) = result {
                         super::on_main(move |c| {
+                            if c.settings_error(&error) {
+                                return;
+                            }
                             c.open();
                             c.error(error);
                         });
@@ -507,7 +465,7 @@ impl Control {
             .map_err(|_| "Server controller stopped")?;
         Ok(Self {
             tx,
-            quitting,
+            desktop,
             thread: Some(thread),
         })
     }
@@ -517,8 +475,6 @@ impl Control {
             .map_err(|_| "Server controller stopped".into())
     }
     pub(super) fn shutdown(mut self) {
-        self.quitting
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         drop(self.tx);
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();

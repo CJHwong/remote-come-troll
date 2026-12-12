@@ -1,7 +1,6 @@
 use super::{
     Session,
     events::{Events, Reader},
-    overlay,
     remote_profiles::Homes,
     scan::{self, Origin},
 };
@@ -17,10 +16,14 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 
 #[derive(Default)]
 struct State {
+    // The stream writes to the verified hostname, which can differ from
+    // the route label. Reading its cache must never wait for the SSH probe.
+    hostname: Option<String>,
+    reader: Reader,
     rows: Vec<Session>,
     error: String,
     next: Option<Instant>,
@@ -30,25 +33,33 @@ struct State {
 }
 #[derive(Default)]
 struct Probe {
-    reader: Reader,
     remote: EventTail,
     paths: HashMap<(String, i32), (String, String)>,
-    receipts: super::acknowledgements::Receipts,
 }
 pub(super) struct Remote {
     pub config: RemoteConfig,
     host: Host,
     shared: PathBuf,
+    board: super::Board,
     ttl: Duration,
+    changes: watch::Sender<()>,
     state: Mutex<State>,
     probe: AsyncMutex<Probe>,
 }
 impl Remote {
-    pub fn new(config: RemoteConfig, shared: PathBuf, ttl: Duration) -> Arc<Self> {
+    pub fn new(
+        config: RemoteConfig,
+        shared: PathBuf,
+        ttl: Duration,
+        board: super::Board,
+        changes: watch::Sender<()>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             host: Host::remote(&config.name, &config.ssh),
             config,
             shared,
+            board,
+            changes,
             ttl,
             state: Mutex::default(),
             probe: AsyncMutex::default(),
@@ -71,7 +82,22 @@ impl Remote {
                 });
             }
         }
-        self.state.lock().unwrap().rows.clone()
+        let mut state = self.state.lock().unwrap();
+        let State {
+            hostname,
+            reader,
+            rows,
+            ..
+        } = &mut *state;
+        if let Some(hostname) = hostname {
+            self.board.read(
+                reader,
+                &self.shared.join("remote").join(&*hostname),
+                hostname,
+                &self.config.name,
+            );
+        }
+        rows.clone()
     }
     async fn refresh(&self) {
         let mut probe = self.probe.lock().await;
@@ -94,13 +120,15 @@ impl Remote {
             }
         };
         state.next = Some(Instant::now() + delay);
+        drop(state);
+        self.changes.send_replace(());
     }
     pub async fn fresh_events(&self) -> Result<Events, String> {
         // Read from the source on a send. A synchronized cache can lag the selected process.
         let mut probe = self.probe.lock().await;
         probe
             .remote
-            .fetch(&self.host, &self.config.agentstat_dir)
+            .fetch(&self.host, &self.config.state_dir)
             .await?;
         Ok(probe.remote.events.clone())
     }
@@ -121,14 +149,25 @@ impl Remote {
             .is_some_and(|t| {
                 SystemTime::now().duration_since(t).unwrap_or_default() < Duration::from_secs(20)
             });
-        let events = if synced {
-            probe.reader.read(&cache, hostname);
-            &probe.reader.events
+        let cached = {
+            let mut state = self.state.lock().unwrap();
+            if state.hostname.as_ref() != Some(hostname) {
+                state.hostname = Some(hostname.clone());
+                state.reader = Reader::default();
+            }
+            self.board.read(
+                &mut state.reader,
+                cache.parent().unwrap(),
+                hostname,
+                &config.name,
+            );
+            synced.then(|| state.reader.events.clone())
+        };
+        let events = if let Some(cached) = &cached {
+            cached
         } else {
-            probe
-                .remote
-                .fetch(&self.host, &config.agentstat_dir)
-                .await?;
+            probe.remote.fetch(&self.host, &config.state_dir).await?;
+            self.board.tail(&config.name, &probe.remote.events);
             &probe.remote.events
         };
         let mut rows = homes
@@ -176,13 +215,7 @@ impl Remote {
             )
             .await?;
         rows.extend(codex);
-        probe.receipts.refresh();
-        let now = super::now_secs();
-        for row in &mut rows {
-            if let Some(event) = events.latest.get(&row.session_id) {
-                overlay(row, event, now, &probe.receipts, hostname);
-            }
-        }
+        self.board.processes(&config.name, &procs);
         Ok(rows)
     }
 }
@@ -260,5 +293,77 @@ done
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discovery::Discovery;
+    use std::{fs, io::Write};
+
+    #[tokio::test]
+    async fn streamed_events_update_cached_rows_while_ssh_is_busy() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("remote/workstation/hosts");
+        fs::create_dir_all(&dir).unwrap();
+        let mut log = fs::File::create(dir.join("workstation-2099-01-01.jsonl")).unwrap();
+        let mut config = crate::config::Config::default();
+        config.agents.state_dir = root.path().into();
+        config.remote.push(RemoteConfig {
+            name: "office".into(),
+            ssh: "unused".into(),
+            ..Default::default()
+        });
+        let discovery = Discovery::new(config);
+        discovery.local.lock().await.scanned = Some(Instant::now());
+        let remote = &discovery.remotes[0];
+        let next = Instant::now() + Duration::from_secs(3600);
+        {
+            let mut state = remote.state.lock().unwrap();
+            state.hostname = Some("workstation".into());
+            state.next = Some(next);
+            state.loaded = true;
+            state.rows = vec![Session {
+                session_id: "abc".into(),
+                runtime: "claude".into(),
+                host: "office".into(),
+                agent_pid: 123,
+                status: "idle".into(),
+                status_official: true,
+                status_updated_at: Some(100_000),
+                updated_at: Some(90_000),
+                pane_id: "%42".into(),
+                ..Default::default()
+            }];
+        }
+        let _in_flight = remote.probe.lock().await;
+        let view = || tokio::time::timeout(Duration::from_secs(1), discovery.view(false));
+        let record = |ts, kind: &str| serde_json::json!({"session":"abc","agent":"claude","agent_pid":123,"ts":ts,"event":kind,"tmux":"%wrong"});
+        writeln!(log, "{}", record(105, "UserPromptSubmit")).unwrap();
+        let row = view().await.unwrap().remove(0);
+        assert_eq!(row.public()["updatedAt"], 105000);
+        assert_eq!(row.dot(), "working");
+        assert_eq!(row.pane_id, "%42");
+        write!(log, "{}", record(106, "PermissionRequest")).unwrap();
+        assert_eq!(view().await.unwrap()[0].dot(), "working");
+        writeln!(log).unwrap();
+        let row = view().await.unwrap().remove(0);
+        assert!(row.needs_input);
+        assert_eq!(row.dot(), "attention");
+        writeln!(log, "{}", record(106, "PostToolUse")).unwrap();
+        let row = view().await.unwrap().remove(0);
+        assert!(!row.needs_input);
+        assert_eq!(row.dot(), "working");
+        writeln!(log, "{}", record(106, "Stop")).unwrap();
+        let row = view().await.unwrap().remove(0);
+        assert_eq!(row.dot(), "attention");
+        assert!(!row.needs_input);
+        writeln!(log, "{}", record(107, "SessionEnd")).unwrap();
+        assert!(view().await.unwrap().is_empty());
+        assert!(discovery.find("abc", false).await.is_none());
+        let state = remote.state.lock().unwrap();
+        assert_eq!(state.next, Some(next));
+        assert!(!state.running);
     }
 }

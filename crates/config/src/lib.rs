@@ -66,7 +66,7 @@ pub struct AgentsConfig {
     pub claude_bin: String,
     pub claude_config_dirs: Vec<PathBuf>,
     pub codex_home: PathBuf,
-    pub agentstat_dir: PathBuf,
+    pub state_dir: PathBuf,
     pub discovery_ttl: f64,
     pub transcript_idle_interval: f64,
 }
@@ -78,7 +78,7 @@ impl Default for AgentsConfig {
             claude_bin: "claude".into(),
             claude_config_dirs: vec!["~/.claude".into()],
             codex_home: "~/.codex".into(),
-            agentstat_dir: "~/.local/state/agent-stat".into(),
+            state_dir: "~/.local/state/rc-troll".into(),
             discovery_ttl: 10.,
             transcript_idle_interval: 3.,
         }
@@ -152,7 +152,7 @@ pub struct RemoteConfig {
     pub codex_home: String,
     pub codex_bin: String,
     pub tmux_bin: String,
-    pub agentstat_dir: String,
+    pub state_dir: String,
 }
 impl Default for RemoteConfig {
     fn default() -> Self {
@@ -169,7 +169,7 @@ impl Default for RemoteConfig {
             codex_home: "~/.codex".into(),
             codex_bin: "codex".into(),
             tmux_bin: "tmux".into(),
-            agentstat_dir: "~/.local/state/agent-stat".into(),
+            state_dir: "~/.local/state/rc-troll".into(),
         }
     }
 }
@@ -296,7 +296,7 @@ impl Config {
             .claude_config_dirs
             .retain(|p| seen.insert(p.clone()));
         c.agents.codex_home = expand(&c.agents.codex_home)?;
-        c.agents.agentstat_dir = expand(&c.agents.agentstat_dir)?;
+        c.agents.state_dir = expand(&c.agents.state_dir)?;
         let mut names = HashSet::new();
         for r in &c.remote {
             if [
@@ -307,7 +307,7 @@ impl Config {
                 &r.codex_home,
                 &r.codex_bin,
                 &r.tmux_bin,
-                &r.agentstat_dir,
+                &r.state_dir,
             ]
             .iter()
             .any(|s| s.trim().is_empty())
@@ -374,3 +374,6 @@ impl Config {
         Ok(self)
     }
 }
+
+mod editor;
+pub use editor::{Edit, Editor, valid_alias};

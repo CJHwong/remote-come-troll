@@ -35,9 +35,9 @@ fn variable(name: &str) -> Option<String> {
 }
 
 fn state_directory() -> io::Result<PathBuf> {
-    variable("AGENT_STAT_DIR")
+    variable("RC_TROLL_DIR")
         .map(PathBuf::from)
-        .or_else(|| variable("HOME").map(|p| Path::new(&p).join(".local/state/agent-stat")))
+        .or_else(|| variable("HOME").map(|p| Path::new(&p).join(".local/state/rc-troll")))
         .ok_or_else(|| io::Error::other("no events directory"))
 }
 
@@ -314,8 +314,36 @@ fn hook_record(agent: &str, payload: Payload, ts: i64, pid: i32) -> Option<Value
     Some(record)
 }
 
+// A child agent can inherit its parent's environment. Prefer the transcript
+// layout, then the plugin runtime and finally the agent process markers.
+fn agent_for(payload: &Payload) -> &'static str {
+    let path = payload.transcript_path.as_deref().unwrap_or_default();
+    if path.contains("/rollout-") || payload.hook_event_name.as_deref() == Some("Interrupt") {
+        "codex"
+    } else if path.contains("/projects/")
+        || matches!(
+            payload.hook_event_name.as_deref(),
+            Some("Notification" | "StopFailure")
+        )
+    {
+        "claude"
+    } else if variable("PLUGIN_ROOT").is_some()
+        || (variable("CLAUDE_PLUGIN_ROOT").is_none()
+            && (variable("CODEX_THREAD_ID").is_some() || payload.turn_id.is_some()))
+    {
+        "codex"
+    } else {
+        "claude"
+    }
+}
+
 fn capture(agent: &str, input: impl Read) -> io::Result<()> {
     let payload = serde_json::from_reader::<_, Payload>(BufReader::new(input))?;
+    let agent = if agent == "auto" {
+        agent_for(&payload)
+    } else {
+        agent
+    };
     let (ts, day) = clock()?;
     // A non-exec wrapper supplies the agent PID. A direct hook uses its actual parent.
     // SAFETY: getppid has no preconditions.
@@ -335,10 +363,10 @@ pub fn hook(agent: &str) {
 
 /// The end bridge is an ordinary command. Its caller reports any diagnostic and exits with status 2.
 pub fn run_end(session: &str) -> Result<(), String> {
-    let prefix = "agent-stat end bridge";
+    let prefix = "rc-troll end bridge";
     if session.is_empty() {
         return Err(format!(
-            "{prefix}: usage: agent-stat run-end <agent-session-id>"
+            "{prefix}: usage: rc-troll run-end <agent-session-id>"
         ));
     }
     if !session.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
@@ -370,24 +398,6 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    struct Temp(PathBuf);
-    impl Temp {
-        fn new() -> Self {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path =
-                env::temp_dir().join(format!("agent-stat-hook-{}-{stamp}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
-        }
-    }
     #[test]
     fn hook_records_only_allowlisted_fields_and_explicit_notifications() {
         let data = json!({"hook_event_name":"Notification","session_id":"s","turn_id":"turn","prompt_id":"prompt",
@@ -416,8 +426,8 @@ mod tests {
 
     #[test]
     fn index_reads_the_last_matching_name_across_a_block_boundary() {
-        let temp = Temp::new();
-        let file = temp.0.join("names");
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("names");
         let desired = "一\n二\t三".repeat(80);
         let row = json!({"id":"s","thread_name":desired}).to_string();
         // The last 16 KiB starts inside this matching record, followed by invalid and unrelated rows.
@@ -442,11 +452,11 @@ mod tests {
 
     #[test]
     fn concurrent_appends_preserve_json_lines_and_create_private_files() {
-        let root = Temp::new();
+        let root = tempfile::tempdir().unwrap();
         let barrier = Arc::new(Barrier::new(17));
         thread::scope(|scope| {
             for id in 0..16 {
-                let root = &root.0;
+                let root = root.path();
                 let start = barrier.clone();
                 scope.spawn(move || {
                     start.wait();
@@ -455,7 +465,7 @@ mod tests {
             }
             barrier.wait();
         });
-        let hosts = root.0.join("hosts");
+        let hosts = root.path().join("hosts");
         let log = hosts.join("local-2026-01-02.jsonl");
         assert_eq!(
             hosts.metadata().unwrap().permissions().mode() & 0o777,

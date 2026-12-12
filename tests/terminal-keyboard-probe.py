@@ -77,8 +77,8 @@ def check(binary, root):
         "TMUX_PANE",
         "CODEX_HOME",
         "CLAUDE_CONFIG_DIR",
-        "AGENT_STAT_DIR",
-        "AGENT_STAT_MEMORY",
+        "RC_TROLL_DIR",
+        "RC_TROLL_MEMORY",
     ):
         env.pop(key, None)
 

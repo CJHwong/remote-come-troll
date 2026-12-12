@@ -1,4 +1,4 @@
-# agent-stat, notes for an agent working in this repo
+# Remote Come Troll (rc-troll), notes for an agent working in this repo
 
 `README.md` is for a person who wants to use the panel. This file is for an agent
 changing the code. Keep that split.
@@ -11,20 +11,20 @@ changing the code. Keep that split.
 | `macos/Try.command --check` | Exercise the native panel and its controls against an isolated tmux server. |
 | `macos/Try.command --snapshot` | Print the session snapshot from the current event store. |
 | `bash scripts/test.sh` | The unit tests, then the app build. Run it before you claim anything. |
-| `cargo test --locked -p agent-stat-tmux -- --test-threads=2` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
-| `cargo clippy --locked -p agent-stat-tmux --all-targets -- -D warnings` | Native terminal lint checks. |
-| `cargo build --release --locked -p agent-stat-tmux` | Build the terminal executable. |
-| `target/release/agent-stat-tmux install` | Preview terminal deployment without writes. |
-| `target/release/agent-stat-tmux install --shared --apply --reload --restart` | Deploy one shared renderer per server and replace sidebar processes. |
-| `target/release/agent-stat-tmux install --remote <host> --shared --apply` | The same install over ssh on a host with no checkout. Same flags, except `--home` and `--socket`. |
+| `cargo test --locked -p rc-troll-tmux -- --test-threads=2` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
+| `cargo clippy --locked -p rc-troll-tmux --all-targets -- -D warnings` | Native terminal lint checks. |
+| `cargo build --release --locked -p rc-troll-tmux` | Build the terminal executable. |
+| `target/release/rc-troll-tmux install` | Preview terminal deployment without writes. |
+| `target/release/rc-troll-tmux install --shared --apply --reload --restart` | Deploy one shared renderer per server and replace sidebar processes. |
+| `target/release/rc-troll-tmux install --remote <host> --shared --apply` | The same install over ssh on a host with no checkout. Same flags, except `--home` and `--socket`. |
 | `python3 -m unittest discover -s tests -p 'test_stream_events.py'` | Tests the stream helper with isolated event files. |
 | `python3 tests/codex-title-probe.py` | Checks name capture and renames through real Codex hooks in an isolated profile. |
-| `python3 tests/shared-render-probe.py --binary target/release/agent-stat-tmux` | Compare renderer memory in isolated tmux servers. |
-| `python3 tests/shared-performance-probe.py --binary target/release/agent-stat-tmux --baseline <saved-binary>` | Compare shared renderer processor use and tmux launches in isolated servers. |
+| `python3 tests/shared-render-probe.py --binary target/release/rc-troll-tmux` | Compare renderer memory in isolated tmux servers. |
+| `python3 tests/shared-performance-probe.py --binary target/release/rc-troll-tmux --baseline <saved-binary>` | Compare shared renderer processor use and tmux launches in isolated servers. |
 | `python3 scripts/migrate-storage.py` | Checks existing storage and profiles without changes. Requires Python 3.11 or later. |
-| `python3 install.py` | Dry run of the hook install. |
-| `python3 install.py --apply` | Deploy the hooks and stream helper locally, merge the config entries, write the Codex trust hashes. Run on each host. |
-| `python3 install.py --remote <host> [--apply]` | The same install over ssh, on a host with no checkout. The remote login shell is zsh. |
+| `rc-troll setup` | Check local components and agent registrations. |
+| `rc-troll setup --component claude --apply` | Install the bundled marketplace plugin. Repeat for `codex` and review its hooks in the client. Avoid legacy settings-hook installs. |
+| `rc-troll setup --remote HOST` | Inspect the remote installation over SSH. |
 | `python3 tests/live-probe.py` | A real `claude` and a real `codex` against throwaway config trees. Points `HOME` at a temp tree. |
 | `python3 tests/close-probe.py [claude\|codex]` | What a closed session reports, under a real pty. |
 | `python3 scripts/demo-events.py /tmp/demo` | A synthetic events tree covering every state, plus a second machine. |
@@ -49,13 +49,10 @@ changing the code. Keep that split.
    argument and a leading `#` starts a comment; both were measured, and a test now
    refuses any argument a shell would break.
 6. **A route's program must be startable.** Resolve bare executable names using the process search path.
-7. **Keep AgentStat storage outside synced folders.** The default is
-   `~/.local/state/agent-stat`. It holds local events, deployed scripts, and remote
-   caches. Routes and row acknowledgements remain in `~/.config/agent-stat`.
-8. **A second Claude config tree needs the same entries by hand.** The installer
-   only knows `~/.claude`. Another config tree carries the same registered entries
-   pointing at the same deployed script, and sessions running under a tree that is
-   missed stop reporting. Change both in the same act.
+7. **Keep rc-troll storage outside synced folders.** The default is
+   `~/.local/state/rc-troll`. It holds local events, deployed scripts, and remote
+   caches. The private `state.json` checkpoint owns row acknowledgements and log cursors. The store imports legacy receipts from `~/.config/rc-troll/memory.json`.
+8. **Verify every profile.** Setup scans default and named profiles, deduplicates shared settings and plugin directories during writes, and checks hook trust through Codex. Keep existing hook sources until their replacements are verified.
 
 ## Linting
 
@@ -82,26 +79,32 @@ Use isolated event folders and separate writer processes for a stream probe befo
 |---|---|
 | `macos/src/` | The macOS app, session model, event reader, native controls, and navigation. |
 | `tmux/` | The optional terminal interface, its installer, configuration template, and tests. It reads the shared events without adding hooks. |
-| `hooks/` | Two shell scripts: the hook every agent event calls, and the bridge an orchestrator calls when a run ends. |
-| `install.py` | Deploys the scripts and merges the two config files. |
+| `plugins/remote-come-troll/`, `src/setup.rs`, `crates/hooks/` | Shared plugin, native installer and recorder. |
+| `hooks/` | Older shell commands for migration, legacy sessions and regression tests. |
+| `install.py` | Legacy settings migration and tests. New deployments use `rc-troll setup`. |
 | `scripts/` | The test gate and the demo event generator. |
 | `tests/` | The unit tests, and two probes that drive real agents. |
 | `docs/` | The guides, the reference and the reasons, for a person using the panel. `README.md` is the short version and points at them. |
 
+## Naming
+
+Every crate, binary, script, environment variable, and default path uses the
+`rc-troll` name. Old `agent-stat` names remain only in migration code and in
+tests that prove cleanup. Do not add an old-name alias outside a migration.
+
 ## Deploying a change
 
-The deployed copy is what runs. Editing `hooks/` changes nothing until
-`python3 install.py --apply`. The app changes after a relaunch.
+Build the app after changes to `plugins/remote-come-troll` or the native recorder. Relaunch it and use Settings → Integrations to deploy changes.
 Run the installer on each machine, or `--remote <host>` for a machine with no checkout.
 It deploys scripts under
-`~/.local/state/agent-stat/bin`, including `stream-events.py`.
+`~/.local/state/rc-troll/bin`, including `stream-events.py`.
 The terminal installer is separate. It deploys under `~/.agents/tmux/`.
 Its `--remote <host>` sends this binary over ssh and runs the install there in the login shell,
 because a Homebrew tmux is not on the plain ssh path.
 Keep `--shared` in terminal installation and upgrade commands to retain one renderer per server.
 Omitting the flag selects separate renderers.
 The shared service and input bindings live in `tmux/src/shared.rs` and `tmux/src/shared_input.rs`.
-Its recovery state stays under `~/.local/state/tmux-sidebar/`.
+Its recovery state stays under `~/.local/state/rc-troll-tmux/`.
 Keep personal snapshots, logs, generated configuration, and backups out of the source tree.
 Synced agent settings can reference the same absolute path on each machine.
 They do not deploy the script at that path.
@@ -109,7 +112,7 @@ They do not deploy the script at that path.
 Remote routes have an optional `events` argument array, separate from `tmux`.
 The app starts that command to receive events. It never derives the stream command
 from the navigation command. Remote caches live under
-`~/.local/state/agent-stat/remote/<host>/hosts`.
+`~/.local/state/rc-troll/remote/<host>/hosts`.
 
 Before moving live files, validate the stream in isolated folders on both machines.
 Retain old history. Keep a compatibility launcher for active sessions that retain

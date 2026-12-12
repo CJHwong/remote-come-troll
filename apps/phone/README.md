@@ -1,17 +1,29 @@
-# remote_come_troll_phone
+# Remote Come Troll for Android
 
-A new Flutter project.
+The phone app scans a pairing code from the desktop app and opens the web console over an in-process dumbpipe connection. The Android application ID stays `com.hoss.remote_come_troll_phone` across a repository rename. Keep the same signing identity when upgrading a device.
 
-## Getting Started
+## Build and test
 
-This project is a starting point for a Flutter application.
+Use the Flutter version pinned in [CI](../../.github/workflows/project-checks.yml), Android SDK and JDK 17. Run these commands in `apps/phone`.
 
-A few resources to get you started if this is your first Flutter project:
+```sh
+flutter pub get
+flutter analyze
+flutter test
+flutter build apk --debug --target-platform android-arm64
+```
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+The repository includes an ARM64 native library under `android/app/src/main/jniLibs/arm64-v8a`. Rebuild it after changes to the transport or its dependencies with `bash tool/build_pipe.sh`. The script needs Rust, cargo-ndk and an Android NDK. Set `ANDROID_NDK_HOME` if cargo-ndk cannot locate it. Run the Flutter build again after replacing the library.
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Pair and verify
+
+1. Start the desktop web server and open **Connect Phone… → Start Sharing**.
+2. Scan the private QR code in the Android app. Keep the code out of logs, tickets and screenshots.
+3. Confirm the same sessions appear on both devices. Background and reopen the app, change networks and verify the saved pairing reconnects. A disconnected SSH machine should leave local sessions usable.
+4. To revoke the pairing, use **Replace Code…** on the Mac. Previous devices will need to pair again.
+
+## Release signing
+
+Create a private, untracked `android/key.properties` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Use an absolute path to the release keystore outside the checkout. Preserve the signing key and increment the build number for updates.
+
+Run `flutter build apk --release --target-platform android-arm64`. Release builds require the signing properties. Debug builds continue using the development key. Check the APK with Android SDK `apksigner verify --print-certs` and compare the certificate with the intended distribution identity before publishing.

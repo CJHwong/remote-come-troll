@@ -100,17 +100,14 @@ pub(super) async fn run(
     args: Args,
     mut changes: mpsc::Receiver<()>,
     stop: watch::Sender<bool>,
+    shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), String> {
     let mut listeners = Listeners::start(socket, app.clone())?;
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .map_err(|e| e.to_string())?;
-    let interrupt = tokio::signal::ctrl_c();
-    tokio::pin!(interrupt);
+    tokio::pin!(shutdown);
     let mut result = Ok(());
     loop {
         tokio::select! {
-            _=&mut interrupt =>break,
-            _=term.recv()=>break,
+            _=&mut shutdown=>break,
             changed=changes.recv()=>{
                 if changed.is_none(){result=Err("Configuration watcher stopped.".into());break;}
                 let error=listeners.apply(&args,&app).await.err().unwrap_or_default();

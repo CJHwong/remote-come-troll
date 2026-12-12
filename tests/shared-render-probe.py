@@ -166,8 +166,8 @@ def isolated_probe(root, binary, windows, mode, seconds):
     socket = str(root / "socket")
     environment = dict(os.environ)
     environment.update(
-        AGENT_STAT_DIR=str(root / "events"),
-        TMUX_SIDEBAR_STATE_DIR=str(root / "state"),
+        RC_TROLL_DIR=str(root / "events"),
+        RC_TROLL_TMUX_STATE_DIR=str(root / "state"),
     )
     environment.pop("TMUX", None)
     environment.pop("TMUX_PANE", None)

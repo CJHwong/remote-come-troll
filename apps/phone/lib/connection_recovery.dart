@@ -112,29 +112,33 @@ class _ConnectionRecoveryState extends State<ConnectionRecovery>
   Widget build(BuildContext context) {
     if (_misses < 2) return const SizedBox.shrink();
     final exhausted = _misses >= _lastAttempt;
-    return Align(
-      alignment: Alignment.topCenter,
-      child: Material(
-        color: Theme.of(context).colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: Wrap(
-            alignment: WrapAlignment.center,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Semantics(
-                liveRegion: true,
-                child: Text(exhausted ? widget.offline : widget.reconnecting),
-              ),
-              if (exhausted)
-                TextButton(onPressed: _retry, child: Text(widget.retry)),
-              if (exhausted)
-                TextButton(
-                  onPressed: widget.onLeave ?? () => Navigator.of(context).pop(true),
-                  child: Text(widget.leave),
+    return Padding(
+      padding: const EdgeInsets.only(top: 64),
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Material(
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Semantics(
+                  liveRegion: true,
+                  child: Text(exhausted ? widget.offline : widget.reconnecting),
                 ),
-            ],
+                if (exhausted)
+                  TextButton(onPressed: _retry, child: Text(widget.retry)),
+                if (exhausted)
+                  TextButton(
+                    onPressed:
+                        widget.onLeave ?? () => Navigator.of(context).pop(true),
+                    child: Text(widget.leave),
+                  ),
+              ],
+            ),
           ),
         ),
       ),

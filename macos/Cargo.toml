@@ -1,19 +1,21 @@
 [package]
-name = "agent-stat-macos"
+name = "rc-troll-macos"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
 
 [dependencies]
+rc-troll-server = { version = "0.1.0", path = "../server" }
 tempfile = "3"
 rc-troll-config = { version = "0.1.0", path = "../crates/config" }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["block2", "NSMenu", "NSMenuItem", "NSEvent", "NSBezierPath", "NSText", "NSImageView", "NSAccessibilityProtocols", "NSLayoutConstraint", "NSClipView", "NSWorkspace", "NSColor", "NSFont", "NSFontDescriptor", "NSImage", "NSParagraphStyle", "NSStringDrawing", "NSAttributedString", "NSScroller", "NSScrollView", "NSVisualEffectView", "objc2-core-graphics", "objc2-quartz-core", "NSApplication", "NSButton", "NSCell", "NSControl", "NSGraphics", "NSPanel", "NSResponder", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSTextField", "NSView", "NSWindow", "NSRunningApplication", "objc2-core-foundation", "libc"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["block2", "NSMenu", "NSMenuItem", "NSEvent", "NSBezierPath", "NSText", "NSImageView", "NSAccessibilityProtocols", "NSLayoutConstraint", "NSClipView", "NSWorkspace", "NSColor", "NSFont", "NSFontDescriptor", "NSImage", "NSParagraphStyle", "NSStringDrawing", "NSAttributedString", "NSScroller", "NSScrollView", "NSVisualEffectView", "objc2-core-graphics", "objc2-quartz-core", "NSApplication", "NSButton","NSButtonCell", "NSBitmapImageRep", "NSImageRep", "NSSwitch", "NSAlert", "NSPopUpButton", "NSSegmentedControl", "NSBox", "NSCell", "NSControl", "NSGraphics", "NSPanel", "NSResponder", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSTextField", "NSView", "NSWindow", "NSRunningApplication", "objc2-core-foundation", "libc"] }
 objc2-foundation = { version = "0.3", features = ["NSDistributedNotificationCenter", "NSNotification", "NSOperation", "block2", "NSTimer", "NSDate", "NSGeometry"] }
 notify = "8.2"
 dispatch2 = "0.3"
 serde_json = "1"
+qrcode = {version="0.14",default-features=false}
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 block2 = "0.6"
@@ -21,7 +23,7 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["CA
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 sha2 = "0.10"
 base64 = "0.22"
-agent-stat-session = { version = "0.1.0", path = "../crates/session" }
+rc-troll-session = { version = "0.1.0", path = "../crates/session" }
 rc-troll-logging = { version = "0.1.0", path = "../crates/logging" }
 tracing = "0.1"
 

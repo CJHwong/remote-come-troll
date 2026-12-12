@@ -1,5 +1,8 @@
 //! Join live processes to the tmux panes which own them. Metadata alone never opens a terminal target.
-mod acknowledgements;
+mod board;
+mod retention;
+use board::Board;
+pub use retention::checkpoint;
 mod events;
 mod profiles;
 mod remote_profiles;
@@ -24,60 +27,17 @@ use std::{
     time::{Duration, Instant},
 };
 use time::{PrimitiveDateTime, macros::format_description};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
-#[derive(Clone, Default, Debug)]
-pub struct Session {
-    pub session_id: String,
-    pub runtime: String,
-    pub profile: String,
-    pub title: String,
-    pub status: String,
-    pub status_detail: String,
-    pub dot_state: String,
-    pub needs_input: bool,
-    pub status_official: bool,
-    pub seen: String,
-    pub cwd: String,
-    pub pane_id: String,
-    pub tmux_target: String,
-    pub agent_pid: i32,
-    pub transcript_path: String,
-    pub started_at: Option<i64>,
-    pub updated_at: Option<i64>,
-    pub config_dir: String,
-    pub host: String,
-    pub ssh: String,
-    pub codex_thread_verified: bool,
-}
-impl Session {
-    pub fn dot(&self) -> &str {
-        if !self.dot_state.is_empty() {
-            return &self.dot_state;
-        }
-        match self.status.as_str() {
-            "needs_you" => "attention",
-            "busy" => "working",
-            "idle" => "ready",
-            _ => "unknown",
-        }
-    }
-    pub fn public(&self) -> Value {
-        json!({"id":self.session_id,"runtime":self.runtime,"profile":self.profile,"title":self.title,
-            "status":self.status,"statusDetail":self.status_detail,"dotState":self.dot(),"needsInput":self.needs_input,"cwd":self.cwd,"paneId":self.pane_id,
-            "tmuxTarget":self.tmux_target,"startedAt":self.started_at,"updatedAt":self.updated_at,
-            "hasTranscript":!self.transcript_path.is_empty(),"host":self.host})
-    }
-}
+pub use rc_troll_session::LiveRow as Session;
+type RolloutCache = HashMap<PathBuf, (Instant, Rollouts)>;
 #[derive(Default)]
 struct Local {
     reader: Reader,
-    checked: Option<Instant>,
     scanned: Option<Instant>,
     rows: Vec<Session>,
     error: String,
-    receipts: acknowledgements::Receipts,
-    rollouts: HashMap<PathBuf, (Instant, Rollouts)>,
+    rollouts: Arc<Mutex<RolloutCache>>,
 }
 pub(crate) fn now_secs() -> f64 {
     std::time::SystemTime::now()
@@ -90,32 +50,60 @@ pub(crate) fn now_secs() -> f64 {
 pub struct Discovery {
     config: Arc<Config>,
     hostname: Arc<str>,
+    board: Board,
+    writable: bool,
     local: Arc<Mutex<Local>>,
+    changes: watch::Sender<()>,
     remotes: Vec<Arc<Remote>>,
     ttl: Duration,
 }
 impl Discovery {
+    #[cfg(test)]
     pub fn new(config: Config) -> Self {
+        Self::open(config, false)
+    }
+    pub fn open(config: Config, writable: bool) -> Self {
+        Self::with_changes(config, writable, watch::channel(()).0)
+    }
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+    fn with_changes(config: Config, writable: bool, changes: watch::Sender<()>) -> Self {
+        let board = Board::new(&config.agents.state_dir, writable);
         let ttl = Duration::from_secs_f64(config.agents.discovery_ttl);
         let remotes = config
             .remote
             .iter()
             .cloned()
-            .map(|r| Remote::new(r, config.agents.agentstat_dir.clone(), ttl))
+            .map(|r| {
+                Remote::new(
+                    r,
+                    config.agents.state_dir.clone(),
+                    ttl,
+                    board.clone(),
+                    changes.clone(),
+                )
+            })
             .collect();
         Self {
             config: Arc::new(config),
             hostname: hostname().into(),
+            board,
+            writable,
             local: Arc::default(),
+            changes,
             remotes,
             ttl,
         }
     }
     pub fn reconfigured(&self, next: &Config) -> Self {
+        if self.config.agents.state_dir != next.agents.state_dir {
+            return Self::with_changes(next.clone(), self.writable, self.changes.clone());
+        }
         let local_changed = self.config.agents.claude_bin != next.agents.claude_bin
             || self.config.agents.claude_config_dirs != next.agents.claude_config_dirs
             || self.config.agents.codex_home != next.agents.codex_home
-            || self.config.agents.agentstat_dir != next.agents.agentstat_dir
+            || self.config.agents.state_dir != next.agents.state_dir
             || self.config.agents.infer_codex_home != next.agents.infer_codex_home
             || self.config.agents.infer_claude_profiles != next.agents.infer_claude_profiles;
         let ttl = Duration::from_secs_f64(next.agents.discovery_ttl);
@@ -126,16 +114,25 @@ impl Discovery {
                 let existing = self.remotes.iter().find(|r| {
                     r.config == *config
                         && ttl == self.ttl
-                        && self.config.agents.agentstat_dir == next.agents.agentstat_dir
+                        && self.config.agents.state_dir == next.agents.state_dir
                 });
                 existing.cloned().unwrap_or_else(|| {
-                    Remote::new(config.clone(), next.agents.agentstat_dir.clone(), ttl)
+                    Remote::new(
+                        config.clone(),
+                        next.agents.state_dir.clone(),
+                        ttl,
+                        self.board.clone(),
+                        self.changes.clone(),
+                    )
                 })
             })
             .collect();
         Self {
             config: Arc::new(next.clone()),
             hostname: self.hostname.clone(),
+            board: self.board.clone(),
+            writable: self.writable,
+            changes: self.changes.clone(),
             local: if local_changed {
                 Arc::default()
             } else {
@@ -150,8 +147,30 @@ impl Discovery {
         for remote in &self.remotes {
             rows.extend(remote.rows(force).await);
         }
+        self.board.apply_events(&mut rows);
         merge(rows)
     }
+    pub async fn view(&self, force: bool) -> Vec<Session> {
+        let rows = self.sessions(force).await;
+        let mut hosts = std::collections::BTreeMap::from([("Local".into(), "connected".into())]);
+        for remote in &self.remotes {
+            let (error, loading) = remote.info();
+            let status = if loading {
+                "catching up"
+            } else if error.is_empty() {
+                "connected"
+            } else {
+                "offline"
+            };
+            hosts.insert(remote.config.name.clone(), status.to_owned());
+        }
+        self.board.select(rows, hosts)
+    }
+
+    pub fn mark(&self, action: rc_troll_session::Action) -> std::io::Result<()> {
+        self.board.mark(action)
+    }
+
     pub async fn find(&self, id: &str, force: bool) -> Option<Session> {
         self.sessions(force)
             .await
@@ -160,44 +179,57 @@ impl Discovery {
     }
     async fn local_rows(&self, force: bool) -> Vec<Session> {
         let mut local = self.local.lock().await;
-        if force
-            || local
-                .checked
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        self.board.read(
+            &mut local.reader,
+            &self.config.agents.state_dir,
+            &self.hostname,
+            "Local",
+        );
+        // Read new records on every wakeup. Only the expensive process and
+        // profile scan observes the TTL. Its lock never gates an event read.
+        let scans = local.rollouts.clone();
+        if force || local.scanned.is_none() {
+            drop(local);
+            let mut cache = scans.lock().await;
+            if force || self.local.lock().await.scanned.is_none() {
+                self.refresh_local(&mut cache).await;
+            }
+            return self.local.lock().await.rows.clone();
+        }
+        if local.scanned.is_some_and(|t| t.elapsed() >= self.ttl)
+            && let Ok(mut cache) = scans.try_lock_owned()
         {
-            local
-                .reader
-                .read(&self.config.agents.agentstat_dir, &self.hostname);
-            local.checked = Some(Instant::now());
+            let discovery = self.clone();
+            tokio::spawn(async move {
+                discovery.refresh_local(&mut cache).await;
+                discovery.changes.send_replace(());
+            });
         }
-        if force || local.scanned.is_none_or(|t| t.elapsed() >= self.ttl) {
-            let host = Host::local();
-            let (panes, procs) = tokio::join!(list_panes(&host, "tmux"), process_table(&host));
-            match (panes, procs) {
-                (Ok(panes), Ok(procs)) => {
-                    local.error.clear();
-                    local.rows = self.local_scan(&mut local, &panes, &procs).await;
-                }
-                (Err(e), _) | (_, Err(e)) => {
-                    local.error = e;
-                    local.rows.clear();
-                }
+        local.rows.clone()
+    }
+    async fn refresh_local(&self, cache: &mut RolloutCache) {
+        let host = Host::local();
+        let (panes, procs) = tokio::join!(list_panes(&host, "tmux"), process_table(&host));
+        let (rows, error) = match (panes, procs) {
+            (Ok(panes), Ok(procs)) => {
+                self.board.processes("Local", &procs);
+                let events = self.local.lock().await.reader.events.clone();
+                (
+                    self.local_scan(cache, &events, &panes, &procs).await,
+                    String::new(),
+                )
             }
-            local.scanned = Some(Instant::now());
-        }
-        let mut rows = local.rows.clone();
-        local.receipts.refresh();
-        let now = now_secs();
-        for s in &mut rows {
-            if let Some(e) = local.reader.events.latest.get(&s.session_id) {
-                overlay(s, e, now, &local.receipts, &self.hostname);
-            }
-        }
-        rows
+            (Err(e), _) | (_, Err(e)) => (vec![], e),
+        };
+        let mut local = self.local.lock().await;
+        local.rows = rows;
+        local.error = error;
+        local.scanned = Some(Instant::now());
     }
     async fn local_scan(
         &self,
-        local: &mut Local,
+        rollouts: &mut RolloutCache,
+        events: &events::Events,
         panes: &scan::Panes,
         procs: &scan::Processes,
     ) -> Vec<Session> {
@@ -205,7 +237,6 @@ impl Discovery {
             return vec![];
         }
         let config = &self.config.agents;
-        let events = &local.reader.events;
         let claude_hints = profiles::session_homes("claude", events, panes, procs);
         let homes = profiles::local_homes(
             "claude",
@@ -260,21 +291,19 @@ impl Discovery {
             &hints,
             events,
         );
-        local.rollouts.retain(|p, _| homes.contains(p));
+        rollouts.retain(|p, _| homes.contains(p));
         for path in &homes {
-            if local.rollouts.get(path).is_none_or(|(t, i)| {
+            if rollouts.get(path).is_none_or(|(t, i)| {
                 t.elapsed() > Duration::from_secs(5) && i.outdated(path, &codex)
             }) {
-                local
-                    .rollouts
-                    .insert(path.clone(), (Instant::now(), Rollouts::read(path)));
+                rollouts.insert(path.clone(), (Instant::now(), Rollouts::read(path)));
             }
         }
         for row in &mut codex {
             let mut candidates = homes.iter().collect::<Vec<_>>();
             candidates.sort_by_key(|p| !profiles::prefer_home(row, events, p));
             for path in candidates {
-                let index = &local.rollouts[path].1;
+                let index = &rollouts[path].1;
                 let hinted = events
                     .latest
                     .get(&row.session_id)
@@ -310,9 +339,9 @@ impl Discovery {
                 ..origin
             };
             codex.extend(
-                local.rollouts[path]
+                rollouts[path]
                     .1
-                    .fallback(&origin, &codex, panes, procs),
+                    .fallback(&origin, &codex, panes, procs, events),
             );
         }
         scan::complete_codex_titles(&mut codex);
@@ -340,9 +369,12 @@ impl Discovery {
         }
         let (host, events) = if s.host == "Local" {
             let mut local = self.local.lock().await;
-            local
-                .reader
-                .read(&self.config.agents.agentstat_dir, &self.hostname);
+            self.board.read(
+                &mut local.reader,
+                &self.config.agents.state_dir,
+                &self.hostname,
+                "Local",
+            );
             (Host::local(), local.reader.events.clone())
         } else {
             let Some(remote) = self.remotes.iter().find(|r| r.config.name == s.host) else {
@@ -475,25 +507,19 @@ fn merge(rows: Vec<Session>) -> Vec<Session> {
     });
     rows
 }
-fn overlay(
-    s: &mut Session,
-    e: &Event,
-    now: f64,
-    receipts: &acknowledgements::Receipts,
-    hostname: &str,
-) {
-    if e.agent != s.runtime || (e.pid > 0 && s.agent_pid > 0 && e.pid != s.agent_pid) {
+fn overlay(s: &mut Session, e: &Event, now: f64) {
+    if !s.matches_event(&e.session) {
         return;
     }
+    s.updated_at = s
+        .activity_ms()
+        .max(Some(e.session.last.saturating_mul(1000)));
     let seen = events::marker_parts(&s.seen);
-    let acknowledged = e.acknowledged(seen) || receipts.covers(hostname, e);
+    let acknowledged = e.acknowledged(seen);
     let folded = e.state(now, seen);
-    // A newer explicit CLI dialog still needs a real terminal answer.
-    let newer_dialog = s.needs_input
-        && s.status_official
-        && s.updated_at
-            .is_some_and(|ts| ts > (e.ts * 1000.) as i64 + 1500);
-    if newer_dialog {
+    // Registry status timestamps are milliseconds. Ignore transcript file
+    // mtimes, which can advance without any change of phase.
+    if s.newer_status_than(e.session.phase_time()) {
         return;
     }
     s.needs_input = e.needs_input();
@@ -548,7 +574,7 @@ fn children(dir: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .collect()
 }
-fn hostname() -> String {
+pub fn hostname() -> String {
     let mut data = [0i8; 256];
     // SAFETY: data is writable and its length is passed to the call.
     if unsafe { libc::gethostname(data.as_mut_ptr(), 255) } != 0 {
@@ -593,6 +619,7 @@ mod tests {
             (
                 200,
                 Proc {
+                    started: String::new(),
                     pid: 200,
                     ppid: 100,
                     stat: "S".into(),
@@ -602,6 +629,7 @@ mod tests {
             (
                 300,
                 Proc {
+                    started: String::new(),
                     pid: 300,
                     ppid: 1,
                     stat: "S".into(),
@@ -611,6 +639,7 @@ mod tests {
             (
                 203,
                 Proc {
+                    started: String::new(),
                     pid: 203,
                     ppid: 100,
                     stat: "Z".into(),
@@ -651,10 +680,11 @@ mod tests {
         writeln!(f,"{}",json!({"session":"a","agent":"codex","event":"SessionStart","ts":10,"title":"named","agent_pid":20})).unwrap();
         write!(f,"{}",json!({"session":"a","agent":"codex","event":"PermissionRequest","ts":11,"agent_pid":20})).unwrap();
         let mut r = Reader::default();
-        r.read(&root, "test");
+        let mut store = rc_troll_session::Store::default();
+        r.read(&mut store, &root, "test", "Local").unwrap();
         assert_eq!(r.events.latest["a"].kind, "SessionStart");
         writeln!(f).unwrap();
-        r.read(&root, "test");
+        r.read(&mut store, &root, "test", "Local").unwrap();
         assert_eq!(r.events.title("a"), "named");
         let mut row = Session {
             runtime: "codex".into(),
@@ -663,8 +693,7 @@ mod tests {
             updated_at: Some(11010),
             ..Default::default()
         };
-        let receipts = acknowledgements::Receipts::default();
-        overlay(&mut row, &r.events.latest["a"], 11., &receipts, "test");
+        overlay(&mut row, &r.events.latest["a"], 11.);
         assert_eq!(row.dot(), "attention");
         assert!(row.needs_input);
         row.seen = format!(
@@ -672,11 +701,32 @@ mod tests {
             path.file_name().unwrap().to_string_lossy(),
             f.metadata().unwrap().len()
         );
-        overlay(&mut row, &r.events.latest["a"], 11., &receipts, "test");
+        overlay(&mut row, &r.events.latest["a"], 11.);
         assert_eq!(row.dot(), "ready");
         assert!(row.needs_input);
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn fresh_registry_phase_wins_over_a_stale_hook() {
+        let mut events = events::Events::default();
+        events.ingest_at(
+            br#"{"session":"x","ts":10,"event":"Stop","agent":"claude"}"#,
+            "day",
+            90,
+        );
+        let mut row = Session {
+            status_official: true,
+            runtime: "claude".into(),
+            status: "busy".into(),
+            status_updated_at: Some(14_000),
+            ..Default::default()
+        };
+        overlay(&mut row, &events.latest["x"], 15.);
+        assert_eq!(row.dot(), "working");
+        row.status_updated_at = Some(9_000);
+        overlay(&mut row, &events.latest["x"], 15.);
+        assert_eq!(row.dot(), "attention");
     }
     #[test]
     fn duplicate_thread_and_pane_claims_keep_rows_but_disable_delivery() {
@@ -704,5 +754,87 @@ mod tests {
             result.iter().find(|s| s.session_id == "a").unwrap().host,
             "office"
         );
+    }
+}
+
+#[cfg(test)]
+mod freshness_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[tokio::test]
+    async fn local_hooks_bypass_the_scan_timer_and_a_running_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("hosts");
+        fs::create_dir(&dir).unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = root.path().into();
+        let d = Discovery::new(config);
+        let mut file =
+            fs::File::create(dir.join(format!("{}-2099-02-03.jsonl", d.hostname))).unwrap();
+        let scanned = Instant::now() - Duration::from_secs(60);
+        let scan = {
+            let mut local = d.local.lock().await;
+            local.scanned = Some(scanned);
+            local.rows = vec![Session {
+                session_id: "active".into(),
+                host: "Local".into(),
+                agent_pid: 101,
+                runtime: "codex".into(),
+                status: "idle".into(),
+                updated_at: Some(1000),
+                ..Default::default()
+            }];
+            local.rollouts.clone().lock_owned().await
+        };
+        let record = |pid, kind: &str, ts| json!({"agent":"codex","agent_pid":pid,"event":kind,"ts":ts,"session":"active"});
+        writeln!(file, "{}", record(101, "UserPromptSubmit", 50)).unwrap();
+        let row = d.view(false).await.remove(0);
+        assert_eq!(row.dot(), "working");
+        assert_eq!(row.updated_at, Some(50_000));
+        writeln!(file, "{}", record(101, "Stop", 51)).unwrap();
+        assert_eq!(d.view(false).await[0].dot(), "attention");
+        writeln!(file, "{}", record(101, "SessionEnd", 52)).unwrap();
+        assert!(d.view(false).await.is_empty());
+        writeln!(file, "{}", record(101, "SessionStart", 53)).unwrap();
+        let resumed = d.view(false).await.remove(0);
+        assert_eq!(resumed.dot(), "ready");
+        assert_eq!(resumed.updated_at, Some(53_000));
+        writeln!(file, "{}", record(12345, "SessionEnd", 54)).unwrap();
+        assert_eq!(d.view(false).await[0].agent_pid, 101);
+        assert_eq!(d.local.lock().await.scanned, Some(scanned));
+        drop(scan);
+    }
+
+    #[test]
+    fn a_late_reminder_does_not_restore_work_that_the_registry_says_finished() {
+        let mut e = events::Events::default();
+        e.ingest_at(
+            br#"{"event":"PreToolUse","ts":10,"agent":"claude","session":"s"}"#,
+            "day",
+            100,
+        );
+        e.ingest_at(
+            br#"{"event":"Notification","ts":200,"agent":"claude","session":"s"}"#,
+            "day",
+            150,
+        );
+        let mut row = Session {
+            runtime: "claude".into(),
+            status: "idle".into(),
+            status_official: true,
+            status_updated_at: Some(100000),
+            ..Default::default()
+        };
+        overlay(&mut row, &e.latest["s"], 210.);
+        assert_eq!(row.dot(), "ready");
+        e.ingest_at(
+            br#"{"event":"UserPromptSubmit","ts":210,"agent":"claude","session":"s"}"#,
+            "day",
+            200,
+        );
+        overlay(&mut row, &e.latest["s"], 211.);
+        assert_eq!(row.dot(), "working");
+        assert_eq!(row.updated_at, Some(210000));
     }
 }

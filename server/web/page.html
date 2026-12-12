@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Remote Come Troll</title>
   <link rel="icon" href="/static/favicon.svg?v=113" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=126">
+  <link rel="stylesheet" href="/static/style.css?v=127">
   <script src="/static/theme.js?v=113"></script>
 </head>
 <body>
@@ -68,10 +68,12 @@
             </svg>
           </div>
         </div>
-        <div class="host-errors" id="host-errors" hidden></div>
 
         <footer class="side-foot">
-          <span id="side-state" class="sse"><i></i> Connecting</span>
+          <span id="side-state" class="sse" role="status"><i></i> Connecting</span>
+          <!-- The phone app fills this slot with a connection button that
+               opens its native connection sheet. The browser leaves it empty. -->
+          <span id="phone-connection-slot"></span>
         </footer>
       </div>
     </aside>
@@ -86,9 +88,6 @@
           <p id="config-error" class="host-errors" role="alert" hidden></p>
           <div class="head-meta" id="head-meta">
             <span id="meta">Sessions on this computer and over SSH appear here.</span><span class="host-chip" id="host" hidden></span>
-            <!-- The phone app fills this slot with a connection status button that
-                 opens its native connection sheet. The browser leaves it empty. -->
-            <span id="phone-connection-slot"></span>
             <button class="jump-user" id="jump-user" type="button" aria-label="Jump to your message" title="Jump to your message" hidden>
               <span class="jump-user-label">You</span>
               <span class="jump-user-text" id="jump-user-text"></span>
@@ -197,17 +196,17 @@
         <footer class="dialog-foot screen-foot">
           <button class="btn" type="button" id="terminal-keyboard" aria-controls="terminal-entry" aria-pressed="false" disabled>Keyboard</button>
           <div class="key-row" id="screen-keys" hidden role="group" aria-label="Terminal keys">
-            <button class="btn" type="button" data-prompt-key data-key="1">1</button>
-            <button class="btn" type="button" data-prompt-key data-key="2">2</button>
-            <button class="btn" type="button" data-prompt-key data-key="3">3</button>
-            <button class="btn" type="button" id="terminal-ctrl" aria-label="Control for next key" aria-pressed="false">Ctrl</button>
             <button class="btn" type="button" data-key="Tab" aria-label="Send Tab">Tab</button>
             <button class="btn" type="button" data-key="Escape" aria-label="Send Escape">Esc</button>
+            <button class="btn" type="button" id="terminal-ctrl" aria-label="Control for next key" aria-pressed="false">Ctrl</button>
             <button class="btn" type="button" data-key="Left" aria-label="Send Left">←</button>
             <button class="btn" type="button" data-key="Up" aria-label="Send Up">↑</button>
             <button class="btn" type="button" data-key="Down" aria-label="Send Down">↓</button>
             <button class="btn" type="button" data-key="Right" aria-label="Send Right">→</button>
             <button class="btn" type="button" data-key="Enter" aria-label="Send Enter">Enter</button>
+            <button class="btn is-empty" type="button" data-prompt-key data-key="1">1</button>
+            <button class="btn is-empty" type="button" data-prompt-key data-key="2">2</button>
+            <button class="btn is-empty" type="button" data-prompt-key data-key="3">3</button>
           </div>
           <button class="btn" id="screen-refresh" type="button">Refresh</button>
         </footer>
@@ -257,6 +256,6 @@
   </div>
 
   <script src="/static/highlight.min.js?v=113"></script>
-  <script type="module" src="/static/app.js?v=128"></script>
+  <script type="module" src="/static/app.js?v=129"></script>
 </body>
 </html>

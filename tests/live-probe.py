@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove the agent-stat hooks fire from real Claude Code and real Codex runs.
+"""Prove the rc-troll hooks fire from real Claude Code and real Codex runs.
 
 This is the real-run gate for step 1, not a fixture test. It builds two throwaway
 config trees under /tmp, installs the hooks into them, starts an actual agent in
@@ -36,7 +36,7 @@ CLAUDE_EVENT_COUNT = 11
 
 
 def build_tree() -> Path:
-    root = Path(tempfile.mkdtemp(prefix="agent-stat-e2e-"))
+    root = Path(tempfile.mkdtemp(prefix="rc-troll-e2e-"))
     for name in ("claude", "codex", "events"):
         (root / name).mkdir(parents=True, exist_ok=True)
 
@@ -67,7 +67,7 @@ def run(cmd: list[str], env: dict, timeout: int) -> subprocess.CompletedProcess:
 
 def install(root: Path) -> str:
     env = dict(os.environ)
-    env["AGENT_STAT_DIR"] = str(root / "events")
+    env["RC_TROLL_DIR"] = str(root / "events")
     proc = run(
         [
             sys.executable,
@@ -89,7 +89,7 @@ def install(root: Path) -> str:
 
 def run_claude(root: Path, events: str) -> int:
     env = dict(os.environ)
-    env["AGENT_STAT_DIR"] = events
+    env["RC_TROLL_DIR"] = events
     env["CLAUDE_CONFIG_DIR"] = str(root / "claude")
     print("starting a real claude session...")
     proc = subprocess.Popen(
@@ -109,7 +109,7 @@ def run_claude(root: Path, events: str) -> int:
 
 def run_codex(root: Path, events: str) -> None:
     env = dict(os.environ)
-    env["AGENT_STAT_DIR"] = events
+    env["RC_TROLL_DIR"] = events
     env["CODEX_HOME"] = str(root / "codex")
     print("starting a real codex session...")
     # No --dangerously-bypass-hook-trust here. Persisted trust must be enough,
@@ -258,7 +258,7 @@ def installer_cycle(root: Path, before: set[str], after: set[str]) -> list[str]:
         for g in hooks.values()
         for grp in g
         for h in grp.get("hooks", [])
-        if "agent-stat-hook.sh" in str(h.get("command", ""))
+        if "rc-troll-hook.sh" in str(h.get("command", ""))
     ]
     if len(ours) != CODEX_EVENT_COUNT:
         failures.append(
@@ -273,7 +273,7 @@ def installer_cycle(root: Path, before: set[str], after: set[str]) -> list[str]:
         for g in settings.values()
         for grp in g
         for h in grp.get("hooks", [])
-        if "agent-stat-hook.sh" in str(h.get("command", ""))
+        if "rc-troll-hook.sh" in str(h.get("command", ""))
     ]
     if len(ours) != CLAUDE_EVENT_COUNT:
         failures.append(

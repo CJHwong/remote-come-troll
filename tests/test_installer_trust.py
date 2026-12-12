@@ -26,7 +26,7 @@ class InstallerTrustTests(unittest.TestCase):
         self.profile.mkdir()
         self.hooks = self.profile / "hooks.json"
         self.config = self.profile / "config.toml"
-        self.own = self.handler("/old/agent-stat-hook.sh codex")
+        self.own = self.handler("/old/rc-troll-hook.sh codex")
         self.other = self.handler("echo preserve")
 
     @staticmethod
@@ -61,13 +61,25 @@ class InstallerTrustTests(unittest.TestCase):
                 "--codex-home",
                 str(self.profile),
             ],
-            env=dict(os.environ, AGENT_STAT_DIR=str(self.root / "events")),
+            env=dict(os.environ, RC_TROLL_DIR=str(self.root / "events")),
             capture_output=True,
             text=True,
             timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return tomllib.loads(self.config.read_text())["hooks"]["state"]
+
+    def test_old_agent_stat_handler_is_removed(self):
+        self.own = self.handler("/old/agent-stat-hook.sh codex")
+        self.seed([{"hooks": [self.own]}], "")
+        self.install()
+        commands = [
+            handler["command"]
+            for group in json.loads(self.hooks.read_text())["hooks"]["Stop"]
+            for handler in group["hooks"]
+        ]
+        self.assertFalse(any("agent-stat" in command for command in commands))
+        self.assertTrue(any("rc-troll" in command for command in commands))
 
     def test_reordered_unrelated_group_retains_its_trust(self):
         self.seed(
@@ -149,7 +161,7 @@ class InstallerTrustTests(unittest.TestCase):
         self.assertEqual(states[self.key(1)]["trusted_hash"], "second")
         handlers = json.loads(self.hooks.read_text())["hooks"]["Stop"]
         own_count = sum(
-            "agent-stat" in handler["command"]
+            "rc-troll" in handler["command"]
             for group in handlers
             for handler in group["hooks"]
         )

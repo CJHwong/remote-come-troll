@@ -3,7 +3,45 @@
 Each of these is a decision that looks odd until you know what it stands on. Most of them
 were measured, not assumed.
 
-## Two interfaces share event collection
+## The menu and web console share one session list
+
+The macOS app runs discovery on a worker thread and reads the session store directly.
+Starting the web server adds an HTTP listener in the same process.
+Phone and browser clients read the same rows through `/api/state` and `/api/events`.
+Stopping that listener leaves the store and discovery running.
+An independent `rc-troll serve` process uses the same code.
+
+Each row has a host and session ID. The app checks processes and tmux panes
+every ten seconds by default. Between checks, local file changes and streamed
+remote events wake the menu worker. It reads complete records and updates the
+status and age of existing rows without waiting for SSH. Opening the panel
+requests a fresh snapshot. Background scans also wake the worker when they finish.
+
+A newer Claude status takes precedence over an older hook phase. An idle reminder
+cannot make an earlier tool call look active again. An explicit session end
+removes that thread even if the agent process continues with a different thread.
+Terminal input still requires a verified live target.
+
+## Checkpoint and recovery
+
+The app saves session state, acknowledgements, dismissals and complete line offsets
+in `state.json` under the state directory. At startup it resumes each daily log
+after the last complete record. A partial line waits for the next append.
+The app checks the live process list before displaying saved sessions.
+
+After publishing the checkpoint, the app retains today and the six preceding calendar days.
+It removes only unchanged, fully read daily logs for the matching host.
+Malformed or partially written files stay in place. Transcript files are independent.
+The remote helper accepts a seven-day window from a compatible receiver and continues
+to validate the length and tail digest of each file in that window.
+
+Run `rc-troll checkpoint` to preview a manual migration.
+For a remote archive, add `--import-remote NAME DIRECTORY` with a configured remote name
+and a directory of daily logs. Quit the app and stop any standalone writer before adding
+`--apply`. The command verifies the saved state before pruning covered local days.
+It leaves the imported archive intact.
+
+## The sidebar reads the same hooks
 
 The macOS panel and optional tmux sidebar read the events written by the same hooks.
 The terminal installer adds no agent hooks, and the sidebar needs no running macOS panel.
@@ -22,7 +60,7 @@ See the [terminal reference](../tmux/docs/reference.md) for supported hosts, con
 
 ## One writer per file
 
-Each machine writes its own events under `~/.local/state/agent-stat/hosts`.
+Each machine writes its own events under `~/.local/state/rc-troll/hosts`.
 The file name carries the host. The stream helper serves only files for its exact host.
 It never forwards cached events from another machine.
 The app uses `gethostname(2)` and the hook uses `uname -n` to identify the local host.
@@ -33,12 +71,9 @@ The hook writes locally, so a failed network connection cannot delay an agent.
 
 ## The hook can never block an agent
 
-Three things stand between a broken hook and a blocked tool call. The registered command
-forces exit 0 with no `exec`. The installer refuses a script that does not parse, or that
-has an apostrophe in a comment. And `scripts/test.sh` checks both scripts for both faults
-before it builds. That combination is not caution for its own sake: a shell syntax error
-once reached a real config, and exit code 2 from a hook means "block the tool call", so
-every session that picked it up stopped working.
+The shared marketplace command runs the native recorder with a three-second timeout and returns success even when the executable is missing. The recorder returns an empty JSON response for malformed input or storage failures. It takes the agent process ID from the invoking shell and writes only the fields needed by the session store.
+
+The earlier shell hooks still serve sessions that cached their old registration. The build parses those scripts and checks their quoting because exit code 2 can block a tool call. New installations use the bundled marketplace.
 
 ## A remote click needs a route
 
@@ -51,15 +86,8 @@ that machine, which is why the pane comes up in the tab you already have attache
 
 ## The fold is deterministic
 
-The panel's state depends only on the events seen, in order.
-Reading the same records again does not change that state.
-Session names also use Codex's saved index as metadata.
-The app reuses parsed names while the index metadata stays unchanged.
-It checks the inode, size, modification time, and change time before reuse.
-An index with coarse timestamps receives a full read.
-Name updates do not change the state, event time, or attention count.
-This matters when a replaced file requires a read from the start.
-A counter that increments on every read would count the same event twice.
+The shared reducer uses the file name and end offset of each complete event.
+Replaying a record at the same position leaves the session unchanged.
 Record positions also distinguish events that share a timestamp.
 Clicks and dismissals save those positions, so a later event can restore attention within the same second.
 Existing memory files remain readable.
@@ -85,9 +113,8 @@ The receiver requests these frames explicitly, so older receivers keep their exi
 Request writes cannot block the watchdog. A helper that ignores shutdown receives a forced stop after one second.
 The helper sends status every five seconds.
 Status also carries names for known sessions from the local Codex indexes.
-Status includes process identifiers and start times, so a reused identifier cannot revive a closed session.
-Remote processes use the same 60-second grace period as local processes after they vanish.
-The helper reports liveness for the same 24 hours the panel keeps a row. A row with no answer stays up, so a shorter helper window left ended runs on screen.
+The helper checks process identifiers and start times when it reports liveness.
+Discovery checks the current processes and tmux panes before exposing a terminal target.
 
 ## Work in flight counts whoever is doing it
 

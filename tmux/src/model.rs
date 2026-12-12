@@ -278,7 +278,7 @@ fn entry(fields: &[&str], processes: &HashMap<u32, Process>) -> Entry {
                 .map(|process| process.command.clone())
         })
         .unwrap_or_else(|| fields[9].to_owned());
-    if command.contains("agent-stat-new-") {
+    if command.contains("rc-troll-new-") {
         command = processes
             .get(&root_pid)
             .and_then(|process| process.command.split_whitespace().next())

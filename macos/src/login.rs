@@ -2,6 +2,7 @@
 use objc2_service_management::{SMAppService, SMAppServiceStatus as Status};
 
 pub fn state() -> Status {
+    // SAFETY: The main app service belongs to this signed bundle and takes no pointers.
     unsafe { SMAppService::mainAppService().status() }
 }
 
@@ -28,6 +29,7 @@ fn description(status: Status) -> &'static str {
 }
 
 fn set(enabled: bool) -> Result<(), String> {
+    // SAFETY: The main app service belongs to this signed bundle and reports failures.
     unsafe {
         let service = SMAppService::mainAppService();
         if enabled {
@@ -42,6 +44,7 @@ fn set(enabled: bool) -> Result<(), String> {
 pub fn toggle() -> Result<(), String> {
     let status = state();
     if status == Status::RequiresApproval {
+        // SAFETY: The call opens the login items pane and takes no pointers.
         unsafe { SMAppService::openSystemSettingsLoginItems() };
         Ok(())
     } else {

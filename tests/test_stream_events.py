@@ -45,6 +45,7 @@ class Consumer:
         file_limit=None,
         progress=None,
         restore_delay=0,
+        window_days=None,
     ):
         arguments = [
             sys.executable,
@@ -100,6 +101,8 @@ raise SystemExit(helper.main())
         self.thread = threading.Thread(target=self.read_frames, daemon=True)
         self.thread.start()
         request = {"protocol": 1, "offsets": offsets or {}}
+        if window_days is not None:
+            request["windowDays"] = window_days
         if progress is not None:
             request["progress"] = progress
         self.process.stdin.write(json.dumps(request) + "\n")
@@ -269,7 +272,7 @@ class StreamEventsTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(frames[1]["content"]), second)
 
     def test_requested_progress_keeps_slow_cached_restore_alive(self):
-        home = tempfile.TemporaryDirectory(prefix="agent-stat-helper-home-")
+        home = tempfile.TemporaryDirectory(prefix="rc-troll-helper-home-")
         self.addCleanup(home.cleanup)
         history = b"".join(record(session="cached") for _ in range(40))
         appended = record(session="appended", message="繁體中文")
@@ -640,6 +643,16 @@ class StreamEventsTests(unittest.TestCase):
         self.write(content=first)
         self.assert_error(self.start({TODAY: cursor(first[:-1])}), "newline boundary")
 
+    def test_negotiated_window_accepts_expired_cursors_but_checks_current_files(self):
+        old = f"{HOST}-2000-01-01.jsonl"
+        recent = f"{HOST}-{datetime.date.today()}.jsonl"
+        consumer = Consumer(self.directory, {old: cursor(b"")}, window_days=7)
+        self.addCleanup(consumer.close)
+        self.assertEqual(consumer.next("status")["alive"], {})
+        broken = Consumer(self.directory, {recent: cursor(b"")}, window_days=7)
+        self.addCleanup(broken.close)
+        self.assert_error(broken, "missing")
+
     def test_missing_file_is_rejected(self):
         self.assert_error(self.start({TODAY: cursor(b"")}), "missing")
 
@@ -752,16 +765,40 @@ time.sleep(0.3)
     def test_process_start_mismatch_and_old_session_are_not_alive(self):
         self.write(
             content=record(agent_start="wrong start")
-            + record("expired", ts=time.time() - 25 * 3600)
+            + record("expired", pid=999999, ts=time.time() - 25 * 3600)
         )
         status = self.start().next("status")
         self.assertFalse(status["alive"]["sample"])
-        self.assertNotIn("expired", status["alive"])
+        self.assertFalse(status["alive"]["expired"])
 
     def test_alive_window_matches_the_panel_window(self):
         # The panel keeps a row for 24 hours. A row it gets no answer for stays up.
         self.write(content=record("half_day", ts=time.time() - 13 * 3600))
         self.assertTrue(self.start().next("status")["alive"]["half_day"])
+
+
+class HistoryTests(unittest.TestCase):
+    def test_latest_old_store_session_is_remembered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            new = root / "rc-troll"
+            old = root / "agent-stat" / "hosts"
+            new.mkdir()
+            old.mkdir(parents=True)
+            event = {
+                "session": "old-live",
+                "ts": time.time() - 200000,
+                "agent_pid": os.getpid(),
+                "agent_start": "start",
+                "event": "SessionStart",
+            }
+            (old / f"{HOST}-2026-12-11.jsonl").write_text(
+                json.dumps(event) + "\n", encoding="utf-8"
+            )
+            sessions = {}
+            STREAM.remember_history(new, HOST, sessions)
+            self.assertEqual(sessions["old-live"]["agent_pid"], os.getpid())
+            self.assertEqual(sessions["old-live"]["agent_start"], "start")
 
 
 if __name__ == "__main__":

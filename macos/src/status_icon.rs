@@ -83,7 +83,7 @@ impl Icon {
         button.setTitle(&NSString::from_str(""));
         button.setToolTip(Some(&NSString::from_str("Remote Come Troll")));
         button.setAccessibilityLabel(Some(&NSString::from_str("Remote Come Troll")));
-        // AppKit exports its font weights as immutable framework constants.
+        // SAFETY: AppKit exports its font weights as immutable framework constants.
         let bold = unsafe { NSFontWeightBold };
         let font = NSFont::monospacedDigitSystemFontOfSize_weight(NSFont::systemFontSize(), bold);
         button.setFont(Some(&font));
@@ -126,7 +126,7 @@ impl ScreenNotifications {
             let block = RcBlock::new(move |_| {
                 let _ = tx.send(Request::Awake(awake));
             });
-            // The sendable closure only posts a state change to the reader's queue.
+            // SAFETY: The center retains the block until the token is removed; the queue is the main queue.
             let token = unsafe {
                 center.addObserverForName_object_queue_usingBlock(
                     Some(name),
@@ -137,7 +137,7 @@ impl ScreenNotifications {
             };
             registrations.push((center.clone(), token));
         };
-        // These notification names are immutable constants exported by AppKit.
+        // SAFETY: AppKit exports these notification names as immutable framework constants.
         unsafe {
             watch(&workspace, NSWorkspaceScreensDidSleepNotification, false);
             watch(&workspace, NSWorkspaceWillSleepNotification, false);
@@ -162,7 +162,7 @@ impl ScreenNotifications {
 impl Drop for ScreenNotifications {
     fn drop(&mut self) {
         for (center, token) in &self.0 {
-            // Each token came from addObserverForName on this center.
+            // SAFETY: Each token came from addObserverForName on this center and is removed once.
             unsafe {
                 center.removeObserver((**token).as_ref());
             }

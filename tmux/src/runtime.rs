@@ -17,9 +17,9 @@ pub fn home() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("HOME is unset"))
 }
 pub fn state_root() -> io::Result<PathBuf> {
-    Ok(env::var_os("TMUX_SIDEBAR_STATE_DIR")
+    Ok(env::var_os("RC_TROLL_TMUX_STATE_DIR")
         .map(PathBuf::from)
-        .unwrap_or(home()?.join(".local/state/tmux-sidebar")))
+        .unwrap_or(home()?.join(".local/state/rc-troll-tmux")))
 }
 pub fn stamp() -> u128 {
     SystemTime::now()
@@ -123,7 +123,7 @@ pub fn lock(path: &Path, nonblocking: bool) -> io::Result<Option<File>> {
         .mode(0o600)
         .open(path)?;
     let operation = libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 };
-    // The descriptor stays owned by File until the lock leaves scope.
+    // SAFETY: The descriptor belongs to file and operation is a valid flock request.
     if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
         return Ok(Some(file));
     }

@@ -13,8 +13,12 @@ UNIVERSAL="$HERE/.build/universal"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$HERE/Cargo.toml" | head -1)"
 [ -n "$VERSION" ] || { echo "could not read the workspace version" >&2; exit 1; }
 IDENTITY="${CODESIGN_IDENTITY:-}"
-if [ -z "$IDENTITY" ]; then
-    echo "CODESIGN_IDENTITY must name a Developer ID Application identity." >&2
+case "$IDENTITY" in
+    "Developer ID Application: "*) ;;
+    *) echo "CODESIGN_IDENTITY must name a Developer ID Application identity." >&2; exit 2 ;;
+esac
+if ! security find-identity -v -p codesigning | grep -F "\"$IDENTITY\"" >/dev/null; then
+    echo "The requested Developer ID Application identity is unavailable." >&2
     exit 2
 fi
 
@@ -41,10 +45,6 @@ lipo -create \
     "$IDENTITY" 1
 
 if [ -n "${NOTARY_PROFILE:-}" ]; then
-    if [[ "$(security find-identity -v -p codesigning)" != *"Developer ID Application"* ]]; then
-        echo "NOTARY_PROFILE is set, but no Developer ID Application identity is installed." >&2
-        exit 2
-    fi
     ZIP="$HERE/.build/Remote Come Troll $VERSION.zip"
     ditto -c -k --keepParent "$APP" "$ZIP"
     xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait

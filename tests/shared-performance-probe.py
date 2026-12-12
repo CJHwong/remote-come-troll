@@ -55,8 +55,8 @@ def sample(root, binary, windows, seconds, label):
     environment = dict(os.environ)
     environment.update(
         HOME=str(root),
-        AGENT_STAT_DIR=str(root / "events"),
-        TMUX_SIDEBAR_STATE_DIR=str(root / "state"),
+        RC_TROLL_DIR=str(root / "events"),
+        RC_TROLL_TMUX_STATE_DIR=str(root / "state"),
         AUDIT_CALLS=str(calls),
         PATH=str(proxy) + os.pathsep + os.environ["PATH"],
     )

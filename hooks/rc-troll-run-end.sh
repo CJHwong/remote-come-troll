@@ -1,7 +1,7 @@
 #!/bin/sh
-# agent-stat end bridge.
+# rc-troll end bridge.
 #
-# Usage: agent-stat-run-end.sh <agent-session-id>
+# Usage: rc-troll-run-end.sh <agent-session-id>
 #
 # An orchestrator that runs an agent per turn leaves a row behind: an interactive
 # per turn, and tears the tmux pane down when the turn ends. An interactive codex
@@ -33,15 +33,15 @@ set -u
 umask 077
 
 session=${1:-}
-dir=${AGENT_STAT_DIR:-$HOME/.local/state/agent-stat}
+dir=${RC_TROLL_DIR:-$HOME/.local/state/rc-troll}
 hosts="$dir/hosts"
 
 fail() {
-    printf 'agent-stat end bridge: %s\n' "$1" >&2
+    printf 'rc-troll end bridge: %s\n' "$1" >&2
     exit 2
 }
 
-[ -n "$session" ] || fail "usage: agent-stat-run-end.sh <agent-session-id>"
+[ -n "$session" ] || fail "usage: rc-troll-run-end.sh <agent-session-id>"
 
 # A session id is a uuid. Anything else is a caller bug, and it would also create
 # a row that never existed, which the panel would show for a few seconds.

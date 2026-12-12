@@ -24,11 +24,8 @@ pub enum Request {
     Tabs(Vec<navigation::Tab>),
 }
 
-pub fn print_snapshot() {
-    let snapshot = Model::new().refresh().unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1)
-    });
+pub fn print_snapshot(desktop: rc_troll_server::Desktop) {
+    let snapshot = Model::new(desktop).refresh(true);
     let groups:Vec<_> = snapshot.groups.iter().map(|g| serde_json::json!({
         "host":g.host,"rows":g.rows.iter().map(|r| serde_json::json!({
             "id":r.id,"agent":r.agent,"folder":r.folder,"detail":r.detail,"tab":r.tab,"accent":format!("{:?}",r.accent)
@@ -67,7 +64,13 @@ pub fn navigation_queue(worker: Sender<Request>) -> Sender<(u64, Navigation)> {
 fn watch(dir: &std::path::Path, tx: Sender<Request>) -> notify::Result<notify::RecommendedWatcher> {
     let mut watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
-            Ok(event) if !event.kind.is_access() => {
+            Ok(event)
+                if !event.kind.is_access()
+                    && event
+                        .paths
+                        .iter()
+                        .any(|path| path.extension().is_some_and(|ext| ext == "jsonl")) =>
+            {
                 let _ = tx.send(Request::Changed);
             }
             Err(e) => eprintln!("Events watcher: {e}"),
@@ -80,16 +83,21 @@ fn watch(dir: &std::path::Path, tx: Sender<Request>) -> notify::Result<notify::R
 pub fn start(
     writer: Option<std::fs::File>,
     options: crate::MenuOptions,
+    desktop: rc_troll_server::Desktop,
 ) -> Result<Sender<Request>, String> {
     let (tx, rx) = mpsc::channel();
     let sender = tx.clone();
+    let discovered = tx.clone();
+    desktop.on_discovery(move || {
+        let _ = discovered.send(Request::Changed);
+    });
     let notifier = tx.clone();
     let watcher = rc_troll_config::ConfigWatcher::new(options.config.as_deref(), move || {
         let _ = notifier.send(Request::ReloadConfig);
     })?;
     thread::spawn(move || {
         let _watcher = watcher;
-        run(rx, sender, writer, options);
+        run(rx, sender, writer, options, desktop);
     });
     Ok(tx)
 }
@@ -154,11 +162,12 @@ struct Sources {
 }
 
 impl Sources {
-    fn new(writer: Option<std::fs::File>, tx: &Sender<Request>) -> Self {
-        let mut model = Model::new();
-        if writer.is_none() {
-            model.use_observer_memory();
-        }
+    fn new(
+        writer: Option<std::fs::File>,
+        tx: &Sender<Request>,
+        desktop: rc_troll_server::Desktop,
+    ) -> Self {
+        let model = Model::new(desktop);
         let watcher = watch(&model.events, tx.clone())
             .inspect_err(|e| eprintln!("Event watcher unavailable, using the refresh timer: {e}"))
             .ok();
@@ -174,7 +183,7 @@ impl Sources {
     }
     fn sync(&mut self, tx: &Sender<Request>) {
         if let Some(settings) = crate::settings() {
-            self.model.replace_routes(settings.peers.routes(None));
+            self.model.routes = settings.peers.routes(None);
             self.model
                 .live_connections
                 .retain(|name, _| self.model.routes.contains_key(name));
@@ -194,13 +203,12 @@ impl Sources {
             &[],
         )?;
         let old = crate::settings().ok_or("Missing menu settings")?;
-        let root_changed = self.model.events != config.agents.agentstat_dir;
+        let root_changed = self.model.events != config.agents.state_dir;
         // Open all new resources first. A bad path keeps the current streams and state.
         let next = if root_changed {
             let writer =
-                crate::acquire_writer(&config.agents.agentstat_dir).map_err(|e| e.to_string())?;
-            let watcher =
-                watch(&config.agents.agentstat_dir, tx.clone()).map_err(|e| e.to_string())?;
+                crate::acquire_writer(&config.agents.state_dir).map_err(|e| e.to_string())?;
+            let watcher = watch(&config.agents.state_dir, tx.clone()).map_err(|e| e.to_string())?;
             Some((writer, watcher))
         } else {
             None
@@ -211,10 +219,7 @@ impl Sources {
             self.streams.clear();
             self.writer = writer;
             self.watcher = Some(watcher);
-            self.model = Model::new();
-            if self.writer.is_none() {
-                self.model.use_observer_memory();
-            }
+            self.model = Model::new(self.model.desktop.clone());
             self.lookups = crate::identities::Lookups::new();
         } else {
             self.lookups.reconfigure(&old.peers, &settings.peers);
@@ -222,7 +227,7 @@ impl Sources {
         self.sync(tx);
         on_main(move |c| {
             c.config_error(None);
-            c.server_action(crate::server::Action::Address(config.server));
+            c.server_action(crate::server::Action::Address(Box::new(config)));
         });
         Ok(())
     }
@@ -232,12 +237,13 @@ fn run(
     tx: Sender<Request>,
     writer: Option<std::fs::File>,
     options: crate::MenuOptions,
+    desktop: rc_troll_server::Desktop,
 ) {
-    let mut sources = Sources::new(writer, &tx);
+    let mut sources = Sources::new(writer, &tx, desktop);
     let mut previous: Option<Snapshot> = None;
     let mut open = false;
     let mut awake = true;
-    let mut busy = false;
+
     let mut stepper = crate::status_icon::Stepper::default();
     let mut shown_icon = (0, 0);
     let mut interval = Duration::ZERO;
@@ -247,6 +253,7 @@ fn run(
     let mut tabs = Vec::new();
     let mut first = Request::ReloadConfig;
     loop {
+        let mut opening = false;
         for request in std::iter::once(first).chain(rx.try_iter()) {
             let result = match request {
                 Request::Shutdown(done) => {
@@ -285,6 +292,7 @@ fn run(
                 }
                 Request::Open(value) => {
                     open = value;
+                    opening = value;
                     if open {
                         tab_time = None;
                     }
@@ -315,30 +323,29 @@ fn run(
                 let _ = tx.send(Request::Tabs(navigation::tabs()));
             });
         }
-        match sources.model.refresh() {
-            Ok(mut snapshot) => {
-                for row in snapshot.groups.iter_mut().flat_map(|g| &mut g.rows) {
-                    if row.tab.is_none() {
-                        row.tab = navigation::tab_label(&row.target, &tabs);
-                    }
-                }
-                busy = snapshot
-                    .groups
-                    .iter()
-                    .flat_map(|g| &g.rows)
-                    .any(|row| row.working);
-                let step = stepper.advance(awake && busy, Instant::now());
-                let icon = (step, snapshot.attention);
-                if shown_icon != icon {
-                    shown_icon = icon;
-                    on_main(move |c| c.update_icon(icon.0, icon.1));
-                }
-                if previous.as_ref() != Some(&snapshot) {
-                    previous = Some(snapshot.clone());
-                    on_main(move |c| c.update(snapshot));
+        let busy;
+        {
+            let mut snapshot = sources.model.refresh(false);
+            for row in snapshot.groups.iter_mut().flat_map(|g| &mut g.rows) {
+                if row.tab.is_none() {
+                    row.tab = navigation::tab_label(&row.target, &tabs);
                 }
             }
-            Err(e) => on_main(move |c| c.error(e.to_string())),
+            busy = snapshot
+                .groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .any(|row| row.working);
+            let step = stepper.advance(awake && busy, Instant::now());
+            let icon = (step, snapshot.attention);
+            if shown_icon != icon {
+                shown_icon = icon;
+                on_main(move |c| c.update_icon(icon.0, icon.1));
+            }
+            if opening || previous.as_ref() != Some(&snapshot) {
+                previous = Some(snapshot.clone());
+                on_main(move |c| c.update(snapshot));
+            }
         }
         let cadence = crate::status_icon::cadence(open, awake, busy);
         let now = Instant::now();

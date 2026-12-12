@@ -4,3 +4,6 @@ __pycache__/
 .DS_Store
 .ruff_cache/
 target/
+# Local session notes and browser diagnostics can contain private data.
+/.claude/handoffs/
+.playwright-cli/

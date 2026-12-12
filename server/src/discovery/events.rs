@@ -1,10 +1,10 @@
-//! Read complete records once. A partially appended event is retried at its original byte offset.
-use super::{integer, string, valid_id};
-use serde_json::Value;
+//! Persist complete line boundaries. Never advance past a partial append.
+use super::valid_id;
+use rc_troll_session::{Action, Event as Record, FileCursor, Position, Store};
 use std::{
     collections::HashMap,
     fs::{self, File, Metadata},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration as WallDuration, SystemTime},
@@ -23,106 +23,151 @@ impl Events {
         self.latest.get(id).map(|e| e.title.as_str()).unwrap_or("")
     }
 
+    // An on-demand ssh tail is also used to verify a command target. No tail
+    // may advance a durable cursor because its first chunk can start mid-file.
     pub fn ingest_at(&mut self, line: &[u8], filename: &str, end: u64) {
-        let Ok(record) = serde_json::from_slice::<Value>(line) else {
+        let Ok(record) = serde_json::from_slice::<Record>(line) else {
             return;
         };
-        let id = string(&record, "session");
-        let kind = string(&record, "event");
-        if !valid_id(id) || kind.is_empty() {
+        let Some(id) = record.session.as_deref().filter(|id| valid_id(id)) else {
             return;
-        }
-        if kind == "Acknowledged" {
-            if let Some(event) = self.latest.get_mut(id) {
-                event.acknowledge(&record);
-            }
-            return;
-        }
-        if (kind == "RunEnd" || string(&record, "agent").is_empty())
-            && !self.latest.contains_key(id)
+        };
+        if !self.latest.contains_key(id)
+            && (record.agent.as_deref().unwrap_or("").is_empty()
+                || matches!(record.event.as_str(), "Acknowledged" | "RunEnd")
+                || record.agent_id.as_deref().is_some_and(|s| !s.is_empty()))
         {
             return;
         }
-        let event = self
+        let id = id.to_owned();
+        let mut session = self
             .latest
-            .entry(id.into())
-            .or_insert_with(|| Event::new(id));
-        event.fold(&record, filename, end);
+            .remove(&id)
+            .map(|e| e.session)
+            .unwrap_or_default();
+        session.apply(
+            record,
+            Position {
+                file: filename.into(),
+                offset: end,
+            },
+        );
+        self.latest
+            .insert(id.clone(), Event::from_session(&id, session));
     }
 }
-fn timestamp(v: &Value) -> f64 {
-    v["ts"]
-        .as_f64()
-        .or_else(|| v["ts"].as_str().and_then(|s| s.parse().ok()))
-        .filter(|t| t.is_finite())
-        .unwrap_or(0.)
+
+fn stamp(meta: &Metadata) -> (i64, i64) {
+    (meta.mtime(), meta.mtime_nsec())
 }
-#[derive(Default)]
-struct Cursor {
-    inode: u64,
-    size: u64,
-    modified: (i64, i64),
-    offset: u64,
+pub(super) fn matches(cursor: &FileCursor, meta: &Metadata) -> bool {
+    cursor.inode == meta.ino() && cursor.size == meta.len() && cursor.modified == stamp(meta)
 }
-impl Cursor {
-    fn replaced(&self, meta: &Metadata) -> bool {
-        self.inode != meta.ino()
-            || self.size > meta.len()
-            || (self.size == meta.len() && self.modified != (meta.mtime(), meta.mtime_nsec()))
-    }
-}
+
 #[derive(Default)]
 pub(super) struct Reader {
-    offsets: HashMap<PathBuf, Cursor>,
     pub events: Events,
+    pub loaded: bool,
 }
 impl Reader {
-    pub fn read(&mut self, base: &Path, host: &str) {
-        let files = candidates(&hosts_dir(base), host)
-            .into_iter()
-            .filter_map(|file| {
-                let meta = fs::metadata(&file).ok()?;
-                meta.is_file().then_some((file, meta))
-            })
-            .collect::<Vec<_>>();
-        if files
-            .iter()
-            .any(|(path, meta)| self.offsets.get(path).is_some_and(|c| c.replaced(meta)))
-        {
-            // Offsets in a receipt belong to the old contents. Fold the replacement from scratch.
-            self.offsets.clear();
-            self.events = Events::default();
-        }
-        for (file, meta) in files {
-            let cursor = self.offsets.entry(file.clone()).or_default();
-            if cursor.inode == meta.ino() && cursor.size == meta.len() {
-                continue;
-            }
-            let Ok(mut stream) = File::open(&file) else {
-                continue;
-            };
-            if stream.seek(SeekFrom::Start(cursor.offset)).is_err() {
-                continue;
-            }
-            let filename = file.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            let mut reader = BufReader::new(stream.take(meta.len().saturating_sub(cursor.offset)));
-            let mut line = Vec::new();
-            loop {
-                line.clear();
-                let Ok(size) = reader.read_until(b'\n', &mut line) else {
-                    break;
-                };
-                if size == 0 || line.last() != Some(&b'\n') {
-                    break;
+    pub fn read(
+        &mut self,
+        store: &mut Store,
+        base: &Path,
+        hostname: &str,
+        host: &str,
+    ) -> io::Result<bool> {
+        let paths = candidates(&hosts_dir(base), hostname);
+        let changed = replay(store, host, &paths)?;
+        if changed || !self.loaded {
+            self.loaded = true;
+            self.events.latest.clear();
+            let prefix = format!("{host}/");
+            for (key, row) in store
+                .sessions
+                .range(prefix.clone()..)
+                .take_while(|(key, _)| key.starts_with(&prefix))
+            {
+                if row.position.is_some() {
+                    let id = &key[prefix.len()..];
+                    self.events
+                        .latest
+                        .insert(id.into(), Event::from_session(id, row.clone()));
                 }
-                cursor.offset += size as u64;
-                self.events.ingest_at(&line, filename, cursor.offset);
             }
-            cursor.size = meta.len();
-            cursor.inode = meta.ino();
-            cursor.modified = (meta.mtime(), meta.mtime_nsec());
         }
+        Ok(changed)
     }
+}
+
+pub(super) fn replay(store: &mut Store, host: &str, paths: &[PathBuf]) -> io::Result<bool> {
+    let mut changed = false;
+    for path in paths {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() => m,
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let Some(filename) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let key = format!("{host}/{filename}");
+        let mut cursor = store.files.get(&key).cloned().unwrap_or(FileCursor {
+            clean: true,
+            ..Default::default()
+        });
+        if matches(&cursor, &meta) {
+            continue;
+        }
+        let mut stream = File::open(path)?;
+        if cursor.inode != 0 && (cursor.inode != meta.ino() || cursor.size >= meta.len()) {
+            // A replacement invalidates positions and receipts for this file.
+            let prefix = format!("{host}/");
+            store.sessions.retain(|k, s| {
+                !k.starts_with(&prefix) || s.position.as_ref().is_none_or(|p| p.file != filename)
+            });
+            store.memory.invalidate(host, filename);
+            cursor = FileCursor {
+                clean: true,
+                ..Default::default()
+            };
+        }
+        stream.seek(SeekFrom::Start(cursor.offset))?;
+        let mut reader = BufReader::new(stream.take(meta.len().saturating_sub(cursor.offset)));
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let size = reader.read_until(b'\n', &mut line)?;
+            if size == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            cursor.offset += size as u64;
+            cursor.records += 1;
+            match serde_json::from_slice::<Record>(&line) {
+                Ok(event)
+                    if event.session.as_deref().is_some_and(valid_id)
+                        && !event.event.is_empty() =>
+                {
+                    store.reduce(Action::Event(
+                        host.into(),
+                        Box::new(event),
+                        Position {
+                            file: filename.into(),
+                            offset: cursor.offset,
+                        },
+                    ));
+                }
+                _ => cursor.clean = false,
+            }
+        }
+        cursor.size = meta.len();
+        cursor.inode = meta.ino();
+        cursor.modified = stamp(&meta);
+        store.files.insert(key, cursor);
+        changed = true;
+    }
+    Ok(changed)
 }
 pub(super) fn hosts_dir(base: &Path) -> PathBuf {
     if base.join("hosts").is_dir() {
@@ -131,7 +176,7 @@ pub(super) fn hosts_dir(base: &Path) -> PathBuf {
         base.into()
     }
 }
-fn candidates(directory: &Path, host: &str) -> Vec<PathBuf> {
+pub(super) fn candidates(directory: &Path, host: &str) -> Vec<PathBuf> {
     let paths = super::children(directory);
     let prefix = format!("{host}-");
     let mut named = paths
@@ -173,7 +218,7 @@ fn candidates(directory: &Path, host: &str) -> Vec<PathBuf> {
     files
 }
 pub(super) fn marker_parts(marker: &str) -> Option<(&str, u64)> {
-    let (name, offset) = agent_stat_session::marker_parts(marker)?;
+    let (name, offset) = rc_troll_session::marker_parts(marker)?;
     if name.is_empty() || name.contains(['/', '\\']) || matches!(name, "." | "..") {
         return None;
     }
@@ -183,7 +228,7 @@ pub(super) fn marker_parts(marker: &str) -> Option<(&str, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
     const F: &str = "desk-2026-12-10.jsonl";
     #[test]
     fn pane_marker_requires_a_positive_record_boundary_and_a_filename() {

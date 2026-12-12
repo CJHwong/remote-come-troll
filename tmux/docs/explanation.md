@@ -6,7 +6,7 @@ This page explains the design and its limits.
 ## Why status hooks are optional
 
 The sidebar manages tmux panes independently of agent status.
-The macOS panel and sidebar read the same agent-stat events, so the terminal installer adds no agent hooks.
+The macOS panel and sidebar read the same rc-troll events, so the terminal installer adds no agent hooks.
 Without those events, navigation and recovery still work; rows have no status dot.
 
 The status reader checks the host, process ancestry, and process start time before matching a record to a pane.

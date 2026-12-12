@@ -1,7 +1,7 @@
 #!/bin/sh
-# agent-stat hook.
+# rc-troll hook.
 #
-# Usage: agent-stat-hook.sh <agent>
+# Usage: rc-troll-hook.sh <agent>
 #   <agent> is "claude" or "codex". The installer registers it explicitly rather
 #   than sniffing the payload, because both tools send the same payload shape.
 #
@@ -42,7 +42,7 @@ set -u
 umask 077
 
 agent=${1:-unknown}
-dir=${AGENT_STAT_DIR:-$HOME/.local/state/agent-stat}
+dir=${RC_TROLL_DIR:-$HOME/.local/state/rc-troll}
 hosts="$dir/hosts"
 
 # The pid of the agent process, passed in by the registered wrapper. The wrapper

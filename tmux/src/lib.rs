@@ -1,3 +1,5 @@
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod actions;
 mod commands;
 mod events;
@@ -101,9 +103,9 @@ fn options(args: Vec<String>) -> io::Result<Options> {
             ],
         )?;
     }
-    result.event_root = env::var_os("AGENT_STAT_DIR")
+    result.event_root = env::var_os("RC_TROLL_DIR")
         .map(PathBuf::from)
-        .unwrap_or(runtime::home()?.join(".local/state/agent-stat"));
+        .unwrap_or(runtime::home()?.join(".local/state/rc-troll"));
     let output = std::process::Command::new("uname").arg("-n").output()?;
     if !output.status.success() {
         return Err(io::Error::other("Cannot read host name"));
@@ -256,7 +258,7 @@ pub fn run(args: Vec<String>) -> io::Result<()> {
         .any(|argument| matches!(argument.as_str(), "--help" | "-h"))
     {
         println!(
-            "agent-stat-tmux install [--home DIR] [--shared] [--apply] [--reload] [--restart]\nagent-stat-tmux install --remote HOST [--shared] [--apply] [--reload] [--restart]\nagent-stat-tmux --socket PATH --session NAME [--pane ID] ACTION\nActions: render, search-ui, enable, toggle, menu, snapshot, plan, restore, recover\nrestore --rerun PANE explicitly reruns one saved command.\nplan and restore --snapshot N pick saved snapshot N, 1 is the newest (default) and 5 the oldest."
+            "rc-troll-tmux install [--home DIR] [--shared] [--apply] [--reload] [--restart]\nrc-troll-tmux install --remote HOST [--shared] [--apply] [--reload] [--restart]\nrc-troll-tmux --socket PATH --session NAME [--pane ID] ACTION\nActions: render, search-ui, enable, toggle, menu, snapshot, plan, restore, recover\nrestore --rerun PANE explicitly reruns one saved command.\nplan and restore --snapshot N pick saved snapshot N, 1 is the newest (default) and 5 the oldest."
         );
         return Ok(());
     }

@@ -12,7 +12,7 @@ cd "$ROOT"
 rustup target add aarch64-linux-android
 # The phone profile keeps symbols and skips LTO. The release profile strips
 # this shared library, which makes Android refuse to load it.
-cargo ndk -t arm64-v8a build --profile phone --lib -p rc-troll-pipe
+cargo ndk -t arm64-v8a build --locked --profile phone --lib -p rc-troll-pipe
 
 mkdir -p "$PHONE/android/app/src/main/jniLibs/arm64-v8a"
 cp "$ROOT/target/aarch64-linux-android/phone/librc_troll_pipe.so" \

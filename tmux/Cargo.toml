@@ -1,5 +1,5 @@
 [package]
-name = "agent-stat-tmux"
+name = "rc-troll-tmux"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,7 +13,7 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-width = "0.2"
-agent-stat-session = { version = "0.1.0", path = "../crates/session" }
+rc-troll-session = { version = "0.1.0", path = "../crates/session" }
 
 [lints]
 workspace = true

@@ -129,7 +129,7 @@ tmux="/opt/test/tmux"
     assert_eq!(routes["office"].tab, "Remote window");
     assert_eq!(
         routes["lab"].events.last().unwrap(),
-        "python3 .local/state/agent-stat/bin/stream-events.py"
+        "python3 .local/state/rc-troll/bin/stream-events.py"
     );
 }
 

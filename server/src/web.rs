@@ -122,7 +122,7 @@ fn object(body: &Bytes) -> Result<Value> {
 impl App {
     async fn snapshot(&self, id: &str, after: i64, since: i64) -> Value {
         let runtime = self.runtime.borrow().clone();
-        let sessions = runtime.discovery.sessions(false).await;
+        let sessions = runtime.discovery.view(false).await;
         self.transcripts
             .prune(&sessions.iter().map(|s| s.session_id.clone()).collect());
         let selected = if let Some(s) = sessions.iter().find(|s| s.session_id == id) {
@@ -132,7 +132,8 @@ impl App {
         };
         let mut v = runtime.discovery.diagnostics().await;
         v["configError"] = json!(self.config_error.borrow().as_str());
-        v["sessions"] = Value::Array(sessions.iter().map(Session::public).collect());
+        let rows = sessions.iter().map(Session::public).collect();
+        v["sessions"] = Value::Array(rows);
         v["selected"] = selected;
         v["serverTime"] = json!(now());
         v

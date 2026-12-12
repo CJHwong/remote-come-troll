@@ -1,6 +1,6 @@
 {
   "_": [
-    "Example routes for agent-stat. Copy to ~/.config/agent-stat/routes.json.",
+    "Example routes for rc-troll. Copy to ~/.config/rc-troll/routes.json.",
     "The key is the host name in the event file name, matched exactly.",
     "events starts the remote stream helper. Install it on that machine first.",
     "tmux and tab control navigation independently of events.",
@@ -14,7 +14,7 @@
       "-o",
       "ControlPersist=no",
       "-o",
-      "ControlPath=~/.local/state/agent-stat/ssh-%C",
+      "ControlPath=~/.local/state/rc-troll/ssh-%C",
       "-T",
       "-o",
       "BatchMode=yes",
@@ -27,7 +27,7 @@
       "-o",
       "ServerAliveCountMax=3",
       "laptop",
-      "python3 .local/state/agent-stat/bin/stream-events.py"
+      "python3 .local/state/rc-troll/bin/stream-events.py"
     ],
     "tmux": [
       "ssh",
@@ -39,7 +39,7 @@
       "-o",
       "ControlPersist=30",
       "-o",
-      "ControlPath=~/.local/state/agent-stat/ssh-%C",
+      "ControlPath=~/.local/state/rc-troll/ssh-%C",
       "-o",
       "BatchMode=yes",
       "-o",

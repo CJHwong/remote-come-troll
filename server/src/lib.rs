@@ -2,7 +2,9 @@
 //! Remote Come Troll, standalone server.
 mod config;
 mod connect;
+mod desktop;
 mod discovery;
+pub use desktop::{Desktop, Listener, PhoneAction};
 pub mod doctor;
 mod error;
 mod files;
@@ -10,11 +12,13 @@ mod reload;
 mod terminal;
 mod transcripts;
 mod transport;
+pub use transport::{local_path, local_program};
 mod web;
 
 use clap::Parser;
 use config::Args;
-use discovery::{Discovery, Session};
+use discovery::Discovery;
+pub use discovery::{Session, checkpoint, hostname};
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, watch};
 
@@ -33,15 +37,15 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
         )?)
     };
     let config = reload::load(&args)?;
-    let _logging = rc_troll_logging::init(&config.agents.agentstat_dir.join("logs"), "server")?;
+    let _logging = rc_troll_logging::init(&config.agents.state_dir.join("logs"), "server")?;
     tracing::info!(
         host = %config.server.host,
         port = config.server.port,
         "server starting"
     );
-    let discovery = Discovery::new(config.clone());
+    let discovery = Discovery::open(config.clone(), !args.discover);
     if args.discover {
-        let sessions = discovery.sessions(true).await;
+        let sessions = discovery.view(true).await;
         println!(
             "{}",
             serde_json::to_string_pretty(&sessions.iter().map(Session::public).collect::<Vec<_>>())
@@ -101,7 +105,12 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
             Err(_) => tracing::warn!("opening the browser timed out"),
         }
     }
-    let result = reload::run(socket, app, args, changes, stop).await;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| e.to_string())?;
+    let result = reload::run(socket, app, args, changes, stop, async move {
+        tokio::select! { _=tokio::signal::ctrl_c()=>(), _=term.recv()=>() }
+    })
+    .await;
     match &result {
         Ok(()) => tracing::info!("server stopped"),
         Err(error) => tracing::error!(%error, "server stopped with an error"),

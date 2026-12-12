@@ -584,7 +584,7 @@ pub fn monitor(options: &Options) -> io::Result<()> {
     let Some(_lock) = rt::lock(&monitor_lock(options)?, true)? else {
         return Ok(());
     };
-    // The handler only changes a lock-free flag. Both monitor threads close normally.
+    // SAFETY: The handler only stores to an atomic flag, which is async-signal-safe.
     unsafe {
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
     }

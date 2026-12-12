@@ -74,7 +74,7 @@ def preseed_claude_trust(root: Path) -> None:
 
 def install(root: Path) -> Path:
     env = dict(os.environ)
-    env["AGENT_STAT_DIR"] = str(root / "events")
+    env["RC_TROLL_DIR"] = str(root / "events")
     proc = subprocess.run(
         [
             sys.executable,
@@ -177,7 +177,7 @@ def probe(name: str, command: list[str], root: Path, hosts: Path) -> bool:
     print(f"\n=== {name} ===")
     before = len(records(hosts))
     env = dict(os.environ)
-    env["AGENT_STAT_DIR"] = str(root / "events")
+    env["RC_TROLL_DIR"] = str(root / "events")
     if name == "claude":
         env["CLAUDE_CONFIG_DIR"] = str(root / "claude")
         env.pop("CLAUDECODE", None)
@@ -274,7 +274,7 @@ def probe(name: str, command: list[str], root: Path, hosts: Path) -> bool:
 
 
 def main() -> int:
-    root = Path(tempfile.mkdtemp(prefix="agent-stat-close-"))
+    root = Path(tempfile.mkdtemp(prefix="rc-troll-close-"))
     print(f"isolated tree: {root}")
     build_tree(root)
     preseed_claude_trust(root)

@@ -161,13 +161,13 @@ pub fn replayable(arguments: &[String]) -> bool {
     if name == "tmux"
         && arguments
             .iter()
-            .any(|argument| argument.starts_with("agent-stat-new-"))
+            .any(|argument| argument.starts_with("rc-troll-new-"))
     {
         return false;
     }
     if matches!(
         name.trim_start_matches('-'),
-        "bash" | "zsh" | "sh" | "fish" | "dash" | "claude" | "codex" | "agent-stat-tmux"
+        "bash" | "zsh" | "sh" | "fish" | "dash" | "claude" | "codex" | "rc-troll-tmux"
     ) {
         return false;
     }
@@ -183,7 +183,7 @@ pub fn replayable(arguments: &[String]) -> bool {
 fn procargs(pid: u32) -> io::Result<Vec<u8>> {
     let mut query = [libc::CTL_KERN, 49, pid as i32];
     let mut length = 0;
-    // KERN_PROCARGS2 preserves argv boundaries. The fixed query reads one process.
+    // SAFETY: KERN_PROCARGS2 reads one process and writes its argument size into length.
     if unsafe {
         libc::sysctl(
             query.as_mut_ptr(),
@@ -198,6 +198,7 @@ fn procargs(pid: u32) -> io::Result<Vec<u8>> {
         return Err(io::Error::last_os_error());
     }
     let mut contents = vec![0u8; length];
+    // SAFETY: contents holds length bytes and the kernel writes at most that many.
     if unsafe {
         libc::sysctl(
             query.as_mut_ptr(),
@@ -397,7 +398,7 @@ mod tests {
     }
     #[test]
     fn internal_startup_barriers_are_not_replayed() {
-        let arguments = ["tmux", "wait-for", "agent-stat-new-1-2"]
+        let arguments = ["tmux", "wait-for", "rc-troll-new-1-2"]
             .into_iter()
             .map(String::from)
             .collect::<Vec<_>>();
@@ -405,10 +406,7 @@ mod tests {
     }
     #[test]
     fn sidebar_startup_helpers_are_not_replayed() {
-        for executable in [
-            "agent-stat-tmux",
-            "/home/example/.agents/tmux/agent-stat-tmux",
-        ] {
+        for executable in ["rc-troll-tmux", "/home/example/.agents/tmux/rc-troll-tmux"] {
             let arguments = [executable, "--session", "0", "shell"]
                 .into_iter()
                 .map(String::from)

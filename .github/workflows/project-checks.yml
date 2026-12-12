@@ -32,6 +32,11 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Ensure the native integration suite can run
+        run: |
+          command -v jq || brew install jq
+          command -v tmux || brew install tmux
+          tmux -V
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test and build the app
@@ -53,3 +58,4 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
+          flutter build apk --debug --target-platform android-arm64 --no-pub

@@ -9,7 +9,7 @@ For procedures, see the [how-to guides](how-to.md). For a first session, use the
 | Checked host | macOS with tmux 3.7c or later; floating panes require that tmux version. |
 | Build | Rust and Cargo. |
 | Deployed sidebar | One Rust binary; no Python runtime or running macOS panel. |
-| Optional status hooks | Python 3.11 or later and `jq` for the separate shared hook installation. |
+| Optional status hooks | Shared marketplace plugin and native recorder from `rc-troll setup`. |
 
 The macOS panel builds separately with Cargo through `bash build.sh`.
 
@@ -140,7 +140,7 @@ An empty `default-command` receives the shell launcher; existing custom commands
 
 ## Installer flags
 
-Run `target/release/agent-stat-tmux install [FLAGS]` from the repository root.
+Run `target/release/rc-troll-tmux install [FLAGS]` from the repository root.
 
 | Flag | Effect |
 |---|---|
@@ -154,7 +154,7 @@ Run `target/release/agent-stat-tmux install [FLAGS]` from the repository root.
 
 ## Runtime commands
 
-Inside tmux, use `~/.agents/tmux/agent-stat-tmux --session NAME ACTION`.
+Inside tmux, use `~/.agents/tmux/rc-troll-tmux --session NAME ACTION`.
 Outside tmux, or for another server, also supply `--socket PATH`.
 
 | Action | Result |
@@ -169,16 +169,16 @@ Outside tmux, or for another server, also supply `--socket PATH`.
 
 | Path | Purpose |
 |---|---|
-| `~/.agents/tmux/agent-stat-tmux` | Executable and installer. |
+| `~/.agents/tmux/rc-troll-tmux` | Executable and installer. |
 | `~/.config/tmux/window-sidebar.conf` | Generated bindings and hooks. |
-| `~/.local/state/tmux-sidebar/sidebar.log` | Errors. |
-| `~/.local/state/tmux-sidebar/snapshots/` | The newest private recovery snapshot of each session. |
-| `~/.local/state/tmux-sidebar/snapshot-history/` | The four older snapshots of each session, `1.json` is the newest of them. |
-| `~/.local/state/tmux-sidebar/backups/` | Installation backups. |
-| `~/.local/state/agent-stat/hosts/` | Shared status events. |
-| `/tmp/agent-stat-tmux-<user-id>/shared-<hash>.*` | Private shared socket, service identity, and locks for each server. |
+| `~/.local/state/rc-troll-tmux/sidebar.log` | Errors. |
+| `~/.local/state/rc-troll-tmux/snapshots/` | The newest private recovery snapshot of each session. |
+| `~/.local/state/rc-troll-tmux/snapshot-history/` | The four older snapshots of each session, `1.json` is the newest of them. |
+| `~/.local/state/rc-troll-tmux/backups/` | Installation backups. |
+| `~/.local/state/rc-troll/hosts/` | Shared status events. |
+| `/tmp/rc-troll-tmux-<user-id>/shared-<hash>.*` | Private shared socket, service identity, and locks for each server. |
 
-`AGENT_STAT_DIR` overrides the events directory. `TMUX_SIDEBAR_STATE_DIR` overrides recovery, logs, and other runtime state.
+`RC_TROLL_DIR` overrides the events directory. `RC_TROLL_TMUX_STATE_DIR` overrides recovery, logs, and other runtime state.
 The shared socket and its locks stay in the private temporary directory shown above.
 This keeps the socket path within the macOS length limit.
 Snapshots use format V1 and retain compatibility with the retired implementation. Snapshots and backups use private permissions; keep them out of Git.
@@ -188,9 +188,9 @@ Snapshots use format V1 and retain compatibility with the retired implementation
 Run these commands from the repository root:
 
 ```sh
-cargo test --locked -p agent-stat-tmux -- --test-threads=2
-cargo clippy --locked -p agent-stat-tmux --all-targets -- -D warnings
-cargo fmt -p agent-stat-tmux --check
+cargo test --locked -p rc-troll-tmux -- --test-threads=2
+cargo clippy --locked -p rc-troll-tmux --all-targets -- -D warnings
+cargo fmt -p rc-troll-tmux --check
 ```
 
 Integration checks require tmux and rustc. They use private homes, separate servers, compiled worker fixtures, and pseudo terminals.

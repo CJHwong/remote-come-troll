@@ -22,11 +22,23 @@ for binary in "$RC_TROLL" "$PIPE"; do
     [ -x "$binary" ] || { echo "missing executable: $binary" >&2; exit 1; }
 done
 
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
+# A signed application executable refers to the enclosing Info.plist. The
+# identical build also needs a standalone signature for SSH and hook copies.
+DEPLOY="$APP/Contents/Helpers/rc-troll-deploy"
+cp "$RC_TROLL" "$DEPLOY.new"
+mv "$DEPLOY.new" "$DEPLOY"
 cp "$RC_TROLL" "$APP/Contents/MacOS/rc-troll.new"
 mv "$APP/Contents/MacOS/rc-troll.new" "$APP/Contents/MacOS/rc-troll"
 cp "$PIPE" "$APP/Contents/MacOS/rc-troll-pipe.new"
 mv "$APP/Contents/MacOS/rc-troll-pipe.new" "$APP/Contents/MacOS/rc-troll-pipe"
+
+# The CLI embeds these same files for checkout-free SSH deployments.
+MARKET="$APP/Contents/Resources/marketplace"
+mkdir -p "$MARKET/.claude-plugin" "$MARKET/plugins"
+cp "$HERE/.claude-plugin/marketplace.json" "$MARKET/.claude-plugin/"
+ditto "$HERE/plugins/remote-come-troll" "$MARKET/plugins/remote-come-troll"
+cp "$HERE/scripts/stream-events.py" "$APP/Contents/Resources/"
 
 # The app icon is the project logo drawn full bleed, because macOS frames an icon
 # that carries its own rounded corners. macOS wants an icns with fixed sizes.
@@ -68,7 +80,9 @@ SIGN=(codesign --force --sign "$IDENTITY")
 if [ "$HARDENED" = "1" ]; then
     SIGN+=(--options runtime --timestamp)
 fi
+"${SIGN[@]}" --identifier io.github.cjhwong.remotecometroll.deploy "$DEPLOY"
 "${SIGN[@]}" "$APP/Contents/MacOS/rc-troll-pipe"
 "${SIGN[@]}" "$APP"
-codesign --verify --strict "$APP"
+codesign --verify --strict --deep "$APP"
+codesign --verify --strict "$DEPLOY"
 echo "built: $APP"

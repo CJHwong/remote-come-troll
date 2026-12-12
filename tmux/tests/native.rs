@@ -17,14 +17,14 @@ fn hold_suite_lock() {
     LOCK.get_or_init(|| {
         use std::os::fd::AsRawFd;
         let file =
-            fs::File::create(std::env::temp_dir().join("agent-stat-native-tests.lock")).unwrap();
+            fs::File::create(std::env::temp_dir().join("rc-troll-native-tests.lock")).unwrap();
         assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
         file
     });
 }
 
 fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_agent-stat-tmux")
+    env!("CARGO_BIN_EXE_rc-troll-tmux")
 }
 fn success(output: Output) -> String {
     assert!(
@@ -73,8 +73,8 @@ impl Sandbox {
             .arg(&self.socket)
             .current_dir(&self.root)
             .env("HOME", &self.root)
-            .env("AGENT_STAT_DIR", self.root.join("events"))
-            .env("TMUX_SIDEBAR_STATE_DIR", self.root.join("state"))
+            .env("RC_TROLL_DIR", self.root.join("events"))
+            .env("RC_TROLL_TMUX_STATE_DIR", self.root.join("state"))
             .args(args)
             .output()
             .unwrap();
@@ -100,8 +100,8 @@ impl Sandbox {
         ]);
         command
             .env("HOME", &self.root)
-            .env("AGENT_STAT_DIR", self.root.join("events"))
-            .env("TMUX_SIDEBAR_STATE_DIR", self.root.join("state"));
+            .env("RC_TROLL_DIR", self.root.join("events"))
+            .env("RC_TROLL_TMUX_STATE_DIR", self.root.join("state"));
         command
     }
     fn start(&self, session: &str, command: &str) {
@@ -717,8 +717,8 @@ fn installer_has_one_native_runtime_and_preserves_existing_configuration() {
     }
     let config = fs::read_to_string(sandbox.root.join(".config/tmux/window-sidebar.conf")).unwrap();
     assert!(!config.contains("python"));
-    assert!(config.contains("agent-stat-tmux"));
-    assert!(sandbox.root.join(".agents/tmux/agent-stat-tmux").is_file());
+    assert!(config.contains("rc-troll-tmux"));
+    assert!(sandbox.root.join(".agents/tmux/rc-troll-tmux").is_file());
     let main = fs::read_to_string(sandbox.root.join(".tmux.conf")).unwrap();
     assert!(main.starts_with("# Existing configuration\n"));
     assert_eq!(main.matches("source-file").count(), 1);
@@ -2022,8 +2022,8 @@ fn shared_sidebars_keep_mouse_keyboard_new_windows_and_service_recovery() {
         ]);
         installer
             .env("HOME", &sandbox.root)
-            .env("TMUX_SIDEBAR_STATE_DIR", sandbox.root.join("state"))
-            .env("AGENT_STAT_DIR", sandbox.root.join("events"));
+            .env("RC_TROLL_TMUX_STATE_DIR", sandbox.root.join("state"))
+            .env("RC_TROLL_DIR", sandbox.root.join("events"));
         if shared {
             installer.arg("--shared");
         }
@@ -3281,8 +3281,8 @@ impl Client {
             .args(arguments)
             .env("TERM", "xterm-256color")
             .env("HOME", &sandbox.root)
-            .env("AGENT_STAT_DIR", sandbox.root.join("events"))
-            .env("TMUX_SIDEBAR_STATE_DIR", sandbox.root.join("state"))
+            .env("RC_TROLL_DIR", sandbox.root.join("events"))
+            .env("RC_TROLL_TMUX_STATE_DIR", sandbox.root.join("state"))
             .current_dir(&sandbox.root)
             .env_remove("TMUX")
             .stdin(slave.try_clone().unwrap())
@@ -3707,6 +3707,49 @@ fn default_shell_starts_after_the_sidebar_layout_is_ready() {
             "#{pane_height} #{pane_width}"
         ])
     );
+}
+
+#[test]
+fn reload_migrates_only_the_retired_default_shell_launcher() {
+    let sandbox = Sandbox::new();
+    sandbox.start("upgrade", "sleep 3600");
+    let home = sandbox.root.to_str().unwrap();
+    let install = || {
+        success(
+            Command::new(binary())
+                .args([
+                    "install",
+                    "--home",
+                    home,
+                    "--socket",
+                    sandbox.socket.to_str().unwrap(),
+                    "--apply",
+                    "--reload",
+                ])
+                .output()
+                .unwrap(),
+        );
+    };
+    let old = format!("'{home}/.agents/tmux/agent-stat-tmux' shell");
+    sandbox.tmux(&["set-option", "-g", "default-command", &old]);
+    install();
+    let default_command = || sandbox.tmux(&["show-options", "-gqv", "default-command"]);
+    assert_eq!(
+        default_command(),
+        format!("'{home}/.agents/tmux/rc-troll-tmux' shell")
+    );
+    sandbox.tmux(&["new-window", "-t", "upgrade:"]);
+    sandbox.tmux(&["split-window", "-h", "-t", "upgrade:"]);
+    sandbox.tmux(&["split-window", "-v", "-t", "upgrade:"]);
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(
+        sandbox.tmux(&["list-panes", "-t", "upgrade:", "-F", "#{pane_dead}"]),
+        "0\n0\n0"
+    );
+    let custom = "exec /bin/zsh -l";
+    sandbox.tmux(&["set-option", "-g", "default-command", custom]);
+    install();
+    assert_eq!(default_command(), custom);
 }
 
 #[test]
@@ -4670,7 +4713,7 @@ fn installed_upgrade_removes_legacy_files_and_restarts_only_the_sidebar() {
     };
     success(install().output().unwrap());
     sandbox.start("0", "sleep 3600");
-    let installed = sandbox.root.join(".agents/tmux/agent-stat-tmux");
+    let installed = sandbox.root.join(".agents/tmux/rc-troll-tmux");
     let mut enable = Command::new(&installed);
     enable
         .args([
@@ -4681,8 +4724,8 @@ fn installed_upgrade_removes_legacy_files_and_restarts_only_the_sidebar() {
             "enable",
         ])
         .env("HOME", &sandbox.root)
-        .env("AGENT_STAT_DIR", sandbox.root.join("events"))
-        .env("TMUX_SIDEBAR_STATE_DIR", sandbox.root.join("state"));
+        .env("RC_TROLL_DIR", sandbox.root.join("events"))
+        .env("RC_TROLL_TMUX_STATE_DIR", sandbox.root.join("state"));
     success(enable.output().unwrap());
     let content = sandbox
         .tmux(&[

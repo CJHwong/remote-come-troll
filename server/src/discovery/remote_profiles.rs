@@ -548,6 +548,7 @@ mod tests {
         let procs = HashMap::from([(
             123,
             crate::terminal::Proc {
+                started: String::new(),
                 pid: 123,
                 ppid: 100,
                 comm: "claude".into(),

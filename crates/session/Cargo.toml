@@ -1,5 +1,5 @@
 [package]
-name = "agent-stat-session"
+name = "rc-troll-session"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,6 +7,8 @@ publish = false
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
 
 [lints]
 workspace = true

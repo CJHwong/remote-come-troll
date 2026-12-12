@@ -7,17 +7,15 @@ import subprocess
 import tempfile
 import unittest
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks/agent-stat-hook.sh"
+HOOK = Path(__file__).resolve().parents[1] / "hooks/rc-troll-hook.sh"
 
 
 class HookNavigationTests(unittest.TestCase):
     def record(self, socket):
-        with tempfile.TemporaryDirectory(
-            prefix="agent-stat-hook-navigation-"
-        ) as folder:
+        with tempfile.TemporaryDirectory(prefix="rc-troll-hook-navigation-") as folder:
             root = Path(folder)
             environment = os.environ | {
-                "AGENT_STAT_DIR": str(root),
+                "RC_TROLL_DIR": str(root),
                 "AGENT_HOOK_AGENT_PID": "1",
                 "TMUX": socket,
                 "TMUX_PANE": "%7",

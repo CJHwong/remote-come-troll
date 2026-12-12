@@ -46,7 +46,7 @@ impl Remote {
             self.root.join("tools").display(),
             std::env::var("PATH").unwrap()
         );
-        Command::new(env!("CARGO_BIN_EXE_agent-stat-tmux"))
+        Command::new(env!("CARGO_BIN_EXE_rc-troll-tmux"))
             .arg("install")
             .args(arguments)
             .env("PATH", path)
@@ -102,17 +102,17 @@ fn remote_dry_run_writes_nothing_there() {
 fn remote_apply_installs_this_binary_through_the_login_shell() {
     let remote = Remote::new("apply");
     stdout(&remote.install(&["--remote", "peer", "--shared", "--apply"]));
-    let installed = fs::read(remote.home.join(".agents/tmux/agent-stat-tmux")).unwrap();
+    let installed = fs::read(remote.home.join(".agents/tmux/rc-troll-tmux")).unwrap();
     assert_eq!(
         installed,
-        fs::read(env!("CARGO_BIN_EXE_agent-stat-tmux")).unwrap()
+        fs::read(env!("CARGO_BIN_EXE_rc-troll-tmux")).unwrap()
     );
     let config = fs::read_to_string(remote.home.join(".config/tmux/window-sidebar.conf")).unwrap();
     assert!(
         config.contains(
             &remote
                 .home
-                .join(".agents/tmux/agent-stat-tmux")
+                .join(".agents/tmux/rc-troll-tmux")
                 .display()
                 .to_string()
         )

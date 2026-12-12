@@ -11,7 +11,7 @@ import time
 import unittest
 from zoneinfo import ZoneInfo
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks/agent-stat-hook.sh"
+HOOK = Path(__file__).resolve().parents[1] / "hooks/rc-troll-hook.sh"
 KEYS = [
     "v",
     "ts",
@@ -38,7 +38,7 @@ KEYS = [
 
 class HookRecordTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="agent-stat-hook-record-")
+        temporary = tempfile.TemporaryDirectory(prefix="rc-troll-hook-record-")
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.events = self.directory / "events"
@@ -46,7 +46,7 @@ class HookRecordTests(unittest.TestCase):
         self.environment.update(
             HOME=str(self.directory),
             CODEX_HOME=str(self.directory / "codex"),
-            AGENT_STAT_DIR=str(self.events),
+            RC_TROLL_DIR=str(self.events),
             AGENT_HOOK_AGENT_PID=str(os.getpid()),
         )
 

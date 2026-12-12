@@ -44,60 +44,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent-stat-hooks"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "agent-stat-macos"
-version = "0.1.0"
-dependencies = [
- "agent-stat-session",
- "base64 0.22.1",
- "block2",
- "dispatch2",
- "libc",
- "notify",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "objc2-quartz-core",
- "objc2-service-management",
- "rc-troll-config",
- "rc-troll-logging",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tracing",
-]
-
-[[package]]
-name = "agent-stat-session"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "agent-stat-tmux"
-version = "0.1.0"
-dependencies = [
- "agent-stat-session",
- "crossterm",
- "libc",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "unicode-width",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2826,15 +2772,17 @@ dependencies = [
 name = "rc-troll"
 version = "0.1.0"
 dependencies = [
- "agent-stat-hooks",
- "agent-stat-macos",
- "agent-stat-tmux",
  "clap",
  "rc-troll-config",
+ "rc-troll-hooks",
  "rc-troll-logging",
+ "rc-troll-macos",
  "rc-troll-server",
+ "rc-troll-tmux",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "toml",
  "tracing",
 ]
 
@@ -2848,6 +2796,17 @@ dependencies = [
  "shellexpand",
  "tempfile",
  "toml",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "rc-troll-hooks"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2858,6 +2817,32 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "rc-troll-macos"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "block2",
+ "dispatch2",
+ "libc",
+ "notify",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "objc2-service-management",
+ "qrcode",
+ "rc-troll-config",
+ "rc-troll-logging",
+ "rc-troll-server",
+ "rc-troll-session",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -2877,7 +2862,6 @@ dependencies = [
 name = "rc-troll-server"
 version = "0.1.0"
 dependencies = [
- "agent-stat-session",
  "async-stream",
  "axum",
  "base64 0.22.1",
@@ -2890,6 +2874,7 @@ dependencies = [
  "rand 0.8.8",
  "rc-troll-config",
  "rc-troll-logging",
+ "rc-troll-session",
  "rcgen",
  "regex",
  "rust-embed",
@@ -2907,6 +2892,29 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+]
+
+[[package]]
+name = "rc-troll-session"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "rc-troll-tmux"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "libc",
+ "rc-troll-session",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "unicode-width",
 ]
 
 [[package]]

@@ -200,6 +200,7 @@ pub(super) fn claude_rows(
         };
         let status = match raw {
             "waiting" => "needs_you",
+            "shell" => "idle",
             "busy" | "idle" | "needs_you" => raw,
             _ => "unknown",
         };
@@ -253,7 +254,9 @@ pub(super) fn claude_rows(
             dot_state: String::new(),
             needs_input: status == "needs_you",
             status_detail: detail.into(),
-            status_official: matches!(raw, "busy" | "idle" | "waiting" | "needs_you"),
+            status_official: matches!(raw, "busy" | "idle" | "waiting" | "needs_you" | "shell"),
+            status_updated_at: integer(meta, "statusUpdatedAt")
+                .or_else(|| integer(meta, "updatedAt")),
             cwd: cwd.into(),
             pane_id: pane.pane_id.clone(),
             tmux_target: if local && !string(meta, "tmux").is_empty() {
@@ -270,6 +273,7 @@ pub(super) fn claude_rows(
             host: origin.host.into(),
             ssh: origin.ssh.into(),
             codex_thread_verified: false,
+            ..Default::default()
         });
         used.insert(id);
     }
@@ -367,6 +371,7 @@ pub(super) fn codex_rows(
                 codex_thread_verified: Path::new(&procs[&e.pid].comm)
                     .file_name()
                     .is_some_and(|f| f == "codex"),
+                ..Default::default()
             })
         })
         .collect()
@@ -459,14 +464,15 @@ impl Rollouts {
     pub fn fallback(
         &self,
         origin: &Origin,
-        rows: &[Session],
+        known: &[Session],
         panes: &Panes,
         procs: &Processes,
+        events: &Events,
     ) -> Vec<Session> {
         let mut missing = Vec::new();
         for p in panes
             .values()
-            .filter(|p| !rows.iter().any(|s| s.pane_id == p.pane_id))
+            .filter(|p| !known.iter().any(|s| s.pane_id == p.pane_id))
         {
             let pid = procs
                 .values()
@@ -484,6 +490,21 @@ impl Rollouts {
                 missing.push((p, pid));
             }
         }
+        // A working directory alone cannot distinguish two Codex panes.
+        // Never let a newer transcript mtime displace a verified target.
+        let mut folders = HashSet::new();
+        let mut ambiguous = HashSet::new();
+        for (pane, _) in &missing {
+            let cwd = pane.cwd.as_str();
+            if !folders.insert(cwd)
+                || known
+                    .iter()
+                    .any(|s| s.cwd == cwd || panes.get(&s.pane_id).is_some_and(|p| p.cwd == cwd))
+            {
+                ambiguous.insert(cwd);
+            }
+        }
+        missing.retain(|(pane, _)| !pane.cwd.is_empty() && !ambiguous.contains(pane.cwd.as_str()));
         if missing.is_empty() {
             return vec![];
         }
@@ -515,7 +536,10 @@ impl Rollouts {
             }
             let info = &meta["payload"];
             let id = first([string(info, "session_id"), string(info, "id")]);
-            if !valid_id(id) {
+            if !valid_id(id)
+                || known.iter().any(|s| s.session_id == id)
+                || events.latest.contains_key(id)
+            {
                 continue;
             }
             for (pane, pid) in missing.extract_if(.., |(pane, _)| pane.cwd == string(info, "cwd")) {
@@ -543,5 +567,70 @@ impl Rollouts {
             }
         }
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn directory_fallback_does_not_claim_a_live_or_ended_thread() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("sessions/2099/01/01");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("rollout-test.jsonl"),
+            json!({"type":"session_meta","payload":{"id":"abc","cwd":"/work"}}).to_string(),
+        )
+        .unwrap();
+        let index = Rollouts::read(temp.path());
+        let origin = Origin {
+            host: "Local",
+            hostname: "desk",
+            ssh: "",
+            config: "/config",
+            profile: "codex",
+        };
+        let pane = |id: &str, pid| Pane {
+            pane_id: id.into(),
+            pane_pid: pid,
+            cwd: "/work".into(),
+            ..Default::default()
+        };
+        let process = |pid| Proc {
+            pid,
+            ppid: pid - 1,
+            comm: "codex".into(),
+            ..Default::default()
+        };
+        let mut panes = Panes::from([("%2".into(), pane("%2", 20))]);
+        let processes = Processes::from([(11, process(11)), (21, process(21))]);
+        let mut events = Events::default();
+        let fallback = |known: &[Session], panes: &Panes, events: &Events| {
+            index.fallback(&origin, known, panes, &processes, events)
+        };
+        assert_eq!(fallback(&[], &panes, &events).len(), 1);
+        events.ingest_at(
+            br#"{"ts":100,"agent":"codex","session":"abc","event":"SessionEnd","agent_pid":21}"#,
+            "day",
+            100,
+        );
+        assert!(fallback(&[], &panes, &events).is_empty());
+        let known = Session {
+            session_id: "abc".into(),
+            pane_id: "%1".into(),
+            agent_pid: 11,
+            ..Default::default()
+        };
+        assert!(fallback(std::slice::from_ref(&known), &panes, &Events::default()).is_empty());
+        panes.insert("%1".into(), pane("%1", 10));
+        assert!(fallback(&[], &panes, &Events::default()).is_empty());
+        let known = Session {
+            session_id: "other".into(),
+            ..known
+        };
+        assert!(fallback(&[known], &panes, &Events::default()).is_empty());
     }
 }

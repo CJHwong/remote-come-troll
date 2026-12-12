@@ -1,0 +1,13 @@
+{
+  "name": "rc-troll",
+  "owner": {
+    "name": "Hoss"
+  },
+  "plugins": [
+    {
+      "name": "remote-come-troll",
+      "source": "./plugins/remote-come-troll",
+      "description": "Record Claude Code and Codex session events for the Remote Come Troll panel."
+    }
+  ]
+}

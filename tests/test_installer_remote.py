@@ -56,8 +56,8 @@ class RemoteInstallTests(unittest.TestCase):
     def test_apply_deploys_into_the_other_home_and_leaves_no_copy(self):
         result = self.install("--remote", "peer", "--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
-        deployed = self.home / ".local/state/agent-stat/bin"
-        for name in ("agent-stat-hook.sh", "agent-stat-run-end.sh", "stream-events.py"):
+        deployed = self.home / ".local/state/rc-troll/bin"
+        for name in ("rc-troll-hook.sh", "rc-troll-run-end.sh", "stream-events.py"):
             self.assertEqual(
                 (deployed / name).read_bytes(),
                 next(REPO.glob(f"*/{name}")).read_bytes(),

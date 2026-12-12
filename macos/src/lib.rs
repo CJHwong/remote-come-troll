@@ -1,9 +1,11 @@
-//! Native macOS menu bar client for the agent-stat event store.
+//! Native macOS menu bar client for the rc-troll event store.
+#![warn(clippy::undocumented_unsafe_blocks)]
 mod check;
 mod identities;
 mod login;
 mod model;
 mod navigation;
+mod preferences;
 mod remote;
 mod server;
 mod status_icon;
@@ -37,7 +39,6 @@ type Routes = std::collections::BTreeMap<String, rc_troll_config::Route>;
 struct Settings {
     peers: identities::Identities,
     events: std::path::PathBuf,
-    codex_home: std::path::PathBuf,
     logs: std::path::PathBuf,
 }
 use std::sync::{Arc, RwLock};
@@ -48,18 +49,18 @@ fn settings() -> Option<Arc<Settings>> {
 pub fn configure(config: &rc_troll_config::Config) {
     let current = Arc::new(Settings {
         peers: identities::Identities::new(config),
-        events: config.agents.agentstat_dir.clone(),
-        codex_home: config.agents.codex_home.clone(),
-        logs: config.agents.agentstat_dir.join("logs"),
+        events: config.agents.state_dir.clone(),
+        logs: config.agents.state_dir.join("logs"),
     });
     *SETTINGS.write().expect("settings lock") = Some(current);
 }
 
-pub fn snapshot() {
+pub fn snapshot(config: rc_troll_config::Config) -> Result<(), String> {
     if let Some(s) = settings() {
         s.peers.resolve_snapshot();
     }
-    worker::print_snapshot();
+    worker::print_snapshot(rc_troll_server::Desktop::new(config, false)?);
+    Ok(())
 }
 pub fn login_item(action: Option<&str>) -> Result<(), String> {
     login::cli(action)
@@ -91,8 +92,10 @@ fn panel_x(item: NSRect, visible: NSRect) -> f64 {
 
 type PickerChoices = (String, Vec<(String, Choice)>);
 struct State {
+    prefs: OnceCell<preferences::Window>,
     item: Retained<NSStatusItem>,
     server: RefCell<Option<server::Control>>,
+    server_view: RefCell<Option<server::Snapshot>>,
     config: Option<std::path::PathBuf>,
     icon: status_icon::Icon,
     _screen: status_icon::ScreenNotifications,
@@ -158,6 +161,14 @@ define_class!(
             self.state().picker.replace(None);
             self.draw();
         }
+        #[unsafe(method(openSettings:))]
+        fn open_settings(&self,_:&NSObject){self.present(preferences::Page::General);}
+        #[unsafe(method(connectPhone:))]
+        fn connect_phone(&self,_:&NSObject){self.present(preferences::Page::Phone);}
+        #[unsafe(method(diagnostics:))]
+        fn diagnostics(&self,_:&NSObject){self.present(preferences::Page::Diagnostics);}
+        #[unsafe(method(settingAction:))]
+        fn setting_action(&self,sender:&NSControl){self.handle_setting(sender);}
         #[unsafe(method(toggleLoginItem:))]
         fn toggle_login_item(&self, _: &NSObject) {
             if let Err(error) = login::toggle() {
@@ -226,60 +237,73 @@ impl Controller {
     }
     fn build_menu(&self, server: server::Status) -> Retained<NSMenu> {
         let menu = NSMenu::new(self.mtm());
-        unsafe {
-            use server::Status;
-            let (label, action) = match server {
-                Status::Off => ("Start server", Some(sel!(startServer:))),
-                Status::Owned | Status::External => ("Open web console", Some(sel!(openConsole:))),
-                Status::Occupied => ("Server port in use", None),
+        use server::Status;
+        let add = |title: &str, action: Option<objc2::runtime::Sel>, key: &str, icon: &str| {
+            // SAFETY: Only single-argument selectors implemented on this controller are passed.
+            let item = unsafe {
+                menu.addItemWithTitle_action_keyEquivalent(
+                    &NSString::from_str(title),
+                    action,
+                    &NSString::from_str(key),
+                )
             };
-            let entry = menu.addItemWithTitle_action_keyEquivalent(
-                &NSString::from_str(label),
-                action,
-                &NSString::from_str(""),
-            );
-            entry.setTarget(Some(self));
-            if server == Status::Owned {
-                let stop = menu.addItemWithTitle_action_keyEquivalent(
-                    &NSString::from_str("Stop server"),
-                    Some(sel!(stopServer:)),
-                    &NSString::from_str(""),
-                );
-                stop.setTarget(Some(self));
+            if action.is_some() {
+                // SAFETY: Each selector above is implemented on the retained controller.
+                unsafe {
+                    item.setTarget(Some(self));
+                }
             }
-            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-            let edit = menu.addItemWithTitle_action_keyEquivalent(
-                &NSString::from_str("Open config file"),
-                Some(sel!(openConfig:)),
-                &NSString::from_str(""),
+            if !icon.is_empty() {
+                item.setImage(
+                    NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                        &NSString::from_str(icon),
+                        None,
+                    )
+                    .as_deref(),
+                );
+            }
+        };
+        let address = self
+            .state()
+            .server_view
+            .borrow()
+            .as_ref()
+            .map(|v| v.address.clone())
+            .unwrap_or_default();
+        let label = match server {
+            Status::Owned => "Server running",
+            Status::External => "External server",
+            Status::Occupied => "Port in use",
+            Status::Off => "Server stopped",
+        };
+        add("Remote Come Troll", None, "", "");
+        add(&format!("{label}  ·  {address}"), None, "", "circle.fill");
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        if matches!(server, Status::Owned | Status::External) {
+            add(
+                "Open Web Console",
+                Some(sel!(openConsole:)),
+                "",
+                "macwindow",
             );
-            edit.setTarget(Some(self));
-            let logs = menu.addItemWithTitle_action_keyEquivalent(
-                &NSString::from_str("Open logs folder"),
-                Some(sel!(openLogs:)),
-                &NSString::from_str(""),
-            );
-            logs.setTarget(Some(self));
-            let status = login::state();
-            let login = menu.addItemWithTitle_action_keyEquivalent(
-                &NSString::from_str(login::menu_title(status)),
-                Some(sel!(toggleLoginItem:)),
-                &NSString::from_str(""),
-            );
-            login.setTarget(Some(self));
-            login.setState(if login::enabled(status) {
-                NSControlStateValueOn
-            } else {
-                NSControlStateValueOff
-            });
-            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-            let item = menu.addItemWithTitle_action_keyEquivalent(
-                &NSString::from_str("Quit Remote Come Troll"),
-                Some(sel!(quit:)),
-                &NSString::from_str("q"),
-            );
-            item.setTarget(Some(self));
         }
+        add("Connect Phone…", Some(sel!(connectPhone:)), "", "iphone");
+        if server == Status::Owned {
+            add("Stop Server", Some(sel!(stopServer:)), "", "stop");
+        }
+        if server == Status::Off {
+            add("Start Server", Some(sel!(startServer:)), "", "play");
+        }
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        add("Settings…", Some(sel!(openSettings:)), ",", "gearshape");
+        add(
+            "Diagnostics…",
+            Some(sel!(diagnostics:)),
+            "",
+            "waveform.path.ecg",
+        );
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        add("Quit Remote Come Troll", Some(sel!(quit:)), "q", "power");
         menu
     }
     fn show_menu(&self, server: server::Status) {
@@ -287,6 +311,7 @@ impl Controller {
         let menu = self.build_menu(server);
         state.item.setMenu(Some(&menu));
         if let Some(button) = state.item.button(self.mtm()) {
+            // SAFETY: This menu path runs on the main thread; the button belongs to the live status item.
             unsafe {
                 button.performClick(None);
             }
@@ -304,8 +329,9 @@ impl Controller {
         state
             .anchor
             .set(Some((window.frame(), screen.visibleFrame())));
+        // The worker always replies to Open, including for an unchanged list.
+        // Display that fresh snapshot instead of briefly painting the old one.
         self.request(worker::Request::Open(true));
-        self.draw();
         let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
             NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown,
             &RcBlock::new(|_| on_main(|controller| controller.close())),
@@ -319,6 +345,7 @@ impl Controller {
         }
         s.panel.orderOut(None);
         if let Some(monitor) = s.monitor.take() {
+            // SAFETY: The monitor came from addGlobalMonitorForEvents and is removed once.
             unsafe {
                 NSEvent::removeMonitor(&monitor);
             }
@@ -369,7 +396,15 @@ impl Controller {
     fn update_icon(&self, row: usize, attention: usize) {
         let state = self.state();
         if let Some(button) = state.item.button(self.mtm()) {
-            state.icon.update(&button, row, attention);
+            state.icon.update(
+                &button,
+                row,
+                if preferences::flag("hideBadge") {
+                    0
+                } else {
+                    attention
+                },
+            );
         }
     }
     fn update(&self, snapshot: Snapshot) {
@@ -441,12 +476,12 @@ fn acquire_writer(root: &std::path::Path) -> std::io::Result<Option<std::fs::Fil
     fs::create_dir_all(root)?;
     if fs::canonicalize(root)?
         == home
-            .join(".local/state/agent-stat")
+            .join(".local/state/rc-troll")
             .canonicalize()
             .unwrap_or_default()
     {
         let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(
-            &NSString::from_str("io.github.cjhwong.agentstat"),
+            &NSString::from_str("io.github.cjhwong.remotecometroll"),
         );
         if apps
             .iter()
@@ -490,6 +525,9 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let start_settings = settings().ok_or("Missing menu configuration")?;
+    let first_run = !options.check
+        && !preferences::flag("onboarded")
+        && !start_settings.events.join("hosts").is_dir();
     let writer = acquire_writer(&start_settings.events)
         .map_err(|e| format!("Cannot open the session cache: {e}"))?;
     let options = if options.check {
@@ -500,6 +538,7 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
     let check = options.check.then(|| options.clone());
     let config = options.config.clone();
     let server = server::Control::new(options.clone())?;
+    // SAFETY: The receiver is a fresh Controller with initialized ivars; init returns a retained instance.
     let controller: Retained<Controller> = unsafe {
         msg_send![
             super(Controller::alloc(mtm).set_ivars(OnceCell::new())),
@@ -510,6 +549,7 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
     let button = item.button(mtm).expect("status button");
     let icon = status_icon::Icon::install(&button);
     button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
+    // SAFETY: The button is live on the main thread and the controller outlives the run loop.
     unsafe {
         button.setTarget(Some(&controller));
         button.setAction(Some(sel!(toggle:)));
@@ -532,14 +572,16 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary,
     );
-    let worker = worker::start(writer, options)?;
+    let worker = worker::start(writer, options, server.desktop.clone())?;
     let screen = status_icon::ScreenNotifications::watch(mtm, worker.clone());
     let jumps = worker::navigation_queue(worker.clone());
     controller
         .ivars()
         .set(State {
+            prefs: Default::default(),
             item,
             server: RefCell::new(Some(server)),
+            server_view: Default::default(),
             config,
             icon,
             _screen: screen,
@@ -562,6 +604,8 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
     UI.with(|ui| assert!(ui.set(controller).is_ok()));
     if let Some(options) = check {
         check::run(options);
+    } else if first_run {
+        on_main(|c| c.present(preferences::Page::Welcome));
     }
     UI.with(|ui| {
         app.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(

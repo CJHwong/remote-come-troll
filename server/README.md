@@ -15,7 +15,7 @@ To enable remote session discovery, set `remotes = ["office"]` using your own SS
 The running server watches the configuration file. Removing the default file restores the built-in defaults. An invalid edit or missing explicit `--config` file keeps the last valid settings. The browser shows the reload error. Command-line overrides continue to apply after each save.
 
 The server uses tmux for terminal operations and OpenSSH for configured hosts.
-It uses the live process registry and Agent Board events for discovery. Claude
+It uses the live process registry and Remote Come Troll events for discovery. Claude
 status checks can still call the CLI. Remote file reads use Python 3 on the SSH
 host, as in the existing deployment. Phone access uses the bundled rc-troll-pipe helper.
 
@@ -25,17 +25,17 @@ host, as in the existing deployment. Phone access uses the bundled rc-troll-pipe
 |---|---|
 | Web routes, typed requests, asynchronous I/O and shutdown | `axum`, `tokio` |
 | Server-sent events and HTTP compression | `async-stream`, `tower-http` |
-| Bounded HTTPS connections for phone enrollment | `hyper`, `hyper-util`, `tokio-rustls` |
-| Temporary certificates, invitation tokens, fingerprints and token comparisons | `rcgen`, `rand`, `sha2`, `subtle` |
+| HTTP and TLS transport utilities | `hyper`, `hyper-util`, `tokio-rustls` |
+| Certificates, randomness, hashing and comparisons | `rcgen`, `rand`, `sha2`, `subtle` |
 | Pairing codes, binary images and URL-safe tokens | `qrcode`, `base64` |
 | Configuration, command-line options and path expansion | `toml`, `clap`, `shellexpand` |
-| Session records, transcript JSON and timestamps | `serde`, `serde_json`, `chrono`, `regex` |
+| Session records, transcript JSON and timestamps | `serde`, `serde_json`, `time`, `regex` |
 | Embedded web client and static content types | `rust-embed`, `mime_guess` |
 | Unix file descriptors, ownership and permissions | `rustix`, `libc` |
 
 `Cargo.lock` records the exact builds. Run `cargo tree --locked --depth 1` to list direct versions.
 
-## Side-by-side benchmark
+## Historical comparison with the previous Python server
 
 One run on an M1 Pro with the same configuration and selected remote session.
 Each server started as a fresh process on a separate loopback port. Each phase

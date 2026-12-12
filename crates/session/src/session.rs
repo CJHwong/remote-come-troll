@@ -1,13 +1,41 @@
-use super::{Accent, Position, duration};
-use serde::Deserialize;
-use std::collections::HashMap;
+use crate::{Position, State};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum Accent {
+    Red,
+    Blue,
+    Green,
+    Orange,
+    Purple,
+    Secondary,
+}
+
+pub fn duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    if seconds < 3570 {
+        return format!("{}m", (seconds + 30) / 60);
+    }
+    if seconds < 84600 {
+        return format!("{}h", (seconds + 1800) / 3600);
+    }
+    format!("{}d", (seconds + 43200) / 86400)
+}
 
 #[derive(Deserialize)]
-pub(super) struct Event {
+pub struct Event {
+    #[serde(deserialize_with = "timestamp")]
     pub ts: i64,
     pub event: String,
     pub session: Option<String>,
-    agent: Option<String>,
+    pub agent: Option<String>,
+    agent_home: Option<String>,
+    transcript_path: Option<String>,
+    notification_type: Option<String>,
     agent_pid: Option<i32>,
     agent_start: Option<String>,
     cwd: Option<String>,
@@ -25,10 +53,19 @@ pub(super) struct Event {
     pub offset: Option<u64>,
 }
 
-pub(super) use agent_stat_session::State;
+fn timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|t| t.is_finite())
+        .map(|t| t as i64)
+        .ok_or_else(|| serde::de::Error::custom("invalid timestamp"))
+}
 
-#[derive(Default)]
-pub(super) struct Session {
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Session {
     pub cwd: String,
     pub launch: String,
     pub agent: String,
@@ -39,7 +76,16 @@ pub(super) struct Session {
     pub socket: String,
     pub pid: Option<i32>,
     pub started: String,
+    pub pid_ts: i64,
+    pub agent_home: String,
+    pub transcript_path: String,
+    pub blocking: String,
+    pub terminated: bool,
+    pub acknowledged: Option<Position>,
+    pub kind: String,
     pub last: i64,
+    // A reminder can arrive well after the last actual change of phase.
+    pub phase_at: Option<i64>,
     pub asked: i64,
     pub position: Option<Position>,
     pub ask_position: Option<Position>,
@@ -52,7 +98,7 @@ pub(super) struct Session {
     tool_start: Option<i64>,
     message: Option<String>,
     open_turn: Option<String>,
-    subagents: HashMap<String, i64>,
+    subagents: BTreeMap<String, i64>,
 }
 
 fn copy_text(target: &mut String, value: Option<String>) {
@@ -63,6 +109,19 @@ fn copy_text(target: &mut String, value: Option<String>) {
 
 impl Session {
     pub fn apply(&mut self, e: Event, pos: Position) {
+        if e.event == "Acknowledged" {
+            if let (Some(file), Some(offset)) = (e.file, e.offset)
+                && !file.is_empty()
+                && !file.contains(['/', '\\'])
+                && offset > 0
+            {
+                let receipt = Position { file, offset };
+                if self.acknowledged.as_ref().is_none_or(|old| old < &receipt) {
+                    self.acknowledged = Some(receipt);
+                }
+            }
+            return;
+        }
         if self.position.as_ref().is_some_and(|p| p >= &pos) {
             return;
         }
@@ -86,15 +145,36 @@ impl Session {
                 .as_ref()
                 .is_some_and(|s| !s.is_empty() && !self.started.is_empty() && s != &self.started);
             if self.pid != Some(pid) || new_start {
+                self.alive = None;
+                self.gone = None;
                 self.launch.clear();
                 self.tty.clear();
                 self.pane.clear();
                 self.socket.clear();
                 self.started.clear();
+                self.agent_home.clear();
+                self.transcript_path.clear();
                 self.term.clear();
                 self.subagents.clear();
             }
             self.pid = Some(pid);
+            self.pid_ts = e.ts;
+            for (text, dest) in [
+                (e.agent_home, &mut self.agent_home),
+                (e.transcript_path, &mut self.transcript_path),
+            ] {
+                if let Some(text) = text {
+                    let path = std::path::Path::new(&text);
+                    if path.is_absolute()
+                        && !text.contains(['\0', '\n', '\r'])
+                        && !path
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        *dest = text;
+                    }
+                }
+            }
         }
         self.last = self.last.max(e.ts);
         copy_text(&mut self.started, e.agent_start);
@@ -113,6 +193,29 @@ impl Session {
         if let Some(m) = e.message.filter(|m| !m.is_empty()) {
             self.message = Some(m);
         }
+        match e.event.as_str() {
+            "SessionEnd" | "RunEnd" => self.terminated = true,
+            "SessionStart" | "UserPromptSubmit" | "PreToolUse" => self.terminated = false,
+            _ => {}
+        }
+        match e.event.as_str() {
+            "PermissionRequest" => self.blocking = "permission".into(),
+            "Notification" => match e.notification_type.as_deref() {
+                Some("permission_prompt" | "sandbox_request") => {
+                    self.blocking = "permission".into()
+                }
+                Some("dialog_open") => self.blocking = "dialog open".into(),
+                Some("worker_request") => self.blocking = "worker request".into(),
+                _ => {}
+            },
+            "SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop"
+            | "StopFailure" | "Interrupt" | "SessionEnd" | "RunEnd" => self.blocking.clear(),
+            _ => {}
+        }
+        if e.event != "Notification" || !self.blocking.is_empty() {
+            self.phase_at = Some(e.ts);
+        }
+        self.kind.clone_from(&e.event);
         let previous = self.state;
         self.state = previous.after(&e.event, &self.agent, self.activity);
         let mut asks = matches!(
@@ -145,8 +248,7 @@ impl Session {
                     && matches!(previous, State::Starting | State::Running | State::Waiting)
                 {
                     self.message = None;
-                    self.asked = e.ts;
-                    asks = e.event == "SessionEnd";
+                    asks = true;
                 }
                 if e.event == "RunEnd" {
                     self.subagents.clear();
@@ -160,10 +262,10 @@ impl Session {
         }
         self.position = Some(pos.clone());
         if asks {
-            self.asked = e.ts;
             if e.event == "Notification" && e.turn.is_some() && e.turn == self.open_turn {
                 return;
             }
+            self.asked = e.ts;
             self.ask_position = Some(pos);
             self.open_turn = e.turn;
         } else {
@@ -176,7 +278,7 @@ impl Session {
     }
     pub fn expire(&mut self, now: i64) {
         self.subagents
-            .retain(|_, ts| now - *ts < agent_stat_session::SUBAGENT_TTL_SECONDS);
+            .retain(|_, ts| now - *ts < crate::SUBAGENT_TTL_SECONDS);
     }
     pub fn reap(&mut self, running: bool, now: i64) {
         self.alive = Some(running);
@@ -186,9 +288,25 @@ impl Session {
             self.gone = Some(if now - self.last > 60 { self.last } else { now });
         }
     }
+    pub fn phase_time(&self) -> i64 {
+        self.phase_at.unwrap_or_else(|| {
+            // Old checkpoints only stored the last record, which may be a reminder.
+            if self.kind == "Notification" && self.blocking.is_empty() {
+                0
+            } else {
+                self.last
+            }
+        })
+    }
     pub fn visible(&self, now: i64) -> bool {
+        if self.terminated {
+            return false;
+        }
+        if self.alive == Some(true) && self.state != State::Ended {
+            return true;
+        }
         let age = now - self.last;
-        if age > 86400 && self.alive != Some(true) {
+        if age > 86400 {
             return false;
         }
         match self.state {
@@ -196,6 +314,14 @@ impl Session {
             State::Ended | State::Interrupted => age <= 10,
             _ => self.gone.is_none_or(|t| now - t <= 60),
         }
+    }
+    pub fn busy_at(&self, now: i64) -> bool {
+        self.state == State::Running
+            || (self.state == State::Idle
+                && self
+                    .subagents
+                    .values()
+                    .any(|t| now - *t < crate::SUBAGENT_TTL_SECONDS))
     }
     pub fn busy(&self) -> bool {
         self.state == State::Running || (self.state == State::Idle && !self.subagents.is_empty())
@@ -275,6 +401,76 @@ impl Session {
             format!("{line} ({note})")
         } else {
             line
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ended_hides_after_the_grace() {
+        let session = Session {
+            state: State::Ended,
+            last: 100,
+            ..Default::default()
+        };
+        assert!(session.visible(110));
+        assert!(!session.visible(111));
+    }
+
+    #[test]
+    fn stopped_session_clears_after_the_grace() {
+        let session = Session {
+            state: State::Idle,
+            last: 1_000,
+            gone: Some(1_001),
+            alive: Some(false),
+            ..Default::default()
+        };
+        assert!(session.visible(1_050));
+        assert!(!session.visible(1_200));
+    }
+
+    #[test]
+    fn old_live_session_stays_visible() {
+        let session = Session {
+            state: State::Idle,
+            last: 100,
+            alive: Some(true),
+            ..Default::default()
+        };
+        assert!(session.visible(100_000));
+    }
+
+    #[test]
+    fn an_end_hides_the_thread_even_if_the_process_lives_on() {
+        let session = Session {
+            state: State::Ended,
+            last: 100,
+            alive: Some(true),
+            ..Default::default()
+        };
+        assert!(!session.visible(100_000));
+        let mut session = session;
+        for (offset, kind, expected) in [
+            (1, "SessionEnd", false),
+            (2, "Notification", false),
+            (3, "UserPromptSubmit", true),
+            (4, "RunEnd", false),
+        ] {
+            let event =
+                serde_json::from_value(serde_json::json!({"event":kind,"agent":"codex","ts":101}))
+                    .unwrap();
+            session.apply(
+                event,
+                Position {
+                    file: "day".into(),
+                    offset,
+                },
+            );
+            assert_eq!(session.visible(101), expected, "{kind}");
         }
     }
 }

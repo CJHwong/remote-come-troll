@@ -1,9 +1,15 @@
 //! Parent-session lifecycle shared by the menu, sidebar, and web server.
 
+use serde::{Deserialize, Serialize};
+
 mod position;
 pub use position::{Position, marker_parts, receipt_covers};
+mod session;
+pub use session::{Accent, Event, Session, duration};
+mod store;
+pub use store::{Action, FileCursor, LiveRow, Memory, Store, Visible};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum State {
     #[default]
     Starting,

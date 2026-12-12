@@ -5,7 +5,7 @@ Click a row to switch panes. Drag a window number to reorder, drag a row body to
 
 The sidebar runs as one Rust binary. It needs no Python runtime or running macOS app.
 The tutorial uses `--shared` to serve all enabled windows through one renderer per tmux server.
-Keep that flag on upgrades. Agent status dots use the existing agent-stat hooks and are optional.
+Keep that flag on upgrades. Agent status dots use the existing rc-troll hooks and are optional.
 
 | What do you need? | Read this |
 |---|---|

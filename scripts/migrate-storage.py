@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Move AgentStat storage after both machines pass transport validation.
+"""Move agent-stat storage and hooks to the rc-troll names.
 
 Dry run by default. Pause Syncthing on both machines before --apply.
 The old hosts link remains until all hooks already in flight finish.
@@ -18,6 +18,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 
 if sys.version_info < (3, 11):
@@ -29,10 +30,14 @@ if sys.version_info < (3, 11):
 import tomllib  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("agent_stat_install", REPO / "install.py")
+SPEC = importlib.util.spec_from_file_location("rc_troll_install", REPO / "install.py")
 INSTALL = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(INSTALL)
-SCRIPTS = ("agent-stat-hook.sh", "agent-stat-run-end.sh")
+SCRIPTS = ("rc-troll-hook.sh", "rc-troll-run-end.sh")
+OLD_SCRIPTS = ("agent-stat-hook.sh", "agent-stat-run-end.sh")
+OLD_LOCATIONS = (".local/state/agent-stat", ".agents/agent-stat")
+NEW_LOCATION = ".local/state/rc-troll"
+PROTOCOL = 2
 MARKER = "migration-complete.json"
 
 
@@ -61,18 +66,35 @@ def config_paths(home: Path, pattern: str) -> list[Path]:
     return sorted(paths)
 
 
-def replacements(old: Path, new: Path) -> dict[str, str]:
-    sources = (
-        str(old),
-        "~/.agents/agent-stat",
-        "$HOME/.agents/agent-stat",
-        "${HOME}/.agents/agent-stat",
-    )
-    return {
-        f"{source}/bin/{name}": str(new / "bin" / name)
-        for source in sources
-        for name in SCRIPTS
+def replacements(home: Path, old: Path, new: Path) -> dict[str, str]:
+    changes = {
+        "AGENT_STAT_DIR": "RC_TROLL_DIR",
+        "AGENT_STAT_ROUTES": "RC_TROLL_ROUTES",
+        "AGENT_STAT_MEMORY": "RC_TROLL_MEMORY",
+        "AGENT_STAT_BASE_MEMORY": "RC_TROLL_BASE_MEMORY",
+        "AGENT_STAT_CHECK_DIR": "RC_TROLL_CHECK_DIR",
+        "TMUX_SIDEBAR_STATE_DIR": "RC_TROLL_TMUX_STATE_DIR",
+        ".config/agent-stat": ".config/rc-troll",
     }
+    roots = {old}
+    for location in OLD_LOCATIONS:
+        roots.add(home / location)
+    new_relative = new.relative_to(home)
+    for root in roots:
+        relative = root.relative_to(home)
+        for prefix, target in (
+            (str(root), str(new)),
+            (f"~/{relative}", f"~/{new_relative}"),
+            (f"$HOME/{relative}", f"$HOME/{new_relative}"),
+            (f"${{HOME}}/{relative}", f"${{HOME}}/{new_relative}"),
+        ):
+            for old_name, new_name in zip(OLD_SCRIPTS, SCRIPTS):
+                changes[f"{prefix}/bin/{old_name}"] = f"{target}/bin/{new_name}"
+            for new_name in SCRIPTS:
+                changes[f"{prefix}/bin/{new_name}"] = f"{target}/bin/{new_name}"
+            changes[f"{prefix}/bin/stream-events.py"] = f"{target}/bin/stream-events.py"
+            changes[prefix] = target
+    return changes
 
 
 def registered_handlers(document: dict):
@@ -119,7 +141,7 @@ def migrate_json(path: Path, changes: dict) -> tuple[dict, bytes | None, bytes]:
 def replace_command(command: str, changes: dict) -> str:
     for previous, current in changes.items():
         command = command.replace(previous, current)
-    return command
+    return re.sub(r"\bagentstat_dir\b", "state_dir", command)
 
 
 def trust_blocks(hooks_path: Path, document: dict, new: Path) -> dict[str, str]:
@@ -157,12 +179,14 @@ def migrate_toml(path: Path, updates: dict[str, str]) -> tuple[bytes | None, byt
     return (updated.encode() if updated != original else None), original_bytes
 
 
-def completed(old: Path, new: Path) -> bool:
+def completed(new: Path) -> dict | None:
     marker = new / MARKER
     if not marker.is_file() or marker.is_symlink():
-        return False
+        return None
     state = json.loads(marker.read_text())
-    return state == {"old": str(old), "new": str(new), "protocol": 1}
+    if state.get("protocol") != PROTOCOL or state.get("new") != str(new):
+        return None
+    return state
 
 
 class Plan:
@@ -171,23 +195,46 @@ class Plan:
         # Files outside the agent profiles that run the end bridge, such as an
         # orchestrator config. Each one gets the new bridge path too.
         self.bridge_callers = bridge_callers
-        self.old = self.home / ".agents/agent-stat"
-        self.new = self.home / ".local/state/agent-stat"
+        self.new = self.home / NEW_LOCATION
         self.host = os.uname().nodename.removesuffix(".local")
         self.edits: dict[Path, bytes] = {}
         self.originals: dict[Path, bytes] = {}
         self.config_count = 0
         self.trust_count = 0
-        self.done = completed(self.old, self.new)
-        if not self.done:
-            self.preflight()
+        marker = completed(self.new)
+        if marker is not None:
+            old = Path(marker["old"])
+            if not old.is_relative_to(self.home):
+                raise MigrationError("completed migration names storage outside home")
+            self.old = old
+            self.done = True
+            return
+        sources = [
+            self.home / location
+            for location in OLD_LOCATIONS
+            if (self.home / location).is_dir()
+            and not (self.home / location).is_symlink()
+        ]
+        if len(sources) > 1:
+            raise MigrationError("both old storage directories exist; keep one")
+        self.old = sources[0] if sources else self.home / OLD_LOCATIONS[0]
+        self.done = False
+        self.preflight()
 
     def preflight(self) -> None:
         if not self.old.is_dir() or self.old.is_symlink():
             raise MigrationError("old storage must be a real directory")
-        if self.new.exists() or self.new.is_symlink():
+        if self.new.is_symlink() or (
+            self.new.exists() and not self.empty_destination()
+        ):
             raise MigrationError(
                 "new storage already exists without a completed migration"
+            )
+        old_config = self.home / ".config/agent-stat"
+        new_config = self.home / ".config/rc-troll"
+        if old_config.exists() and (new_config.exists() or new_config.is_symlink()):
+            raise MigrationError(
+                "both old and new config directories exist; merge them"
             )
         scripts = self.old / "bin"
         if not scripts.is_dir() or scripts.is_symlink():
@@ -204,15 +251,29 @@ class Plan:
         if not (REPO / "scripts/stream-events.py").is_file():
             raise MigrationError("stream helper is missing")
         self.plan_configs()
-        targets = list(self.edits) + [self.old / "bin" / name for name in SCRIPTS]
+        targets = list(self.edits) + [self.old / "bin" / name for name in OLD_SCRIPTS]
         if any(
-            path.with_name(path.name + ".agent-stat-migration").exists()
+            path.with_name(path.name + ".rc-troll-migration").exists()
             for path in targets
         ):
             raise MigrationError("a staging file from another migration already exists")
 
+    def empty_destination(self) -> bool:
+        """The doctor creates the state directory and an empty logs directory."""
+        if not self.new.is_dir():
+            return False
+        for path in self.new.iterdir():
+            if (
+                path.name != "logs"
+                or path.is_symlink()
+                or not path.is_dir()
+                or any(path.iterdir())
+            ):
+                return False
+        return True
+
     def plan_configs(self) -> None:
-        changes = replacements(self.old, self.new)
+        changes = replacements(self.home, self.old, self.new)
         paths = config_paths(self.home, ".claude*/settings.json")
         codex_paths = config_paths(self.home, ".codex*/hooks.json")
         trust = {}
@@ -228,6 +289,16 @@ class Plan:
             self.originals[path] = original
             if content is not None:
                 self.edits[path] = content
+        for pattern in (".config/remote-come-troll/*.toml", ".config/rc-troll/*.toml"):
+            for path in config_paths(self.home, pattern):
+                if path in self.originals:
+                    continue
+                original = path.read_bytes()
+                text = original.decode()
+                updated = replace_command(text, changes)
+                if updated != text:
+                    self.originals[path] = original
+                    self.edits[path] = updated.encode()
         self.config_count = len(set(paths + codex_paths))
         self.trust_count = len(trust)
         for caller in self.bridge_callers:
@@ -252,12 +323,13 @@ class Plan:
         if sys.platform != "darwin" or not hasattr(ctypes.CDLL(None), "renamex_np"):
             raise MigrationError("atomic migration requires macOS renamex_np")
         self.assert_unchanged()
-        self.new.mkdir(parents=True, mode=0o700)
+        self.new.mkdir(parents=True, mode=0o700, exist_ok=True)
         os.chmod(self.new, 0o700)
         archive = self.new / "archive"
         archive.mkdir(mode=0o700)
         shutil.copytree(self.old, archive / "pre-migration", symlinks=True)
         self.backup_configs(archive)
+        self.move_config_directory(archive)
         for script in (
             INSTALL.hook_script(),
             INSTALL.bridge_script(),
@@ -276,7 +348,9 @@ class Plan:
                 )
             atomic_write(path, content)
         marker = (
-            json.dumps({"old": str(self.old), "new": str(self.new), "protocol": 1})
+            json.dumps(
+                {"old": str(self.old), "new": str(self.new), "protocol": PROTOCOL}
+            )
             + "\n"
         )
         atomic_write(self.new / MARKER, marker.encode(), 0o600)
@@ -294,14 +368,34 @@ class Plan:
             destination.write_bytes(self.originals[path])
             os.chmod(destination, 0o600)
 
+    def move_config_directory(self, archive: Path) -> None:
+        old = self.home / ".config/agent-stat"
+        new = self.home / ".config/rc-troll"
+        if not old.exists():
+            return
+        if old.is_symlink() or not old.is_dir():
+            raise MigrationError("old config must be a real directory")
+        if new.exists() or new.is_symlink():
+            raise MigrationError(
+                "both old and new config directories exist; merge them"
+            )
+        destination = archive / "config" / old.relative_to(self.home)
+        destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        shutil.copytree(old, destination, symlinks=True, dirs_exist_ok=True)
+        old.rename(new)
+        os.chmod(new, 0o700)
+        for path in new.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                os.chmod(path, 0o600)
+
     def write_launchers(self) -> None:
-        for name in SCRIPTS:
+        for old_name, new_name in zip(OLD_SCRIPTS, SCRIPTS):
             content = (
                 "#!/bin/sh\n"
-                f"export AGENT_STAT_DIR={shlex.quote(str(self.new))}\n"
-                f'exec {shlex.quote(str(self.new / "bin" / name))} "$@"\n'
+                f"export RC_TROLL_DIR={shlex.quote(str(self.new))}\n"
+                f'exec {shlex.quote(str(self.new / "bin" / new_name))} "$@"\n'
             )
-            atomic_write(self.old / "bin" / name, content.encode(), 0o755)
+            atomic_write(self.old / "bin" / old_name, content.encode(), 0o755)
 
     def archive_remote(self, archive: Path) -> None:
         hosts = self.new / "hosts"
@@ -320,6 +414,8 @@ class Plan:
             return
         print(f"Source: {self.old}")
         print(f"Destination: {self.new}")
+        if (self.home / ".config/agent-stat").is_dir():
+            print("Config directory: ~/.config/agent-stat -> ~/.config/rc-troll")
         print(f"Profiles checked: {self.config_count}")
         print(f"Config files to update: {len(self.edits)}")
         print(f"Exact Codex trust keys: {self.trust_count}")
@@ -327,7 +423,7 @@ class Plan:
 
 def atomic_write(path: Path, content: bytes, mode: int | None = None) -> None:
     selected_mode = mode if mode is not None else stat.S_IMODE(path.stat().st_mode)
-    staging = path.with_name(path.name + ".agent-stat-migration")
+    staging = path.with_name(path.name + ".rc-troll-migration")
     descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, selected_mode)
     try:
         with os.fdopen(descriptor, "wb") as stream:
@@ -354,7 +450,37 @@ def main() -> int:
     )
     arguments = parser.parse_args()
     try:
-        plan = Plan(arguments.home, tuple(arguments.bridge_caller))
+        home = arguments.home.resolve(strict=True)
+        old, new = home / OLD_LOCATIONS[0], home / NEW_LOCATION
+        # The split-store import used a v1 event marker. It never moved
+        # config files or hooks and must not be mistaken for a v2 directory swap.
+        if (
+            (old / "hosts").is_dir()
+            and not (old / "hosts").is_symlink()
+            and (new / "hosts").is_dir()
+            and (new / "bin/rc-troll").is_file()
+            and completed(new) is None
+        ):
+            if arguments.apply or arguments.bridge_caller:
+                raise MigrationError(
+                    "two live stores exist. Use merge-stores.py --verify and migrate registrations separately"
+                )
+            print(
+                "Split stores detected. Checking retained events only. No settings or files will change.",
+                flush=True,
+            )
+            return subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO / "scripts/merge-stores.py"),
+                    "--old",
+                    str(old),
+                    "--new",
+                    str(new),
+                    "--verify",
+                ]
+            ).returncode
+        plan = Plan(home, tuple(arguments.bridge_caller))
         plan.report()
         if arguments.apply:
             plan.apply()

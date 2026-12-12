@@ -66,6 +66,7 @@ fn size_shell(options: &Options, pane: &str) -> io::Result<()> {
         ws_ypixel: dimensions[0].saturating_mul(dimensions[2]),
         ws_xpixel: dimensions[1].saturating_mul(dimensions[3]),
     };
+    // SAFETY: stdin is a live descriptor and size is a valid winsize for TIOCSWINSZ.
     // tmux can defer a resize for 250 ms. Set this terminal before its shell prints a prompt.
     if unsafe { libc::ioctl(io::stdin().as_raw_fd(), libc::TIOCSWINSZ, &size) } < 0 {
         return Err(io::Error::last_os_error());
@@ -132,7 +133,7 @@ pub fn with_entry(
             } else {
                 vec![shell.to_owned(), "-c".into(), command.to_owned()]
             };
-            let token = format!("agent-stat-new-{}-{}", std::process::id(), rt::stamp());
+            let token = format!("rc-troll-new-{}-{}", std::process::id(), rt::stamp());
             let wait = rt::shell(&[
                 "tmux".into(),
                 "-S".into(),
@@ -726,7 +727,7 @@ pub fn start_monitor(options: &Options) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // A monitor must outlive the tmux command that starts it.
+    // SAFETY: The closure runs between fork and exec and calls only setsid, which is async-signal-safe.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() < 0 {

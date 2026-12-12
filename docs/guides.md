@@ -8,12 +8,12 @@ For the terminal interface, see the [tmux guide](../tmux/README.md).
 ## Build or update the macOS app
 
 Use macOS 14 or later with Rust, Cargo, and the Xcode Command Line Tools.
-The shared hooks require `jq`. Use Python 3.11 or later for installation and tests.
+Use Python 3.9 or later for the SSH stream helper and Python 3.11 or later for migration and tests. The legacy shell hook tests use `jq`.
 The optional tmux component is not a build dependency.
 
 1. Open a terminal in the repository root.
 2. Run `bash build.sh`.
-3. If Agent Board is running, quit it from its menu bar icon.
+3. If Remote Come Troll is running, quit it from its menu bar icon.
 4. Run `open ".build/Remote Come Troll.app"`.
 5. Check that its icon appears in the menu bar.
 
@@ -21,10 +21,7 @@ The build packages the unified `rc-troll` executable in `.build/Remote Come Trol
 The builder uses an available Apple Development signing identity or signs locally.
 Set `CODESIGN_IDENTITY` to choose a signing identity.
 
-For native hooks, preview `rc-troll install-hooks` before running `rc-troll install-hooks --apply`.
-Run the installer again when shared hook scripts change.
-Restart Codex sessions after hook changes so they load the new configuration.
-Rebuilding the app does not install hooks or update the tmux component.
+The signed bundle includes the menu app, server, phone relay, installer, shared marketplace, native hook recorder, SSH stream helper and tmux installer. The Android client has a separate build. Rebuilding the desktop app leaves installed plugins and running renderers unchanged.
 
 Run `bash scripts/test.sh` to check both interfaces and build the app.
 Make sure `python3` selects Python 3.11 or later before this check.
@@ -78,7 +75,7 @@ finished turn, a permission prompt, a failure, or a notification. A tool call an
 subagent start and stop move the row's clock but ask for nothing, so they leave the row
 hidden. Hiding a busy row is safe for the same reason.
 
-Hiding a row and clicking one are both written to `~/.config/agent-stat/memory.json`, so
+The checkpoint in `~/.local/state/rc-troll/state.json` saves dismissals and acknowledgements, so
 a restart keeps them. A hidden row still returns the moment its session asks for you
 again, and a blue row turns red again the same way, which is what keeps either from
 outliving the session it was about.
@@ -132,13 +129,12 @@ that way. The orchestrator knows when the run is over, so give it one line to ru
 run finishes, passing the id of the agent session it just ran:
 
 ```
-[ -n "$RUN_SESSION_ID" ] && ~/.local/state/agent-stat/bin/agent-stat-run-end.sh "$RUN_SESSION_ID"
+[ -n "$RUN_SESSION_ID" ] && ~/.local/state/rc-troll/bin/rc-troll run-end "$RUN_SESSION_ID"
 ```
 
-The guard is there because a run event is not the only one an orchestrator raises: a
-budget warning carries no session at all. If the run finished its turn, the row keeps the
-answer and stays until you click it. If the run ended mid-turn, the row ends and clears
-after ten seconds.
+The guard skips events without a session ID, such as budget warnings.
+A `Stop` leaves the finished turn visible. The end bridge sends `RunEnd` to remove
+the row when the run closes, even if another session uses the same process.
 
 Send the line for every way a run can finish. A run that ends without it clears a minute
 after its process exits, before you read its answer. That suits an unattended scheduled
@@ -149,7 +145,7 @@ new run, so that row works again until the bridge ends it too.
 
 ## Start it at login
 
-Right click the icon and choose Start at login, which carries a checkmark while it is on. The same
+Right-click the icon and choose **Settings → General → Open at Login**. The same
 switch is under System Settings, then General, then Login Items, if you prefer it there,
 and that is where macOS may ask you to approve the entry.
 
@@ -163,20 +159,40 @@ is looked up by absolute path as well as through the shell, so clicking a tmux s
 still jumps. And a route names its own command absolutely, which the example above
 already does.
 
-Quit it with a right click on the icon, or `killall AgentStat`.
+Quit it with a right click on the icon, or `killall rc-troll`.
+
+## Install or migrate agent integrations
+
+On a fresh Mac, Guided Setup finds the available command-line tools. You can reopen it from **Settings → General**. In **Integrations**, choose the machine, open **Details**, and check the listed profiles before installing. The installer looks for the default profile plus named `.claude-*` and `.codex-*` folders with agent settings in the account home. It runs each client’s own CLI in user scope. **Check Again** refreshes the report for the selected machine in the background. You can switch machines and browse the last results while a refresh runs. Returning to a machine within 30 seconds reuses its report.
+
+**Recent events** means the machine recorded an event from that agent in the minute before the displayed check time. **Quiet** means the last event was older. An idle agent can be quiet. **Possible gap** means a transcript changed recently without a corresponding event. **Renderer active** means a shared tmux renderer process was running. A warning about two hook sources identifies a profile with both direct settings hooks and an enabled plugin. These can record an event twice.
+
+The command `rc-troll setup --component runtime --apply` deploys the native recorder, SSH helper and local marketplace only. **Diagnostics → Repair Components** does the same. The marketplace root is `~/.local/state/rc-troll/marketplace`. The agent install actions also deploy these files and run the equivalent of the following commands for their profiles.
+
+```sh
+market="$HOME/.local/state/rc-troll/marketplace"
+claude plugin marketplace add "$market"
+claude plugin install remote-come-troll@rc-troll --scope user
+codex plugin marketplace add "$market"
+codex plugin add remote-come-troll@rc-troll
+```
+
+For the older skills-directory or `@agents` plugin, choose **Migrate Plugin** or add `--migrate` to the agent install command. The installer checks each profile and updates each shared settings and plugin directory pair once.
+
+- **Claude Code** backs up and removes explicitly marked settings hooks only after it verifies the replacement. The backup lives in `~/.local/state/rc-troll/backups`. Exclude the previous Remote Come Troll plugin from custom `--plugin-dir` launchers. Keep unrelated plugins available. Run `/reload-plugins` or open a fresh session.
+- **Codex** keeps the older registration until the client confirms that all ten replacement hooks are enabled and trusted. Review the new `remote-come-troll@rc-troll` commands in `/hooks`, then choose **Finish Migration** or rerun the same migration command. Finish promptly because both plugins can emit events once approved. If direct Codex settings hooks exist, remove those separately and review the remaining registrations.
+- **tmux** backs up its previous installation, reloads the shared sidebar configuration and restarts the renderer. The installer preserves regular content panes.
+
+After a turn, use **Check Again** to verify the last event. See the [cutover checklist](cutover.md) for upgrade order and recovery.
 
 ## Report from a second machine
 
-1. From this checkout, run `python3 install.py --remote <host> --apply`. It runs the same
-   install over ssh on the second machine, which needs no checkout. Run it again after a
-   change to `hooks/` or `scripts/stream-events.py`.
-   If you use the tmux sidebar there, also run
-   `target/release/agent-stat-tmux install --remote <host> --shared --apply`.
-2. Install hooks for each additional Claude or Codex profile that you use.
-3. Add the host’s SSH alias to `remotes` in the receiving machine’s configuration.
-4. Save the config and check the session list. The running menu and server pick up valid changes automatically.
+1. In **Settings → Machines**, add an SSH alias that works without interactive prompts. Choose **Test & Manage**.
+2. Select the remote machine in **Integrations**. Install or migrate each agent and optionally the tmux sidebar. Approve the Codex plugin locally on that machine.
+3. For the command line, use `rc-troll setup --remote office` to inspect, then add `--component claude --apply`, `--component codex --apply` or `--component tmux --apply`. The SSH account needs a compatible OS and CPU for this build, `shasum`, and Python 3 for event streaming. Status checks reuse the installed recorder if its digest matches the bundled build. For other checks and deployments, the app sends the executable to a private temporary file, verifies its digest, and removes it when done.
+4. Check the remote’s event times and confirm the session list updates.
 
-Each host writes events locally under `~/.local/state/agent-stat`.
+Each host writes events locally under `~/.local/state/rc-troll`.
 Each host also installs its own scripts there, including `bin/stream-events.py`.
 Synced settings can reference the same deployment path on each machine.
 Run the installer on each machine to create the programs at that path.
@@ -185,8 +201,8 @@ Neither event delivery nor script deployment requires Syncthing.
 To use the sidebar on that host, follow [Install on another machine](../tmux/docs/how-to.md#install-on-another-machine).
 The sidebar reads that host's local events and works without a local macOS panel.
 
-The receiver caches remote events under `~/.local/state/agent-stat/remote/<host>/hosts`.
-If the connection fails, the host shows offline and its cached history remains available.
+The receiver caches remote events under `~/.local/state/rc-troll/remote/<host>/hosts`.
+If the connection fails, the web sidebar marks that machine **Offline**. Expand the notice for a troubleshooting hint. Hollow dots mark saved sessions whose current activity is unknown. Previously loaded messages remain readable while the machine reconnects. Sending and terminal controls resume when it returns. **Server connected** refers to the browser’s link to the web server.
 The app reconnects and resumes from its saved byte position.
 It checks the source bytes before it resumes, and waits for complete lines.
 Remote status also checks process identifiers and start times.
@@ -194,25 +210,11 @@ A vanished remote process gets the same 60-second grace period as a local proces
 
 ## Move existing storage
 
-Validate the transport before changing live storage on either machine.
+Preview the storage layout from the repository root with `python3 scripts/migrate-storage.py`. Keep backups of both directories and the configuration. The scripts do not need a GitHub rename to operate.
 
-1. Use separate test folders and a separate writer process on each machine.
-2. Check new records, partial lines, daily file rotation, disconnection, and recovery.
-3. Check that a vanished remote process clears after the grace period.
-4. After all checks pass, retain the old history and move storage outside synced folders.
-5. Update every agent profile and orchestrator end bridge caller on both machines.
-6. Keep a compatibility launcher at the old script path for active sessions.
-7. Check that both machines write to the new directory and the receiver receives remote events.
+- **New installations** use `~/.local/state/rc-troll` immediately. No storage migration is necessary.
+- **An older store alone** can use the macOS directory migration. Pause sync on both machines and inspect the dry run, including any orchestrator files supplied with `--bridge-caller PATH`. Run the same command with `--apply` only after checking the plan. The tool archives the original files, swaps directories and preserves compatibility launchers for sessions with cached commands. It rewrites legacy registrations. Switch the agent integrations separately.
+- **Both stores already populated** require a separate event check. Run `python3 scripts/merge-stores.py --verify`. It compares complete local event records for the seven retained calendar days and leaves older history and foreign logs in the source archive. A version 1 marker records an earlier import and does not certify the version 2 configuration migration. If records are missing, stop writers, including the menu app, server and hooks, then use `python3 scripts/merge-stores.py --apply` and verify again. Preserve the backup and source archive. Avoid swapping populated directories.
+- **Configuration** stays in `~/.config/remote-come-troll/config.toml`. Run `rc-troll migrate-config` to inspect old route and server files. Review the proposed changes before using `--apply`. Keep the original pairing identity and existing agent homes.
 
-Active sessions can retain their old hook command until they restart.
-The compatibility launcher must forward that command to the new local deployment.
-
-The macOS migration script requires Python 3.11 or later.
-Run `python3 scripts/migrate-storage.py` on each machine to check the plan without changes.
-Pause sync for AgentStat and the affected settings on both machines before `--apply`.
-The script retains history and configuration backups under `archive/` in the new directory.
-It updates registered profiles and Codex trust entries. Name any other file that runs the end
-bridge, such as an orchestrator config, with `--bridge-caller <file>`.
-It swaps the directories atomically so open writers keep their file handles.
-After in-flight hooks finish, remove the old `hosts` symbolic link and restore sync.
-Keep the old script launchers until active sessions stop using their cached commands.
+An older process can retain the hook command it loaded at startup. Keep compatibility launchers until those sessions have ended and any orchestrator end hooks have been updated.

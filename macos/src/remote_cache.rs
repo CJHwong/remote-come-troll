@@ -100,8 +100,9 @@ impl Cache {
             }
             offsets.insert(name.clone(), cursor(&self.log(&name)?)?);
         }
-        let mut bytes =
-            serde_json::to_vec(&json!({"protocol":1,"offsets":offsets,"progress":true}))?;
+        let mut bytes = serde_json::to_vec(
+            &json!({"protocol":1,"offsets":offsets,"progress":true,"windowDays":7}),
+        )?;
         bytes.push(b'\n');
         if bytes.len() > FRAME_LIMIT {
             return Err(invalid("remote request exceeds 1 MiB"));

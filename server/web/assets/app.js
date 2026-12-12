@@ -420,7 +420,6 @@ const threadsEl = $("#threads");
 const threadsFadeTop = $("#threads-fade-top");
 const threadsFadeBottom = $("#threads-fade-bottom");
 const configErrorEl = $("#config-error");
-const hostErrorsEl = $("#host-errors");
 const titleEl = $("#title");
 const metaEl = $("#meta");
 const hostEl = $("#host");
@@ -880,6 +879,7 @@ function renderChat() {
   const fingerprints = ui.messages.map(messageFingerprint);
   const structure = [
     session.id,
+    hostOffline(session),
     ui.pending ? ui.pending.text : "",
     fingerprints.join(","),
   ].join("|");
@@ -945,6 +945,9 @@ function renderChat() {
   let html = turns.map((turn, index) => turnMarker(index) + renderTurn(turn, runtime)).join("");
   if (ui.pending) {
     html += pendingTurnHtml(ui.pending);
+  }
+  if (!html && hostOffline(session)) {
+    html = `<div class="welcome"><h2>${escapeHtml(session.host)} is offline</h2><p>No messages are cached for this session. They’ll load when the machine reconnects.</p></div>`;
   }
   chatInner.innerHTML = html || `<div class="welcome"><div class="mark" aria-hidden="true">&gt;</div><h2>No messages yet</h2><p>Write to the agent below. Its reply will appear here.</p></div>`;
   highlightCodeBlocks();
@@ -1227,13 +1230,36 @@ function setRailFromPointer(event) {
   updateMessageRail();
 }
 
-function renderHostErrors() {
-  const errors = Object.entries(state.remoteErrors || {});
-  hostErrorsEl.hidden = !errors.length;
-  hostErrorsEl.replaceChildren();
-  for (const [name, error] of errors) {
-    hostErrorsEl.appendChild(el("div", "", `${name}: ${error}`));
+function hostOffline(session) {
+  return Boolean(session && groupOf(session) !== "Local" && Object.hasOwn(state.remoteErrors, session.host));
+}
+
+function offlineGroup(host, cached, expanded) {
+  const notice = el("details", "host-offline");
+  notice.dataset.host = host;
+  notice.open = expanded;
+  const heading = el("summary");
+  heading.append(el("strong", "", host), el("span", "offline-badge", "Offline"));
+  heading.title = "Show connection details";
+  const status = el("span", "offline-description", cached
+    ? "Showing saved sessions. Reconnecting…"
+    : "Can’t reach this machine. Retrying automatically.");
+  heading.append(status);
+  const error = String(state.remoteErrors[host]);
+  let reason = "Check that the machine is awake and reachable over SSH.";
+  if (/timed out|timeout/i.test(error)) {
+    reason = "SSH timed out. Check that the machine is awake and connected to the network.";
+  } else if (/permission denied|authentication failed/i.test(error)) {
+    reason = "SSH access was denied. Check the account and key for this machine.";
+  } else if (/resolve hostname|name or service not known/i.test(error)) {
+    reason = "The host name couldn’t be found. Check the SSH alias and network.";
+  } else if (/host key verification failed|host identification has changed/i.test(error)) {
+    reason = "SSH couldn’t verify the machine’s identity. Confirm its host key before reconnecting.";
+  } else if (/connection refused/i.test(error)) {
+    reason = "The machine refused the connection. Check that SSH is running.";
   }
+  notice.append(heading, el("p", "", reason));
+  return notice;
 }
 
 function updateThreadScroll() {
@@ -1246,10 +1272,13 @@ function renderThreads() {
   const visible = state.sessions;
   const loadingHosts = (state.remoteLoading || []).filter((host) => host !== "Local");
 
+  const offlineHosts = Object.keys(state.remoteErrors).filter((host) => host !== "Local");
   const signature = JSON.stringify([
+    state.remoteErrors,
     state.remoteLoading,
     visible.map((session) => [
       session.id,
+      session.host,
       session.title,
       dotState(session),
       needsTerminalInput(session),
@@ -1271,6 +1300,7 @@ function renderThreads() {
   ui.sessionsSignature = signature;
   ui.selectedThreadId = ui.selectedId;
 
+  const expanded = new Set(Array.from(threadsEl.querySelectorAll(".host-offline[open]"), (item) => item.dataset.host));
   threadsEl.replaceChildren();
   const remoteGroups = [
     ...new Set([
@@ -1278,16 +1308,20 @@ function renderThreads() {
         .filter((session) => groupOf(session) !== "Local")
         .map((session) => groupOf(session)),
       ...loadingHosts,
+      ...offlineHosts,
     ]),
   ].sort((a, b) => a.localeCompare(b));
   for (const group of ["Local", ...remoteGroups]) {
     const rows = visible.filter((session) => groupOf(session) === group);
     const loading = loadingHosts.includes(group);
-    if (!rows.length && !loading) continue;
-
-    const label = el("div", "group-label", group);
-    threadsEl.appendChild(label);
-
+    const offline = offlineHosts.includes(group);
+    if (!rows.length && !loading && !offline) continue;
+    if (offline) {
+      threadsEl.appendChild(offlineGroup(group, rows.length, expanded.has(group)));
+      if (!rows.length) continue;
+    } else {
+      threadsEl.appendChild(el("div", "group-label", group));
+    }
     if (!rows.length) {
       const row = el("div", "thread-loading");
       row.append(el("span", "spinner"), el("span", "", "Loading sessions..."));
@@ -1299,8 +1333,9 @@ function renderThreads() {
       const button = el("button", "thread");
       button.type = "button";
       button.dataset.session = session.id;
-      const description = stateLabel(session);
-      button.title = [session.title || "(untitled)", description, session.statusDetail].filter(Boolean).join(". ");
+      const description = offline ? "Saved session. Machine offline" : stateLabel(session);
+      button.classList.toggle("cached", offline);
+      button.title = [session.title || "(untitled)", description, offline ? "" : session.statusDetail].filter(Boolean).join(". ");
       button.setAttribute(
         "aria-label",
         `${session.title || "(untitled)"}. ${runtimeLabel(session.runtime)}. ${description}.`,
@@ -1308,7 +1343,7 @@ function renderThreads() {
       button.setAttribute("aria-current", String(session.id === ui.selectedId));
       button.addEventListener("click", () => selectSession(session.id));
 
-      const dot = el("span", `dot ${dotState(session)}`);
+      const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
       dot.setAttribute("aria-hidden", "true");
 
       const main = el("span", "thread-main");
@@ -1329,7 +1364,7 @@ function renderThreads() {
     }
   }
 
-  if (!visible.length && !loadingHosts.length) {
+  if (!visible.length && !loadingHosts.length && !offlineHosts.length) {
     threadsEl.appendChild(
       el("div", "group-label", state.sessions.length ? "No sessions match." : "No sessions."),
     );
@@ -1347,11 +1382,12 @@ function renderHeader() {
       ? selected
       : listed
     : null;
-  workingIndicator.hidden = !(selected && selected.id === ui.selectedId && dotState(selected) === "working");
+  const unavailable = hostOffline(session);
+  workingIndicator.hidden = unavailable || !(selected && selected.id === ui.selectedId && dotState(selected) === "working");
   const screenButton = $("#screen-btn");
-  const needsInput = session?.id === ui.selectedId && needsTerminalInput(session);
-  toolsToggle.disabled = !session;
-  if (!session && toolsPopover.matches(":popover-open")) toolsPopover.hidePopover();
+  const needsInput = !unavailable && session?.id === ui.selectedId && needsTerminalInput(session);
+  toolsToggle.disabled = !session || unavailable;
+  if (toolsToggle.disabled && toolsPopover.matches(":popover-open")) toolsPopover.hidePopover();
   screenButton.classList.toggle("prompt-action", needsInput);
   const screenLabel = screenButton.querySelector(".tool-label");
   const label = needsInput ? "Needs you" : "Terminal";
@@ -1376,40 +1412,46 @@ function renderHeader() {
   metaEl.innerHTML = `<span class="runtime ${runtime}">${runtimeIcon(runtime)}<span>${runtimeLabel(runtime)}</span></span><span class="meta-rest"> / ${escapeHtml(place)}${session.profile && session.profile !== place ? ` / ${escapeHtml(session.profile)}` : ""}</span>`;
 
   const dot = dotState(session);
-  const showStatus = !needsInput && dot !== "working" && dot !== "ready";
+  const showStatus = !unavailable && !needsInput && dot !== "working" && dot !== "ready";
   statusEl.className = showStatus ? `status-pill visible ${dot}` : "status-pill";
   statusEl.textContent = showStatus ? stateLabel(session) : "";
   statusEl.title = session.statusDetail ||
     (dot === "unknown" ? "The app has no live status from the agent yet." : "");
 
-  hostEl.hidden = true;
-  tasksBtn.disabled = false;
-  $("#files-btn").disabled = false;
-  $("#screen-btn").disabled = false;
+  hostEl.hidden = !unavailable;
+  hostEl.textContent = unavailable ? `${session.host} offline` : "";
+  tasksBtn.disabled = unavailable;
+  $("#files-btn").disabled = unavailable;
+  screenButton.disabled = unavailable;
 }
 
 function renderComposer() {
   const session = state.selected;
   const selected = Boolean(session && session.id === ui.selectedId);
-  const prompt = selected && needsTerminalInput(session);
-  composerEl.disabled = !selected || prompt;
+  const unavailable = selected && hostOffline(session);
+  const prompt = selected && !unavailable && needsTerminalInput(session);
+  composerEl.disabled = !selected || unavailable || prompt || terminalOffline;
   composerEl.readOnly = Boolean(ui.sending && ui.sending === ui.selectedId);
-  composerEl.placeholder = !session
-    ? "Choose a session to write."
-    : prompt
-      ? "Open Terminal to answer the prompt."
-      : "Message the agent...";
+  if (unavailable) composerEl.placeholder = `${session.host} is offline. This session is read-only.`;
+  else if (!session) composerEl.placeholder = "Choose a session to write.";
+  else if (terminalOffline) composerEl.placeholder = "Reconnecting...";
+  else if (prompt) composerEl.placeholder = "Open Terminal to answer the prompt.";
+  else composerEl.placeholder = "Message the agent...";
   sendBtn.disabled = composerEl.disabled || !composerEl.value.trim() || ui.sending;
-  composerState.textContent = prompt
-    ? "Needs you. Open Terminal."
-    : composerEl.readOnly
-      ? "Sending..."
-      : "";
+  composerState.textContent = terminalOffline
+    ? "Reconnecting..."
+    : prompt
+      ? "Needs you. Open Terminal."
+      : composerEl.readOnly
+        ? "Sending..."
+        : "";
   const hint = $("#composer-hint-text");
   if (hint) {
-    hint.textContent = prompt
-      ? "Open Terminal to answer the prompt."
-      : "Enter to send. Shift+Enter for a new line.";
+    hint.textContent = unavailable
+      ? "You can send messages when the machine reconnects."
+      : prompt
+        ? "Open Terminal to answer the prompt."
+        : "Enter to send. Shift+Enter for a new line.";
   }
 }
 
@@ -1456,7 +1498,7 @@ function settleEarlierAnchor(anchor, tries = 0) {
 }
 
 function renderHistoryMore() {
-  const show = Boolean(state.selected && ui.hasEarlier);
+  const show = Boolean(state.selected && !hostOffline(state.selected) && ui.hasEarlier);
   historyMore.hidden = !show;
   historyBtn.disabled = ui.earlierLoading;
   historyBtn.textContent = ui.earlierLoading ? "Loading earlier messages..." : "Load earlier messages";
@@ -1511,7 +1553,6 @@ function scheduleRender() {
 
 function render() {
   renderThreads();
-  renderHostErrors();
   renderHeader();
   renderHistoryMore();
   renderChat();
@@ -1530,13 +1571,14 @@ function render() {
 }
 
 function pickSession() {
-  const needs = state.sessions.find(needsTerminalInput);
+  const live = state.sessions.filter((session) => !hostOffline(session));
+  const needs = live.find(needsTerminalInput);
   if (needs) return needs;
-  const unread = state.sessions.find((session) => dotState(session) === "attention");
+  const unread = live.find((session) => dotState(session) === "attention");
   if (unread) return unread;
-  const busy = state.sessions.find((session) => dotState(session) === "working");
+  const busy = live.find((session) => dotState(session) === "working");
   if (busy) return busy;
-  return state.sessions[0] || null;
+  return live[0] || state.sessions[0] || null;
 }
 
 function rememberSelection() {
@@ -1572,7 +1614,6 @@ function applyMessages(selected) {
 function apply(data) {
   const stick = nearBottom();
   state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
-  if (terminalView) verifyTerminalTarget(terminalView);
   state.tmuxAvailable = data.tmuxAvailable !== false;
   const configError = data.configError || "";
   if (configErrorEl.textContent !== configError) {
@@ -1581,6 +1622,8 @@ function apply(data) {
   }
   state.discoveryError = data.discoveryError || "";
   state.remoteErrors = data.remoteErrors || {};
+  if (panelRoute && hostOffline(state.sessions.find((s) => s.id === ui.selectedId))) closePanel(false);
+  if (terminalView) verifyTerminalTarget(terminalView);
   state.remoteLoading = Array.isArray(data.remoteLoading) ? data.remoteLoading : [];
   state.serverTime = data.serverTime || Date.now();
 
@@ -1638,7 +1681,7 @@ function apply(data) {
       .slice(0, 300);
     const token = (ui.filePrefetchToken += 1);
     ui.filePrefetching = false;
-    if (paths.length && ui.fileCheckAvailable !== false) {
+    if (!hostOffline(state.selected) && paths.length && ui.fileCheckAvailable !== false) {
       ui.filePrefetching = true;
       ui.filePrefetchSession = sessionId;
       fetchFileExistence(sessionId, paths).finally(() => {
@@ -1739,8 +1782,10 @@ function setPollState(offline) {
   terminalOffline = offline;
   if (changed && offline) pauseTerminal();
   if (changed && !offline) void refreshScreen();
-  sideState.textContent = offline ? "Reconnecting" : "Connected";
+  const label = offline ? "Reconnecting to server…" : "Server connected";
+  if (sideState.textContent !== label) sideState.replaceChildren(el("i"), document.createTextNode(label));
   sideState.classList.toggle("offline", offline);
+  renderComposer();
 }
 
 function switchComposer(sessionId) {
@@ -1821,7 +1866,7 @@ function hideSendError() {
 async function sendMessage() {
   const text = composerEl.value;
   const session = state.selected;
-  if (composerEl.disabled || !text.trim() || !session || session.id !== ui.selectedId || ui.sending) return;
+  if (hostOffline(session) || composerEl.disabled || !text.trim() || !session || session.id !== ui.selectedId || ui.sending) return;
   const sessionId = session.id;
   const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId };
   const controller = new AbortController();
@@ -1949,7 +1994,7 @@ function writePanelHistory() {
 }
 
 function showPanel(route, trigger, fromHistory = false) {
-  if (!ui.selectedId) return;
+  if (!ui.selectedId || hostOffline(state.sessions.find((s) => s.id === ui.selectedId))) return;
   const previous = panelRoute;
   const tab = route.view === "preview" ? "files" : route.view;
   if (trigger instanceof HTMLElement && !filePanel.contains(trigger)) panelOpener = trigger;
@@ -2236,7 +2281,7 @@ function canTypeIn(view) {
 
 function verifyTerminalTarget(view, capturedPane = view.target.paneId) {
   const current = state.sessions.find((session) => session.id === view.target.id);
-  if (current?.host === view.target.host && current?.paneId === view.target.paneId &&
+  if (!hostOffline(current) && current?.host === view.target.host && current?.paneId === view.target.paneId &&
       capturedPane === view.target.paneId) return true;
   stopTerminal();
   screenText.textContent = "The selected pane changed. Reopen Terminal to read it.";
@@ -2266,10 +2311,10 @@ function showTerminal(view, data) {
   view.ready = !terminalOffline && !terminalWrites.has(view.target.id);
   keyboard.setReady(view.ready);
   screenWarning.hidden = !view.prompt && !view.notice;
-  screenKeys.hidden = !view.ready;
+  screenKeys.hidden = false;
   for (const button of screenKeys.querySelectorAll("button")) {
-    button.hidden = button.hasAttribute("data-prompt-key") && !view.prompt;
-    button.disabled = false;
+    button.classList.toggle("is-empty", button.hasAttribute("data-prompt-key") && !view.prompt);
+    button.disabled = !view.ready;
   }
   if (view.notice) {
     screenWarning.querySelector("span").textContent = view.notice;
@@ -2702,7 +2747,7 @@ function applyCachedFileChecks() {
 
 function scheduleFileChecks() {
   clearTimeout(ui.fileCheckTimer);
-  ui.fileCheckTimer = setTimeout(verifyFileLinks, 0);
+  if (!hostOffline(state.selected)) ui.fileCheckTimer = setTimeout(verifyFileLinks, 0);
 }
 
 function extractFilePaths(text, bare = false) {
@@ -2774,6 +2819,7 @@ async function fetchFileExistence(sessionId, paths) {
 }
 
 async function verifyFileLinks() {
+  if (hostOffline(state.selected)) return;
   if (!chatInner.querySelector(".file-link")) return;
   if (ui.fileCheckAvailable === false) {
     unpendFileLinks();

@@ -21,7 +21,7 @@ pub struct Picker {
 define_class!(
     #[unsafe(super = NSView)]
     #[thread_kind = MainThreadOnly]
-    struct ListView;
+    pub(super) struct ListView;
     unsafe impl NSObjectProtocol for ListView {}
     impl ListView {
         #[unsafe(method(isFlipped))]
@@ -30,13 +30,13 @@ define_class!(
 );
 
 impl ListView {
-    fn make(mtm: MainThreadMarker) -> Retained<Self> {
-        // NSView's designated initializer on the main thread.
+    pub(super) fn make(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: NSView's designated initializer runs on the main thread and returns a retained view.
         unsafe { objc2::msg_send![Self::alloc(mtm), initWithFrame: rect(0., 0., WIDTH, 1.)] }
     }
 }
 
-fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+pub(super) fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
     NSRect::new(
         NSPoint::new(x, y),
         NSSize::new(width.max(0.), height.max(0.)),
@@ -59,11 +59,14 @@ enum Style {
 
 impl Style {
     fn font(&self) -> Retained<NSFont> {
-        // AppKit exports its standard weights as immutable framework constants.
+        // SAFETY: AppKit exports its standard weights as immutable framework constants.
         let regular = unsafe { NSFontWeightRegular };
+        // SAFETY: AppKit exports its standard weights as immutable framework constants.
         let medium = unsafe { NSFontWeightMedium };
+        // SAFETY: AppKit exports its standard weights as immutable framework constants.
+        let semibold = unsafe { NSFontWeightSemibold };
         let (size, weight) = match self {
-            Self::Header => (11., unsafe { NSFontWeightSemibold }),
+            Self::Header => (11., semibold),
             Self::Host => (10.5, medium),
             Self::Agent => (11.5, medium),
             Self::Attention => (10., medium),
@@ -123,12 +126,14 @@ impl Layout<'_> {
             let paragraph = NSMutableParagraphStyle::new();
             paragraph.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
             let font = style.font();
+            // SAFETY: AppKit exports these attribute names as immutable framework constants.
+            let names = unsafe { [NSFontAttributeName, NSParagraphStyleAttributeName] };
             let attributes =
                 objc2_foundation::NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(
-                    &unsafe { [NSFontAttributeName, NSParagraphStyleAttributeName] },
+                    &names,
                     &[&font, &paragraph],
                 );
-            // The dictionary contains the font and paragraph style required by AppKit.
+            // SAFETY: The dictionary holds the font and paragraph style that AppKit requires.
             let bounds = unsafe {
                 field
                     .stringValue()
@@ -182,7 +187,7 @@ impl Layout<'_> {
     }
 
     fn button(&self, title: &str, selector: Sel, tag: usize, frame: NSRect) {
-        // The supplied controller implements each of these single-sender actions.
+        // SAFETY: The controller implements each single-sender action passed to this helper.
         let button = unsafe {
             NSButton::buttonWithTitle_target_action(
                 &NSString::from_str(title),
@@ -428,7 +433,7 @@ fn dot(parent: &NSView, row: &Row, top: f64, mtm: MainThreadMarker) {
     if row.working {
         let animation =
             CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("opacity")));
-        // An opacity animation takes boxed scalar values.
+        // SAFETY: An opacity animation accepts boxed NSNumber values for these properties.
         unsafe {
             animation.setFromValue(Some(&NSNumber::numberWithDouble(1.)));
             animation.setToValue(Some(&NSNumber::numberWithDouble(0.25)));
@@ -466,7 +471,7 @@ fn material(mtm: MainThreadMarker, height: f64, beak_x: f64) -> Retained<NSVisua
     let mask = CAShapeLayer::layer();
     mask.setPath(Some(&path.CGPath()));
     if let Some(layer) = effect.layer() {
-        // A new detached shape layer is a valid mask for exactly this effect.
+        // SAFETY: A new detached shape layer is a valid mask for exactly this effect.
         unsafe {
             layer.setMask(Some(&mask));
         }

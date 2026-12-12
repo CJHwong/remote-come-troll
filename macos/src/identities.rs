@@ -28,7 +28,7 @@ impl Identities {
             .filter(|r| r.needs_event_host_lookup())
             .map(|r| (r.name.clone(), r.ssh.clone()))
             .collect();
-        let directory = config.agents.agentstat_dir.join("peer-hostnames");
+        let directory = config.agents.state_dir.join("peer-hostnames");
         let names = peers
             .iter()
             .filter_map(|(alias, ssh)| {
@@ -250,7 +250,7 @@ mod tests {
     fn verified_alias_resumes_offline_with_its_commands_and_yields_to_an_explicit_host_route() {
         let directory = tempfile::tempdir().unwrap();
         let mut config = rc_troll_config::Config::default();
-        config.agents.agentstat_dir = directory.path().into();
+        config.agents.state_dir = directory.path().into();
         config.remote.push(rc_troll_config::RemoteConfig {
             name: "office".into(),
             ssh: "user@office".into(),

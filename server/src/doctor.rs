@@ -49,7 +49,7 @@ pub fn run(config_path: Option<&Path>, port: Option<u16>) -> Result<(), String> 
         }
     };
 
-    let state = &config.agents.agentstat_dir;
+    let state = &config.agents.state_dir;
     report!(writable(state), "state", format!("{}", state.display()));
 
     let logs = state.join("logs");
@@ -95,15 +95,36 @@ pub fn run(config_path: Option<&Path>, port: Option<u16>) -> Result<(), String> 
         }
     }
 
-    for root in &config.agents.claude_config_dirs {
-        let settings = root.join("settings.json");
-        hook_check(&settings, "hook claude", &mut failed);
+    // Plugin registrations live in client-managed caches. The absence of
+    // legacy settings hooks is normal for a marketplace installation.
+    if state
+        .join("marketplace/.claude-plugin/marketplace.json")
+        .is_file()
+    {
+        report!(
+            state.join("bin/rc-troll").is_file(),
+            "recorder",
+            "native marketplace · run rc-troll setup for per-profile status"
+        );
+        report!(
+            state.join("bin/stream-events.py").is_file(),
+            "stream",
+            "SSH event helper"
+        );
+    } else {
+        for root in &config.agents.claude_config_dirs {
+            hook_check(&root.join("settings.json"), "hook claude", &mut failed);
+        }
+        hook_check(
+            &config.agents.codex_home.join("hooks.json"),
+            "hook codex",
+            &mut failed,
+        );
+        warn!(
+            "plugins",
+            "run rc-troll setup to inspect marketplace registrations"
+        );
     }
-    hook_check(
-        &config.agents.codex_home.join("hooks.json"),
-        "hook codex",
-        &mut failed,
-    );
 
     match port_state(&config.server.host, config.server.port) {
         Ok(None) => report!(

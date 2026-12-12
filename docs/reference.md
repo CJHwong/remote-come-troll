@@ -26,10 +26,8 @@ The row still says the turn failed. Work in flight counts whoever is doing it: a
 turn that finished while its subagents run on stays green, keeps pulsing, and stays out
 of the badge until its last subagent stops. A session that vanished without an end record
 is waiting on nobody, so it takes the same grey as a clean end and stays out of the count.
-A run the end bridge closed after a Stop ends like a Claude run that sent its own end: it
-turns grey and clears after the grace period. A Codex run the bridge closed before its turn
-finished counts as a failure. A Codex you close with its tab sends no end record, so it
-clears as a vanished process.
+A `Stop` finishes a turn. A `SessionEnd` or `RunEnd` closes the session and removes
+its row even when the same process continues with another conversation.
 A click on a session whose process ended moves nothing, because its old pane can belong to
 something else now. For the same reason, a click on a row from another machine moves
 nothing while the stream from that machine is not connected. The row keeps the last
@@ -109,34 +107,39 @@ If the index is missing or unreadable, the hook still writes the event without a
 
 | Path | What |
 |---|---|
-| `~/.local/state/agent-stat/bin/agent-stat-hook.sh` | The hook every agent event calls. Each host installs its own copy. |
-| `~/.local/state/agent-stat/bin/agent-stat-run-end.sh` | The end bridge an orchestrator calls. |
-| `~/.local/state/agent-stat/bin/stream-events.py` | The helper that streams this host's events and process status. |
-| `~/.local/state/agent-stat/hosts/<host>-<date>.jsonl` | Local events, one writer per file per day. |
-| `~/.local/state/agent-stat/remote/<host>/hosts/` | The receiver's cache of that remote host's events. |
+| `~/.local/state/rc-troll/bin/rc-troll` | Native executable for plugin events, run completion and setup. |
+| `~/.local/state/rc-troll/marketplace/` | The machine-local marketplace for both agents. |
+| `~/.local/state/rc-troll/bin/rc-troll-*.sh` | Compatibility scripts for older registrations and orchestrators. |
+| `~/.local/state/rc-troll/bin/stream-events.py` | The helper that streams this host's events and process status. |
+| `~/.local/state/rc-troll/hosts/<host>-<date>.jsonl` | Local events, one writer per file per day. |
+| `~/.local/state/rc-troll/remote/<host>/hosts/` | The receiver's cache of that remote host's events. |
 | `~/.config/remote-come-troll/config.toml` | Shared settings, SSH aliases, and optional custom routes. |
-| `~/.config/agent-stat/routes.json` | Legacy navigation routes accepted by the migration command. |
-| `~/.config/agent-stat/memory.json` | Hidden rows and successful navigation acknowledgements. A restart keeps both. |
-| `~/.agents/tmux/agent-stat-tmux` | The native terminal executable and installer. |
+| `~/.config/rc-troll/routes.json` | Legacy navigation routes accepted by the migration command. |
+| `~/.local/state/rc-troll/state.json` | Private checkpoint with session state, log cursors, acknowledgements and dismissals. |
+| `~/.config/rc-troll/memory.json` | Legacy acknowledgements and dismissals imported by the session store. |
+| `~/.agents/tmux/rc-troll-tmux` | The native terminal executable and installer. |
 | `~/.config/tmux/window-sidebar.conf` | Generated terminal configuration and bindings. |
-| `~/.local/state/tmux-sidebar/` | Private terminal recovery state and installation backups. |
+| `~/.local/state/rc-troll-tmux/` | Private terminal recovery state and installation backups. |
 
 ## Commands and environment
 
 | Name | What it does |
 |---|---|
+| `rc-troll checkpoint` | Preview event counts and eligible local days. Add `--apply` to save, verify and prune. |
 | `bash build.sh` | Builds `.build/Remote Come Troll.app`. |
 | `open ".build/Remote Come Troll.app"` | Opens the built macOS app. |
-| `python3 install.py --apply` | Installs shared hooks and the stream helper on this host. |
-| `python3 install.py --remote <host> --apply` | Runs the same install over ssh on another host, which needs no checkout. |
-| `target/release/agent-stat-tmux install` | Prints the terminal installation plan without writes. |
-| `target/release/agent-stat-tmux install --shared --apply --reload --restart` | Installs one shared renderer per tmux server; preserves running content processes. |
-| `target/release/agent-stat-tmux install --remote <host> --shared --apply` | Runs the same install over ssh on another host, which needs no checkout. |
+| `rc-troll setup [--remote HOST] [--json]` | Inspect profile registrations, recorder, last events and tmux. |
+| `rc-troll setup --component runtime\|claude\|codex\|tmux --apply` | Deploy one integration locally or with `--remote HOST`. Add `--migrate` to replace an old plugin. |
+| `rc-troll run-end SESSION_ID` | Mark a completed orchestrated run. |
+| `python3 scripts/merge-stores.py --verify` | Check retained local events when both old and new stores exist. |
+| `target/release/rc-troll-tmux install` | Prints the terminal installation plan without writes. |
+| `target/release/rc-troll-tmux install --shared --apply --reload --restart` | Installs one shared renderer per tmux server; preserves running content processes. |
+| `target/release/rc-troll-tmux install --remote <host> --shared --apply` | Runs the same install over ssh on another host, which needs no checkout. |
 | `bash scripts/test.sh` | Checks the panel, shared helpers, and terminal component, then builds the app. |
-| `AGENT_STAT_DIR` | Point the app at another events directory. |
-| `AGENT_STAT_ROUTES` | Point the app at another routes file. |
-| `AGENT_STAT_MEMORY` | Point the app at another file for what you have dealt with. |
-| `TMUX_SIDEBAR_STATE_DIR` | Selects another directory for terminal recovery, logs, and runtime state. |
+| `RC_TROLL_DIR` | Override the hook recorder’s event directory. Configure the app with `agents.state_dir`. |
+| `RC_TROLL_ROUTES` | Select a legacy route file for the configuration importer. |
+| `RC_TROLL_MEMORY` | Select a legacy receipt file to import. |
+| `RC_TROLL_TMUX_STATE_DIR` | Selects another directory for terminal recovery, logs, and runtime state. |
 
 Keep `--shared` on terminal upgrades. Omitting it selects separate renderers.
 The shared socket and its locks use a private temporary directory.
@@ -189,14 +192,16 @@ It waits for a complete line before it adds a record to the cache.
 
 ## How long things take
 
-| Constant | Value | What it covers |
-|---|---|---|
-| `finishedGraceSeconds` | 10 | A row whose session reported an end stays visible this long, then clears. |
-| `crashedGraceSeconds` | 60 | A local or connected remote row whose process vanished without an end record. A run the end bridge closed after its turn is exempt. |
-| `visibleWindowSeconds` | 24 hours | After this a session leaves the panel, unless its process is known alive. |
-| `failureWindowSeconds` | 12 hours | A failure leaves after this even if you never clicked it. |
+| Refresh | Default timing |
+|---|---|
+| New hook events | On local file change or receipt of a complete remote record |
+| Panel opening | The first draw uses a fresh snapshot |
+| Menu timer | Every second while open, every three seconds during work, otherwise every five seconds |
+| Process and tmux discovery | Every ten seconds, controlled by `agents.discovery_ttl` |
+| Session end | On receipt of `SessionEnd` or `RunEnd` |
 
-The panel applies these limits in `macos/src/model_session.rs`.
+These intervals describe the menu app. A first scan or an SSH reconnect can
+take longer. A new process needs a discovery scan before it can receive input.
 
 | Stream timing | Seconds |
 |---|---|

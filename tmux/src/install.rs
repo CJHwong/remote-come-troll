@@ -18,6 +18,7 @@ const LEGACY: &[&str] = &[
     "process_commands.py",
     "switch_renderer.py",
     "agent-stat-tmux-prototype",
+    "agent-stat-tmux",
 ];
 fn backup(home: &Path, path: &Path, root: &Path) -> io::Result<()> {
     if !path.is_file() {
@@ -124,7 +125,7 @@ pub fn run(given: Vec<String>) -> io::Result<()> {
     if !home.is_absolute() {
         home = env::current_dir()?.join(home);
     }
-    let destination = home.join(".agents/tmux/agent-stat-tmux");
+    let destination = home.join(".agents/tmux/rc-troll-tmux");
     let config = home.join(".config/tmux/window-sidebar.conf");
     let main = home.join(".tmux.conf");
     println!(
@@ -136,9 +137,9 @@ pub fn run(given: Vec<String>) -> io::Result<()> {
         println!("Dry run. Add --apply to install.");
         return Ok(());
     }
-    let _install_lock = rt::lock(&home.join(".local/state/tmux-sidebar/install.lock"), false)?;
+    let _install_lock = rt::lock(&home.join(".local/state/rc-troll-tmux/install.lock"), false)?;
     let backup_root = home
-        .join(".local/state/tmux-sidebar/backups")
+        .join(".local/state/rc-troll-tmux/backups")
         .join(format!("native-{}", rt::stamp()));
     rt::private_dir(&backup_root)?;
     for path in [&destination, &config, &main] {
@@ -195,6 +196,14 @@ pub fn run(given: Vec<String>) -> io::Result<()> {
     let socket = String::from_utf8_lossy(&server.stdout).trim().to_owned();
     if live && reload {
         model::tmux(&socket, &["source-file", &config.to_string_lossy()])?;
+        // The template deliberately preserves custom shell commands. A running
+        // server may still have the previous installer’s launcher in memory.
+        let previous = home.join(".agents/tmux/agent-stat-tmux");
+        let old = format!("{} shell", rt::quote(&previous.to_string_lossy()));
+        if model::tmux(&socket, &["show-options", "-gqv", "default-command"])?.trim_end() == old {
+            let shell = format!("{} shell", rt::quote(&destination.to_string_lossy()));
+            model::tmux(&socket, &["set-option", "-g", "default-command", &shell])?;
+        }
     }
     if live && restart {
         replace(&home, &destination, &socket)?;
@@ -327,14 +336,14 @@ fn replace(home: &Path, binary: &Path, socket: &str) -> io::Result<()> {
         ensure
             .args(["--socket", socket, "--session", &session, "ensure"])
             .env("HOME", home);
-        if env::var_os("TMUX_SIDEBAR_STATE_DIR").is_none() {
+        if env::var_os("RC_TROLL_TMUX_STATE_DIR").is_none() {
             ensure.env(
-                "TMUX_SIDEBAR_STATE_DIR",
-                home.join(".local/state/tmux-sidebar"),
+                "RC_TROLL_TMUX_STATE_DIR",
+                home.join(".local/state/rc-troll-tmux"),
             );
         }
-        if env::var_os("AGENT_STAT_DIR").is_none() {
-            ensure.env("AGENT_STAT_DIR", home.join(".local/state/agent-stat"));
+        if env::var_os("RC_TROLL_DIR").is_none() {
+            ensure.env("RC_TROLL_DIR", home.join(".local/state/rc-troll"));
         }
         let result = ensure.output()?;
         if !result.status.success() {
@@ -374,6 +383,7 @@ fn stop_monitors(home: &Path, binary: &Path, contents: &HashMap<String, String>)
     let scripts = [
         home.join(".agents/tmux/sidebar_agents.py"),
         home.join(".config/tmux/sidebar_agents.py"),
+        home.join(".agents/tmux/agent-stat-tmux"),
         binary.to_path_buf(),
     ];
     let mut stopped = Vec::new();
@@ -396,8 +406,8 @@ fn stop_monitors(home: &Path, binary: &Path, contents: &HashMap<String, String>)
         {
             continue;
         }
-        // Only the deployed terminal monitor matches these complete argv paths.
         stopped.push(*pid as i32);
+        // SAFETY: The PID matched a deployed monitor's full argv; SIGTERM targets that monitor.
         if unsafe { libc::kill(*pid as i32, libc::SIGTERM) } != 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::ESRCH) {
@@ -408,6 +418,7 @@ fn stop_monitors(home: &Path, binary: &Path, contents: &HashMap<String, String>)
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while stopped
         .iter()
+        // SAFETY: These PIDs are the monitors just signalled; signal 0 only probes them.
         .any(|pid| unsafe { libc::kill(*pid, 0) } == 0)
     {
         if std::time::Instant::now() >= deadline {
@@ -425,7 +436,7 @@ struct HookGuards {
     config: bool,
 }
 fn guard_record(home: &Path) -> PathBuf {
-    home.join(".local/state/tmux-sidebar/legacy-hook-guards.json")
+    home.join(".local/state/rc-troll-tmux/legacy-hook-guards.json")
 }
 fn preserve_hook_guards(home: &Path) -> io::Result<()> {
     let processes = model::processes()?;

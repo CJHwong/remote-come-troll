@@ -1,0 +1,9 @@
+{
+  "name": "remote-come-troll",
+  "version": "0.2.0",
+  "author": {
+    "name": "Hoss"
+  },
+  "description": "Record Claude Code and Codex session events for the Remote Come Troll panel.",
+  "license": "MIT"
+}

@@ -32,43 +32,40 @@ class _BrowserPageState extends State<BrowserPage> {
 
   Uri get _page => Uri.http('127.0.0.1:${widget.port}', '/', {'view': 'phone'});
 
-  /// The page owns an empty #phone-connection-slot in its header. This script
-  /// fills it with a status dot. A tap posts to PhoneBridge, which opens the
-  /// native connection sheet. The #head-meta fallback keeps an older server
-  /// page working until it is updated.
+  /// The page owns an empty #phone-connection-slot in its sidebar footer. This
+  /// script fills it with a chevron button. A tap posts to PhoneBridge, which
+  /// opens the native connection sheet. An older page can put its slot in the
+  /// top bar, so the footer is the host unless the slot is already inside it.
   static const _connectionTrigger = """
 (() => {
   if (document.getElementById('phone-connection')) return;
-  const slot = document.getElementById('phone-connection-slot') || document.getElementById('head-meta');
-  if (!slot) return;
+  const slot = document.getElementById('phone-connection-slot');
+  const footer = document.querySelector('.side-foot');
+  const host = slot && footer && footer.contains(slot) ? slot : footer;
+  if (!host) return;
   const button = document.createElement('button');
   button.type = 'button';
   button.id = 'phone-connection';
   button.setAttribute('aria-label', 'Connection options');
   button.title = 'Connection options';
-  const dot = document.createElement('span');
-  dot.style.display = 'block';
-  dot.style.width = '8px';
-  dot.style.height = '8px';
-  dot.style.borderRadius = '50%';
-  dot.style.background = '#0D6B57';
-  dot.style.boxShadow = '0 0 0 3px rgba(13,107,87,.18)';
-  button.appendChild(dot);
+  button.textContent = '›';
   button.style.display = 'inline-flex';
   button.style.alignItems = 'center';
   button.style.justifyContent = 'center';
-  button.style.width = '24px';
-  button.style.height = '24px';
+  button.style.width = '30px';
+  button.style.height = '30px';
   button.style.padding = '0';
-  button.style.marginLeft = '6px';
   button.style.border = '0';
-  button.style.borderRadius = '50%';
+  button.style.borderRadius = '8px';
   button.style.background = 'transparent';
+  button.style.color = 'inherit';
+  button.style.fontFamily = 'inherit';
+  button.style.fontSize = '18px';
+  button.style.lineHeight = '1';
   button.style.cursor = 'pointer';
   button.style.flex = 'none';
-  button.style.verticalAlign = 'middle';
   button.addEventListener('click', () => { if (window.PhoneBridge) window.PhoneBridge.postMessage('connection'); });
-  slot.appendChild(button);
+  host.appendChild(button);
 })();
 """;
 

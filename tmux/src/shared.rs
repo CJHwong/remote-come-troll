@@ -22,9 +22,9 @@ fn key(options: &Options) -> io::Result<String> {
 }
 pub(crate) fn endpoint(options: &Options) -> io::Result<PathBuf> {
     // macOS limits Unix socket paths to 104 bytes. Workspace paths can exceed that.
-    let root = PathBuf::from(format!("/tmp/agent-stat-tmux-{}", unsafe {
-        libc::geteuid()
-    }));
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let root = PathBuf::from(format!("/tmp/rc-troll-tmux-{uid}"));
     rt::private_dir(&root)?;
     Ok(root.join(format!("shared-{}.sock", key(options)?)))
 }
@@ -101,6 +101,7 @@ pub fn start(options: &Options) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // SAFETY: The closure runs between fork and exec and calls only setsid, which is async-signal-safe.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() < 0 {
@@ -123,6 +124,7 @@ pub fn stop(options: &Options) -> io::Result<()> {
     let Some(pid) = live_service(options) else {
         return Ok(());
     };
+    // SAFETY: The PID came from the live service lock; SIGTERM targets that service.
     if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::ESRCH) {
@@ -704,7 +706,7 @@ pub fn run(options: &Options) -> io::Result<()> {
 }
 
 pub fn replace_pane(options: &Options, pane: &str, window: &str) -> io::Result<String> {
-    let stage = format!("agent-stat-upgrade-{}", std::process::id());
+    let stage = format!("rc-troll-upgrade-{}", std::process::id());
     model::tmux(
         &options.socket,
         &["new-session", "-d", "-s", &stage, "sleep 60"],
@@ -904,7 +906,7 @@ mod tests {
     #[test]
     fn service_arguments_require_the_action_and_matching_socket() {
         let arguments = [
-            "agent-stat-tmux",
+            "rc-troll-tmux",
             "--socket",
             "/tmp/first",
             "--session",
@@ -914,7 +916,7 @@ mod tests {
         .map(str::to_owned);
         assert!(service_arguments(&arguments, "/tmp/first"));
         assert!(!service_arguments(&arguments, "/tmp/second"));
-        let monitor = ["agent-stat-tmux", "--socket", "/tmp/first", "monitor"].map(str::to_owned);
+        let monitor = ["rc-troll-tmux", "--socket", "/tmp/first", "monitor"].map(str::to_owned);
         assert!(!service_arguments(&monitor, "/tmp/first"));
     }
 

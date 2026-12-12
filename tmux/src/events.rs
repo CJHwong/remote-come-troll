@@ -30,7 +30,7 @@ pub fn acknowledge(root: &Path, host: &str, session: &str, attention: &str) -> i
 }
 
 fn acknowledgement(session: &str, attention: &str, now: i64) -> io::Result<String> {
-    let (file, offset) = agent_stat_session::marker_parts(attention)
+    let (file, offset) = rc_troll_session::marker_parts(attention)
         .ok_or_else(|| io::Error::other(format!("Invalid attention position: {attention}")))?;
     let record = serde_json::json!({
         "ts": now,
@@ -51,7 +51,9 @@ fn epoch_seconds() -> i64 {
 /// The local date, the same day the hook gets from `date +%Y-%m-%d`.
 fn local_day() -> io::Result<String> {
     let now = epoch_seconds() as libc::time_t;
+    // SAFETY: libc::tm is plain data, and localtime_r overwrites the zeroed value.
     let mut parts: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: parts is writable storage for one tm and now is a valid time_t.
     if unsafe { libc::localtime_r(&now, &mut parts) }.is_null() {
         return Err(io::Error::last_os_error());
     }
@@ -86,7 +88,7 @@ pub struct Record {
 /// sends no stop at all. Without a limit, one lost stop keeps the row working for
 /// the life of the session. A teammate starts again on every message, so each
 /// start renews it. The menu bar panel uses the same limit.
-const CHILD_LIMIT: f64 = agent_stat_session::SUBAGENT_TTL_SECONDS as f64;
+const CHILD_LIMIT: f64 = rc_troll_session::SUBAGENT_TTL_SECONDS as f64;
 
 #[derive(Default)]
 struct Session {
@@ -94,7 +96,7 @@ struct Session {
     agent: String,
     pid: u32,
     started: String,
-    phase: Option<agent_stat_session::State>,
+    phase: Option<rc_troll_session::State>,
     /// Running subagents by id, with the time of the latest start.
     children: HashMap<String, f64>,
     sequence: u64,
@@ -115,7 +117,7 @@ impl Session {
         }
         self.children.remove(&child);
         // The sidebar acknowledges the last child's completion. The menu keeps the parent's Stop position.
-        if self.children.is_empty() && self.phase == Some(agent_stat_session::State::Idle) {
+        if self.children.is_empty() && self.phase == Some(rc_troll_session::State::Idle) {
             self.completion = completion.into();
             self.attention = completion.into();
         }
@@ -368,7 +370,7 @@ mod tests {
             .expect("system clock")
             .as_nanos();
         let root =
-            std::env::temp_dir().join(format!("agent-stat-rust-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("rc-troll-rust-{}-{stamp}", std::process::id()));
         fs::create_dir_all(root.join("hosts")).expect("test directory");
         let path = root.join("hosts/test-2026-11-03.jsonl");
         fs::write(&path, b"{\"session\":\"s\",\"event\":\"UserPromptSubmit\"}\n{broken}\n{\"session\":\"s\",\"event\":").expect("test history");
@@ -413,7 +415,7 @@ mod tests {
             .expect("system clock")
             .as_nanos();
         let root =
-            std::env::temp_dir().join(format!("agent-stat-ack-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("rc-troll-ack-{}-{stamp}", std::process::id()));
         fs::create_dir_all(root.join("hosts")).expect("test directory");
         let path = root.join(format!(
             "hosts/test-{}.jsonl",

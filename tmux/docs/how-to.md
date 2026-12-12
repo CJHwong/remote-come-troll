@@ -16,8 +16,8 @@ Use these guides for a specific task. For a first installation, follow the [tuto
 From the updated repository root, run:
 
 ```sh
-cargo build --release --locked -p agent-stat-tmux
-target/release/agent-stat-tmux install --shared --apply --reload --restart
+cargo build --release --locked -p rc-troll-tmux
+target/release/rc-troll-tmux install --shared --apply --reload --restart
 ```
 
 The installer replaces sidebar processes and monitors while preserving content panes and their processes.
@@ -47,7 +47,7 @@ If the bindings are not loaded:
 3. If the sidebar remains hidden, press Ctrl+b, then Tab.
 
 If the terminal still shows an old frame, enter `refresh-client` at the same command prompt.
-The error log is `~/.local/state/tmux-sidebar/sidebar.log`.
+The error log is `~/.local/state/rc-troll-tmux/sidebar.log`.
 
 ## Rename a pane or window
 
@@ -142,15 +142,9 @@ See the [Codex hook issue](https://github.com/openai/codex/issues/48500).
 
 ## Enable agent status dots
 
-The sidebar works without status hooks. To add dots, use Python 3.11 or later and `jq` on the reporting machine.
+The sidebar works independently of status reporting. To enable dots on each reporting machine, open **Settings → Integrations** in the desktop app, or run the unified `rc-troll setup` command. Choose the machine and install the plugins for the agents you use. If a previous registration exists, follow the [migration guide](../../docs/guides.md#install-or-migrate-agent-integrations).
 
-1. From the repository root, run `python3 install.py` to preview the shared hook installation.
-2. Run `python3 install.py --apply` to install those hooks.
-3. Start new Codex sessions. Claude Code reloads its settings automatically.
-4. Check the sidebar after an agent reports an event.
-
-This installs the shared hooks and stream helper. It does not build or start the macOS panel.
-The terminal installer adds no duplicate agent hooks. See the [status colors](reference.md#status-colors).
+Review new hooks in Codex, reload Claude Code plugins and confirm a new event appears. The native recorder keeps working when the desktop app is closed. See the [status colors](reference.md#status-colors).
 
 ## Keep personal tmux settings
 

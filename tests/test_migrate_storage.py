@@ -25,13 +25,13 @@ class MigrationTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.home = Path(self.temporary.name).resolve()
-        self.old = self.home / ".agents/agent-stat"
-        self.new = self.home / ".local/state/agent-stat"
+        self.old = self.home / ".local/state/agent-stat"
+        self.new = self.home / ".local/state/rc-troll"
         self.host = os.uname().nodename.removesuffix(".local")
         (self.old / "hosts").mkdir(parents=True)
         (self.old / "bin").mkdir()
-        for name in MIGRATION.SCRIPTS:
-            shutil.copy2(REPO / "hooks" / name, self.old / "bin" / name)
+        for old_name, new_name in zip(MIGRATION.OLD_SCRIPTS, MIGRATION.SCRIPTS):
+            shutil.copy2(REPO / "hooks" / new_name, self.old / "bin" / old_name)
         self.local_name = f"{self.host}-2026-10-23.jsonl"
         self.local = self.old / "hosts" / self.local_name
         self.local.write_bytes(b'{"session":"local"}\n')
@@ -47,7 +47,7 @@ class MigrationTests(unittest.TestCase):
 
     def hooks(self, agent):
         return {
-            "unrelated": {"command": str(self.old / "bin/agent-stat-hook.sh")},
+            "unrelated": {"command": str(self.old / "bin" / MIGRATION.OLD_SCRIPTS[0])},
             "hooks": {
                 "Stop": [
                     {
@@ -65,7 +65,7 @@ class MigrationTests(unittest.TestCase):
                             {
                                 "type": "command",
                                 "command": MIGRATION.INSTALL.hook_command(
-                                    self.old / "bin/agent-stat-hook.sh", agent
+                                    self.old / "bin" / MIGRATION.OLD_SCRIPTS[0], agent
                                 ),
                                 "timeout": 3,
                             },
@@ -124,11 +124,11 @@ class MigrationTests(unittest.TestCase):
         )
         for relative, content in original.items():
             source = Path(relative)
-            if str(source).startswith(".agents/agent-stat/"):
+            if str(source).startswith(".local/state/agent-stat/"):
                 backup = (
                     self.new
                     / "archive/pre-migration"
-                    / source.relative_to(".agents/agent-stat")
+                    / source.relative_to(".local/state/agent-stat")
                 )
             else:
                 backup = self.new / "archive/config" / source
@@ -139,13 +139,15 @@ class MigrationTests(unittest.TestCase):
         self.assertTrue((self.new / "bin/stream-events.py").is_file())
         document = json.loads(self.claude.read_text())
         self.assertEqual(
-            document["unrelated"]["command"], str(self.old / "bin/agent-stat-hook.sh")
+            document["unrelated"]["command"],
+            str(self.old / "bin" / MIGRATION.OLD_SCRIPTS[0]),
         )
         groups = document["hooks"]["Stop"]
         self.assertEqual(groups[0]["hooks"][0]["command"], "echo unrelated")
         self.assertEqual(groups[1]["hooks"][1]["command"], "echo keep this too")
         self.assertIn(
-            str(self.new / "bin/agent-stat-hook.sh"), groups[1]["hooks"][0]["command"]
+            str(self.new / "bin" / MIGRATION.SCRIPTS[0]),
+            groups[1]["hooks"][0]["command"],
         )
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
@@ -226,21 +228,24 @@ with old.open('ab', buffering=0) as stream:
         caller = self.home / ".orchestrator/conf.yaml"
         caller.parent.mkdir()
         original = (
-            'keep: value\nbridge: "~/.agents/agent-stat/bin/agent-stat-run-end.sh"\n'
+            "keep: value\n"
+            f'bridge: "~/{self.old.relative_to(self.home)}/bin/'
+            f'{MIGRATION.OLD_SCRIPTS[1]}"\n'
         )
         caller.write_text(original)
         self.execute(apply=True, extra=("--bridge-caller", ".orchestrator/conf.yaml"))
         self.assertEqual(
             (self.new / "archive/config/.orchestrator/conf.yaml").read_text(), original
         )
-        self.assertIn(str(self.new / "bin/agent-stat-run-end.sh"), caller.read_text())
-        environment = dict(
-            os.environ, HOME=str(self.home), AGENT_STAT_DIR=str(self.old)
+        self.assertIn(
+            f"~/{self.new.relative_to(self.home)}/bin/{MIGRATION.SCRIPTS[1]}",
+            caller.read_text(),
         )
+        environment = dict(os.environ, HOME=str(self.home), RC_TROLL_DIR=str(self.old))
         result = subprocess.run(
             [
                 "sh",
-                str(self.old / "bin/agent-stat-run-end.sh"),
+                str(self.old / "bin" / MIGRATION.OLD_SCRIPTS[1]),
                 "11111111-2222-4333-8444-555555555555",
             ],
             env=environment,
@@ -252,10 +257,44 @@ with old.open('ab', buffering=0) as stream:
         today = __import__("time").strftime("%Y-%m-%d")
         records = (self.new / "hosts" / f"{self.host}-{today}.jsonl").read_text()
         self.assertIn('"session":"11111111-2222-4333-8444-555555555555"', records)
-        for name in MIGRATION.SCRIPTS:
+        for old_name, _ in zip(MIGRATION.OLD_SCRIPTS, MIGRATION.SCRIPTS):
             self.assertIn(
-                "export AGENT_STAT_DIR=", (self.old / "bin" / name).read_text()
+                "export RC_TROLL_DIR=", (self.old / "bin" / old_name).read_text()
             )
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
+    def test_config_directory_moves_memory_and_routes(self):
+        configs = self.home / ".config/agent-stat"
+        configs.mkdir(parents=True)
+        (configs / "memory.json").write_text('{"hidden": true}\n')
+        (configs / "routes.json").write_text('{"office": {}}\n')
+        self.execute(apply=True)
+        moved = self.home / ".config/rc-troll"
+        self.assertFalse(configs.exists())
+        self.assertEqual((moved / "memory.json").read_text(), '{"hidden": true}\n')
+        self.assertEqual((moved / "routes.json").read_text(), '{"office": {}}\n')
+        self.assertEqual((moved / "memory.json").stat().st_mode & 0o777, 0o600)
+        self.assertTrue(
+            (self.new / "archive/config/.config/agent-stat/memory.json").is_file()
+        )
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
+    def test_main_config_key_and_route_paths_are_renamed(self):
+        config = self.home / ".config/remote-come-troll/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text('[agents]\nagentstat_dir = "~/.local/state/agent-stat"\n')
+        self.execute(apply=True)
+        text = config.read_text()
+        self.assertIn('state_dir = "~/.local/state/rc-troll"', text)
+        self.assertNotIn("agentstat_dir", text)
+        self.assertNotIn("agent-stat", text)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
+    def test_empty_destination_from_doctor_is_reused(self):
+        (self.new / "logs").mkdir(parents=True)
+        self.execute(apply=True)
+        self.assertTrue((self.new / "bin/stream-events.py").is_file())
+        self.assertTrue((self.new / "logs").is_dir())
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS atomic swap")
     def test_repeated_apply_keeps_all_existing_history(self):

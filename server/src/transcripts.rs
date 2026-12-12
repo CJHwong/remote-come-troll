@@ -309,7 +309,11 @@ impl Store {
         if tailer.timeline.title.is_empty() {
             tailer.timeline.title.clone_from(&s.title);
         }
-        tailer.poll(busy, quiet).await;
+        // Let discovery handle SSH retries. An offline selection can still
+        // read the cached timeline without waiting on a new SSH connection.
+        if s.connection != "offline" {
+            tailer.poll(busy, quiet).await;
+        }
         Some(tailer.timeline.snapshot(after, since))
     }
     pub async fn earlier(&self, s: &Session, before: i64, limit: usize) -> Option<Value> {
@@ -345,6 +349,39 @@ impl Store {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[tokio::test]
+    async fn offline_selection_reads_cache_until_reconnected() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut session = Session {
+            session_id: "saved".into(),
+            host: "Local".into(),
+            transcript_path: file.path().to_str().unwrap().into(),
+            ..Session::default()
+        };
+        let record =
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"saved"}]}});
+        writeln!(file, "{record}").unwrap();
+        let store = Store::default();
+        let first = store
+            .snapshot(&session, 0, 0, false, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(first["nextSeq"], 1);
+        writeln!(file, "{record}").unwrap();
+        session.connection = "offline".into();
+        let cached = store
+            .snapshot(&session, 0, 0, true, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(cached["nextSeq"], 1);
+        session.connection = "connected".into();
+        let fresh = store
+            .snapshot(&session, 0, 0, true, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(fresh["nextSeq"], 2);
+    }
 
     #[tokio::test]
     async fn partial_append_and_history_within_a_single_record() {

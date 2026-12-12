@@ -29,7 +29,7 @@ def install(root):
         'sandbox_mode = "danger-full-access"\n'
     )
     environment = dict(
-        os.environ, CODEX_HOME=str(profile), AGENT_STAT_DIR=str(root / "events")
+        os.environ, CODEX_HOME=str(profile), RC_TROLL_DIR=str(root / "events")
     )
     subprocess.run(
         [
@@ -91,13 +91,13 @@ def run_codex(root, environment):
                 break
             if message.get("type") == "thread.started":
                 session = message["thread_id"]
-                set_name(root / "profile", session, "AgentStat title probe")
+                set_name(root / "profile", session, "rc-troll title probe")
             if (
                 message.get("type") == "item.completed"
                 and message.get("item", {}).get("type") == "command_execution"
             ):
                 assert session is not None
-                set_name(root / "profile", session, "AgentStat renamed probe")
+                set_name(root / "profile", session, "rc-troll renamed probe")
                 renamed = True
         else:
             raise RuntimeError("Codex title probe timed out")
@@ -115,7 +115,7 @@ def run_codex(root, environment):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="agent-stat-codex-title-") as directory:
+    with tempfile.TemporaryDirectory(prefix="rc-troll-codex-title-") as directory:
         root = Path(directory)
         environment = install(root)
         session = run_codex(root, environment)
@@ -126,14 +126,12 @@ def main():
         ]
         matching = [record for record in records if record.get("session") == session]
         assert matching, "real Codex hooks wrote no records"
+        assert any(record.get("title") == "rc-troll title probe" for record in matching)
         assert any(
-            record.get("title") == "AgentStat title probe" for record in matching
-        )
-        assert any(
-            record.get("title") == "AgentStat renamed probe" for record in matching
+            record.get("title") == "rc-troll renamed probe" for record in matching
         )
         stops = [record for record in matching if record["event"] == "Stop"]
-        assert stops and stops[-1]["title"] == "AgentStat renamed probe"
+        assert stops and stops[-1]["title"] == "rc-troll renamed probe"
         print("PASS real Codex: hooks capture late index names and subsequent renames")
         print(
             "PASS isolated CODEX_HOME and persisted hook trust work without a trust bypass"
