@@ -141,3 +141,70 @@ pub async fn local_hook_sessions() -> Result<Vec<Session>, String> {
         .filter(|row| row.agent_pid > 0 && row.host == "Local")
         .collect())
 }
+
+/// A transcript can be touched by a file-history snapshot, title update or sync.
+/// Confirm a candidate hook gap using a timestamped turn or tool record.
+pub fn last_hook_activity(path: &std::path::Path, runtime: &str) -> Option<i64> {
+    use std::io::{Read, Seek, SeekFrom};
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    const LIMIT: u64 = 256 * 1024;
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(LIMIT);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.take(LIMIT).read_to_end(&mut buf).ok()?;
+    for line in buf.rsplit(|&b| b == b'\n') {
+        let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
+        let kind = record["type"].as_str().unwrap_or("");
+        let event = record["payload"]["type"].as_str().unwrap_or("");
+        let relevant = match runtime {
+            "claude" => {
+                record["isSidechain"] != true
+                    && record["isMeta"] != true
+                    && matches!(kind, "user" | "assistant")
+            }
+            "codex" => matches!(
+                (kind, event),
+                (
+                    "event_msg",
+                    "user_message" | "task_complete" | "turn_aborted"
+                ) | (
+                    "response_item",
+                    "function_call"
+                        | "function_call_output"
+                        | "custom_tool_call"
+                        | "custom_tool_call_output"
+                )
+            ),
+            _ => false,
+        };
+        if relevant
+            && let Some(t) = record["timestamp"].as_str()
+            && let Ok(timestamp) = OffsetDateTime::parse(t, &Rfc3339)
+        {
+            return Some(timestamp.unix_timestamp());
+        }
+    }
+    None
+}
+
+#[test]
+fn background_transcript_writes_do_not_imply_missing_hooks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    std::fs::write(&path,concat!(
+        "{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:00Z\"}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\"},\"timestamp\":\"2026-01-01T00:00:01Z\"}\n",
+        "{\"type\":\"assistant\",\"isSidechain\":true,\"timestamp\":\"2026-02-01T00:00:00Z\"}\n",
+        "{\"type\":\"file-history-snapshot\",\"timestamp\":\"2026-02-01T00:00:01Z\"}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"},\"timestamp\":\"2026-02-01T00:00:02Z\"}\n",
+        "{\"partial\":"
+    )).unwrap();
+    assert_eq!(last_hook_activity(&path, "claude"), Some(1767225600));
+    assert_eq!(last_hook_activity(&path, "codex"), Some(1767225601));
+}

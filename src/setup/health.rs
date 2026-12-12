@@ -47,7 +47,11 @@ pub(super) fn sessions(data: &mut Value) {
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|t| t.as_secs() as i64);
-        let status = session_status(last, modified, now);
+        let mut status = session_status(last, modified, now);
+        if status == "gap" {
+            let turn = rc_troll_server::last_hook_activity(Path::new(&row.transcript_path), agent);
+            status = session_status(last, turn, now);
+        }
         let profile = Path::new(&row.config_dir)
             .file_name()
             .and_then(|s| s.to_str())
