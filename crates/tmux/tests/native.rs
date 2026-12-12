@@ -2179,6 +2179,11 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
     client.wait("content pane leaves copy mode on release", || {
         sandbox.tmux(&["display-message", "-p", "-t", &first, "#{pane_in_mode}"]) == "0"
     });
+    // tmux tracks drag and multi-click state per client, even after the
+    // pane exits copy mode. Measure the sidebar with a fresh mouse stream.
+    drop(client);
+    let mut client = Client::attach(&sandbox, "drag");
+    client.expect("Third window");
     let capture = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
     let source = capture
         .lines()
@@ -2206,6 +2211,11 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
         started.elapsed() < Duration::from_millis(300),
         "window drag took {:?}",
         started.elapsed()
+    );
+    assert_eq!(
+        sandbox.tmux(&["show-option", "-pqv", "-t", &sidebar, "@sidebar_drag_row"]),
+        target.to_string(),
+        "the binding must cache the last drag row on the sidebar pane"
     );
     client.wait("sidebar paints the moved window at the dropped row", || {
         let capture = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
@@ -3409,18 +3419,22 @@ impl Client {
         while !self.drain(Duration::from_millis(150)).is_empty() {}
     }
     fn expect(&mut self, text: &str) -> Duration {
+        self.expect_all(&[text])
+    }
+    fn expect_all(&mut self, texts: &[&str]) -> Duration {
         let started = std::time::Instant::now();
         let mut output = Vec::new();
         while started.elapsed() < SETTLE {
             output.extend(self.drain(Duration::from_millis(5)));
-            if output
-                .windows(text.len())
-                .any(|part| part == text.as_bytes())
-            {
+            if texts.iter().all(|text| {
+                output
+                    .windows(text.len())
+                    .any(|part| part == text.as_bytes())
+            }) {
                 return started.elapsed();
             }
         }
-        panic!("Missing terminal text: {text}");
+        panic!("Missing terminal text: {texts:?}");
     }
     fn origin(&self, sandbox: &Sandbox, pane: &str) -> (u16, u16) {
         let top: u16 = sandbox
@@ -4178,6 +4192,8 @@ fn terminal_controls(shared: bool) {
                 .lines()
                 .any(|role| role == "3")
         });
+        // Discard any last redraw queued by the sheet that just closed.
+        client.drain(Duration::from_millis(15));
     }
     assert!(
         timings
@@ -4284,7 +4300,9 @@ fn terminal_controls(shared: bool) {
         );
     }
     client.send(b"\x02?");
-    client.expect("TMUX SHORTCUTS");
+    // The tmux border can show the title before the pager opens its
+    // terminal. Wait for its footer before sending the wheel burst.
+    client.expect_all(&["TMUX SHORTCUTS", "Arrows/wheel: Scroll"]);
     for _ in 0..100 {
         client.send(b"\x1b[<65;10;10M");
     }
@@ -4303,7 +4321,8 @@ fn terminal_controls(shared: bool) {
     });
     assert!(
         closing.elapsed() < Duration::from_millis(250),
-        "Queued help scroll delayed Escape"
+        "Queued help scroll delayed Escape by {:?}",
+        closing.elapsed()
     );
     client.drain(Duration::from_millis(80));
     client.click(&sandbox, &sidebar, 9, 3, true);
