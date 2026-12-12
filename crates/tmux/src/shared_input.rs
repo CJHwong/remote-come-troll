@@ -30,22 +30,6 @@ pub fn send(options: &Options) -> io::Result<()> {
             .clone()
             .ok_or_else(|| io::Error::other("Missing input event"))?,
     };
-    if let Some(row) = drag_row(&request.input) {
-        let result = model::tmux(
-            &options.socket,
-            &[
-                "set-option",
-                "-p",
-                "-t",
-                &request.pane,
-                "@sidebar_drag_row",
-                row,
-            ],
-        );
-        if let Err(error) = result {
-            rt::log(&format!("Sidebar drag row: {error}"));
-        }
-    }
     let path = shared::endpoint(options)?;
     let socket = UnixDatagram::unbound()?;
     let bytes = serde_json::to_vec(&request)?;
@@ -102,18 +86,6 @@ pub(crate) fn event(input: &str) -> io::Result<Event> {
         _ => return Err(io::Error::other("Unknown sidebar key")),
     };
     Ok(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
-}
-
-/// The guard reads this row back before it spawns another helper. Only a
-/// sidebar drag event carries a coordinates pair. A malformed event is left for
-/// `event` to reject.
-fn drag_row(input: &str) -> Option<&str> {
-    let (kind, coordinates) = input.split_once(':')?;
-    if kind != "mouse-drag" {
-        return None;
-    }
-    let (_, row) = coordinates.rsplit_once(':')?;
-    row.parse::<u16>().ok().map(|_| row)
 }
 
 /// `SecondClick1Pane` carries the press that tmux suppresses when two clicks
@@ -265,7 +237,11 @@ fn install_binding(
     let branch = format!("run-shell \"{quoted} >/dev/null 2>&1 || true\"");
     let branch = match key {
         "MouseDown1Pane" => format!("set-option -s @sidebar_dragging 0 ; {branch}"),
-        "MouseDrag1Pane" => format!("set-option -s @sidebar_dragging 1 ; {branch}"),
+        // Cache the event's row in the same tmux queue that checks it. This
+        // avoids starting another tmux client for every row crossed.
+        "MouseDrag1Pane" => format!(
+            "set-option -s @sidebar_dragging 1 ; set-option -pF -t = @sidebar_drag_row '#{{mouse_y}}' ; {branch}"
+        ),
         "MouseDragEnd1Pane" => format!("set-option -s @sidebar_dragging 0 ; {branch}"),
         _ => branch,
     };
@@ -373,9 +349,6 @@ mod tests {
         };
         assert_eq!(end.kind, MouseEventKind::Up(MouseButton::Left));
         assert!(event("mouse-drag:bad:6").is_err());
-        assert_eq!(drag_row("mouse-drag:5:6"), Some("6"));
-        assert_eq!(drag_row("mouse-drag-end:5:6"), None);
-        assert_eq!(drag_row("mouse-drag:5:bad"), None);
-        assert_eq!(drag_row("mouse-left:5:6"), None);
+        assert!(event("mouse-drag:5:bad").is_err());
     }
 }
