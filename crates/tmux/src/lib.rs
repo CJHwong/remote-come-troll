@@ -103,6 +103,11 @@ fn options(args: Vec<String>) -> io::Result<Options> {
             ],
         )?;
     }
+    // The shortcut sheet needs only the current client and session. Avoid
+    // running hostname discovery on the prefix key path.
+    if result.action == "prefix-help" {
+        return Ok(result);
+    }
     result.event_root = env::var_os("RC_TROLL_DIR")
         .map(PathBuf::from)
         .unwrap_or(runtime::home()?.join(".local/state/rc-troll"));
