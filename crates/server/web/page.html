@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Remote Come Troll</title>
   <link rel="icon" href="/static/favicon.svg?v=113" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=128">
+  <link rel="stylesheet" href="/static/style.css?v=129">
   <script src="/static/theme.js?v=113"></script>
 </head>
 <body>
@@ -232,6 +232,28 @@
       <small></small>
     </button>
   </template>
+  <dialog id="image-dialog" aria-label="Image preview">
+    <header>
+      <div id="image-navigation">
+        <button type="button" class="icon-btn" id="image-previous" aria-label="Previous image">
+          <svg viewBox="0 0 20 20"><path d="M13 4l-6 6 6 6"/></svg>
+        </button>
+        <span id="image-position" aria-live="polite"></span>
+        <button type="button" class="icon-btn" id="image-next" aria-label="Next image">
+          <svg viewBox="0 0 20 20"><path d="M7 4l6 6-6 6"/></svg>
+        </button>
+      </div>
+      <span id="image-details"></span>
+      <button type="button" class="icon-btn" id="image-zoom" aria-label="Zoom in">
+        <svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="6"/><path d="M13 13l4.5 4.5M6 8.5h5"/><path class="plus" d="M8.5 6v5"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="image-close" aria-label="Close image" autofocus>
+        <svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>
+      </button>
+    </header>
+    <div id="image-stage" tabindex="0"><img id="image-full" alt=""></div>
+  </dialog>
+
   <dialog id="paste-dialog" aria-labelledby="paste-title">
     <header class="dialog-head">
       <div>
@@ -288,6 +310,6 @@
   </div>
 
   <script src="/static/highlight.min.js?v=113"></script>
-  <script type="module" src="/static/app.js?v=130"></script>
+  <script type="module" src="/static/app.js?v=131"></script>
 </body>
 </html>

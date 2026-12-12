@@ -1,3 +1,5 @@
+import { releasePreview } from "./image-viewer.js";
+
 // Attachments stay in memory with their own session draft until Send.
 const maxBytes = 256 * 1024;
 const maxEdge = 1280;
@@ -98,7 +100,7 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     if (!list?.includes(item)) return;
     list.splice(list.indexOf(item), 1);
     if (!list.length) drafts.delete(id);
-    if (item.url) URL.revokeObjectURL(item.url);
+    if (item.url) releasePreview(item.url);
   }
   function clear(id) {
     for (const item of [...(drafts.get(id) || [])]) discard(id, item);
@@ -196,9 +198,16 @@ export function attachmentDrafts({ input, session, update, edited, error, format
           const preview = new Image();
           preview.alt = file.name || "Attached image";
           preview.src = item.url;
+          const review = document.createElement("button");
+          review.type = "button";
+          review.className = "image-preview";
+          review.setAttribute("aria-haspopup", "dialog");
           label.textContent = formatBytes(item.blob.size);
-          tile.title = result.width + " × " + result.height + " · " + label.textContent;
-          tile.prepend(preview);
+          preview.dataset.size = label.textContent;
+          review.title = result.width + " × " + result.height + " · " + label.textContent;
+          review.setAttribute("aria-label", "Preview " + preview.alt + ", " + review.title);
+          review.append(preview, label);
+          tile.prepend(review);
         } catch (reason) {
           if (list.includes(item) && id === session()) error(reason.message);
           discard(id, item);
@@ -292,5 +301,8 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     }
     return data;
   }
-  return { render, busy, clear, body, imageCount, count: () => items().length };
+  // The pending turn outlives the draft once tmux acknowledges delivery.
+  const pendingImages = () => items().filter(item => item.kind === "image")
+    .map(item => URL.createObjectURL(item.blob));
+  return { render, busy, clear, body, pendingImages, count: () => items().length };
 }

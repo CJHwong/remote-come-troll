@@ -1,3 +1,4 @@
+import { releasePreview } from "./image-viewer.js";
 import { attachmentDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 
@@ -172,11 +173,15 @@ const isFilePath = (value) => {
 
 const PATH_EDGE = /^([([{<"'`]*)([\s\S]*?)([)\]}>"'`,.;:!?]*)$/;
 
-function userTextHtml(text) {
+function userTextHtml(text, imageCount) {
   return String(text ?? "")
-    .split(/(\s+)/)
+    .split(imageCount ? /(\[Image #\d+\]|\s+)/ : /(\s+)/)
     .map((token) => {
       if (!token || /^\s+$/.test(token)) return escapeHtml(token);
+      const number = imageCount && Number(/^\[Image #(\d+)\]$/.exec(token)?.[1]);
+      if (number > 0 && number <= imageCount) {
+        return `<button type="button" class="image-ref" data-index="${number - 1}" aria-label="View image ${number}" aria-haspopup="dialog">Image ${number}</button>`;
+      }
       const match = PATH_EDGE.exec(token);
       if (!match) return escapeHtml(token);
       const lead = match[1];
@@ -435,6 +440,7 @@ const msgRail = $("#msg-rail");
 const historyMore = $("#history-more");
 const historyBtn = $("#history-btn");
 const composerEl = $("#composer");
+const attachmentTray = $("#attachments");
 const sendBtn = $("#send");
 const sideState = $("#side-state");
 const sendError = $("#send-error");
@@ -607,15 +613,26 @@ const USER_PREVIEW_CHARS = 2000;
 function userBubbleText(message, expanded) {
   const raw = String(message.text || "");
   const images = Array.isArray(message.images) ? message.images : [];
-  const body = images.length ? raw.replace(/\[Image #\d+\]/g, "") : raw;
+  // A single leading marker is redundant. References within a comparison
+  // stay in place and can open their corresponding image.
+  const body = images.length === 1 ? raw.replace(/^\s*\[Image #1\]\s*/, "") : raw;
   const cleaned = body
     .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  const text = cleaned || (images.length ? "" : raw);
+  const markersOnly = images.length && !cleaned.replace(/\[Image #(\d+)\]/g,
+    (marker, n) => n > 0 && n <= images.length ? "" : marker).trim();
+  const text = markersOnly ? "" : cleaned || raw;
   const long = text.length > 700 || text.split("\n").length > 10;
   const view = long && !expanded ? text.slice(0, USER_PREVIEW_CHARS) : text;
   return { text, view, images, long };
+}
+
+function userImagesHtml(images) {
+  if (!images.length) return "";
+  const previews = images.map((src, index) =>
+    `<button type="button" class="image-preview" aria-label="View image ${index + 1} of ${images.length}" aria-haspopup="dialog"><img src="${escapeHtml(src)}" alt="Image ${index + 1}" loading="lazy" decoding="async"></button>`);
+  return `<div class="user-images" role="group" aria-label="${images.length === 1 ? "1 image" : images.length + " images"}">${previews.join("")}</div>`;
 }
 
 function userBubbleHtml(message) {
@@ -626,11 +643,10 @@ function userBubbleHtml(message) {
   const more = long
     ? `<button type="button" class="user-more" aria-expanded="${expanded}">${expanded ? "Show less" : "Show more"}</button>`
     : "";
-  const imageHtml = images
-    .map((src) => `<img src="${escapeHtml(src)}" alt="Attached image" loading="lazy" decoding="async">`)
-    .join("");
-  const imageBlock = imageHtml ? `<div class="user-images">${imageHtml}</div>` : "";
-  return `<article class="turn user" data-seq="${message.seq}"><div class="bubble${long ? " long" : ""}${expanded ? " expanded" : ""}" data-key="${escapeHtml(key)}" data-seq="${message.seq}"><div class="user-text">${userTextHtml(view)}</div>${imageBlock}${more}</div></article>`;
+  const bubble = view
+    ? `<div class="bubble${long ? " long" : ""}${expanded ? " expanded" : ""}" data-key="${escapeHtml(key)}" data-seq="${message.seq}"><div class="user-text">${userTextHtml(view, images.length)}</div>${more}</div>`
+    : "";
+  return `<article class="turn user" data-seq="${message.seq}">${userImagesHtml(images)}${bubble}</article>`;
 }
 
 function itemsHtml(messages) {
@@ -696,7 +712,8 @@ function turnMarker(index) {
 }
 
 function pendingTurnHtml(pending) {
-  return `<article class="turn user pending" data-seq="pending"><div class="bubble">${escapeHtml(pending.text)}</div></article>`;
+  const bubble = pending.text ? `<div class="bubble">${escapeHtml(pending.text)}</div>` : "";
+  return `<article class="turn user pending" data-seq="pending">${userImagesHtml(pending.images)}${bubble}</article>`;
 }
 
 function findTurnMarker(index) {
@@ -850,10 +867,7 @@ function syncPendingTurn(session) {
   const existing = chatInner.querySelector(".turn.user.pending");
   if (!ui.pending) {
     if (existing) existing.remove();
-  } else if (existing) {
-    const bubble = existing.querySelector(".bubble");
-    if (bubble) bubble.textContent = ui.pending.text;
-  } else {
+  } else if (!existing) {
     chatInner.insertAdjacentHTML("beforeend", pendingTurnHtml(ui.pending));
   }
   if (session.id === ui.selectedId) finishSessionLoading();
@@ -885,7 +899,7 @@ function renderChat() {
   const structure = [
     session.id,
     hostOffline(session),
-    ui.pending ? ui.pending.text : "",
+    ui.pending ? "pending" : "",
     fingerprints.join(","),
   ].join("|");
   const toolStates = ui.messages
@@ -1051,7 +1065,7 @@ function updateJumpUser() {
   jumpUserBtn.dataset.seq = seq;
   const node = turn.querySelector(".user-text") || turn.querySelector(".bubble");
   const text = (node?.textContent || "").replace(/\s+/g, " ").trim();
-  jumpUserText.textContent = text || "Your message";
+  jumpUserText.textContent = text || turn.querySelector(".user-images")?.ariaLabel || "Your message";
 }
 
 function jumpToUserTurn() {
@@ -1161,7 +1175,7 @@ function renderMessageRail(turns) {
     tick.setAttribute("aria-hidden", "true");
     const label =
       (isUser
-        ? turn.querySelector(".user-text")?.textContent
+        ? turn.querySelector(".user-text")?.textContent || turn.querySelector(".user-images")?.ariaLabel
         : turn.querySelector(".prose")?.textContent) ||
       (isUser ? "Your message" : "Agent message");
     tick.title = label.replace(/\s+/g, " ").trim().slice(0, 120);
@@ -1442,7 +1456,10 @@ function renderComposer() {
   else if (terminalOffline) composerEl.placeholder = "Reconnecting...";
   else if (prompt) composerEl.placeholder = "Open Terminal to answer the prompt.";
   else composerEl.placeholder = "Message the agent...";
+  // Opening the tray on a short phone screen shouldn't hide the last caption.
+  const follow = attachmentTray.hidden && attachments.count() && nearBottom();
   attachments.render();
+  if (follow) chatEl.scrollTop = chatEl.scrollHeight;
   sendBtn.disabled = composerEl.disabled || (!composerEl.value.trim() && !attachments.count())
     || attachments.busy() || ui.sending;
   composerState.textContent = terminalOffline
@@ -1613,7 +1630,7 @@ function applyMessages(selected) {
     const text = ui.pending.text;
     const shown = ui.messages.some(
       (message) => message.role === "user" && (ui.pending.count
-        ? message.seq >= ui.pending.after && (message.images?.length || 0) >= ui.pending.images
+        ? message.seq >= ui.pending.after && (message.images?.length || 0) >= ui.pending.images.length
         : String(message.text || "").trim() === text),
     );
     if (shown) clearPending();
@@ -1852,6 +1869,7 @@ function clearPending() {
   clearTimeout(ui.pendingTimer);
   ui.pendingTimer = null;
   if (ui.pending) {
+    ui.pending.images.forEach(releasePreview);
     ui.pending = null;
     renderChat();
   }
@@ -1890,8 +1908,9 @@ async function sendMessage() {
   const timeout = setTimeout(() => controller.abort(), 30000);
   ui.sending = sessionId;
   hideSendError();
-  const images = attachments.imageCount();
-  const summary = count > 1 ? count + " attachments" : images ? "1 image" : "Pasted text";
+  const images = attachments.pendingImages();
+  const pastes = count - images.length;
+  const summary = pastes > 1 ? pastes + " text pastes" : pastes ? "Pasted text" : "";
   setPending(text.trim() || summary, count, images);
   renderComposer();
   try {
@@ -3236,7 +3255,8 @@ function bind() {
     const message = ui.messages.find((item) => String(item.seq) === bubble.dataset.seq);
     const textEl = bubble.querySelector(".user-text");
     if (message && textEl) {
-      textEl.innerHTML = userTextHtml(userBubbleText(message, expanded).view);
+      const { view, images } = userBubbleText(message, expanded);
+      textEl.innerHTML = userTextHtml(view, images.length);
       applyCachedFileChecks();
       scheduleFileChecks();
     } else {

@@ -5,6 +5,7 @@ Build rc-troll, then run `python3 tests/terminal-keyboard-probe.py target/debug/
 """
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -136,6 +137,42 @@ def exercise_images(root, origin, capture):
         browser(root, session, "close")
 
 
+def image_transcript(home):
+    project = home / ".claude/projects/test"
+    project.mkdir(parents=True)
+
+    def screenshot(name):
+        path = Path(__file__).resolve().parents[1] / "docs/assets" / name
+        return {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": base64.b64encode(path.read_bytes()).decode(),
+            },
+        }
+
+    panel = screenshot("macos-panel.png")
+    sidebar = screenshot("tmux-sidebar.png")
+    records = [
+        {"type": "user", "message": {"content": [sidebar]}},
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    panel,
+                    sidebar,
+                    {
+                        "type": "text",
+                        "text": "Compare [Image #1] with [Image #2]. Do the session colors match?",
+                    },
+                ],
+            },
+        },
+    ]
+    (project / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+
+
 def check(binary, root, images=False):
     home = root / "home"
     home.mkdir()
@@ -181,6 +218,7 @@ def check(binary, root, images=False):
             )
         )
         if images:
+            image_transcript(home)
             other, opid = tmux(
                 "new-window", "-dP", "-F", "#{pane_id} #{pane_pid}", "sleep 120"
             ).split()

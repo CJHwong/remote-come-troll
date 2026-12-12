@@ -17,6 +17,61 @@ async (page) => {
     await tab.goto("ORIGIN" + (mobile ? "/?view=phone" : ""));
     const composer = tab.locator("#composer");
     await tab.waitForSelector("#composer:enabled");
+    const turns = tab.locator(".turn.user");
+    const gallery = tab.locator("#image-dialog");
+    const full = gallery.locator("#image-full");
+    const position = gallery.locator("#image-position");
+    const close = gallery.locator("#image-close");
+    await turns.nth(1).waitFor();
+    check(await turns.first().locator(".image-preview").count() === 1
+      && !await turns.first().locator(".bubble").count(), "Lost image-only input or left an empty bubble");
+    const pair = turns.nth(1);
+    const previews = pair.locator(".image-preview");
+    const caption = pair.locator(".user-text");
+    check(await previews.count() === 2 && await caption.locator(".image-ref").count() === 2,
+      "Missing images or caption references");
+    const firstBox = await previews.first().boundingBox();
+    const lastBox = await previews.last().boundingBox();
+    check(firstBox.width > 95 && firstBox.width <= 170 && Math.abs(firstBox.y + firstBox.height - lastBox.y - lastBox.height) < 1
+      && lastBox.x > firstBox.x && lastBox.x + lastBox.width <= tab.viewportSize().width
+      && (await caption.boundingBox()).y > lastBox.y + lastBox.height, "Image layout overflow");
+    await caption.locator(".image-ref").last().click();
+    await gallery.waitFor();
+    const isCurrent = i => full.evaluate(async (img, index) => {
+      await img.decode();
+      return img.src === document.querySelectorAll(".turn.user")[1].querySelectorAll("img")[index].src;
+    }, i);
+    check(await position.textContent() === "2 / 2" && await isCurrent(1), "Wrong referenced image");
+    await tab.keyboard.press("ArrowLeft");
+    check(await isCurrent(0), "Arrow navigation failed");
+    await gallery.locator("#image-next").click();
+    check(await isCurrent(1), "Button navigation failed");
+    const fitted = await full.boundingBox();
+    await gallery.locator("#image-zoom").click();
+    check((await full.boundingBox()).width > fitted.width, "Zoom failed");
+    await full.click();
+    await tab.keyboard.press("Escape");
+    await gallery.waitFor({state: "hidden"});
+    await previews.first().click();
+    check(await isCurrent(0) && await gallery.locator("#image-zoom").getAttribute("aria-label") === "Zoom in",
+      "Preview did not reset between opens");
+    if (mobile) {
+      const cdp = await context.newCDPSession(tab);
+      const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", {
+        type, touchPoints: x ? [{x, y: 380}] : [],
+      });
+      await touch("touchStart", 300);
+      await touch("touchMove", 180);
+      await touch("touchEnd");
+      await tab.waitForFunction(() => document.querySelector("#image-position").textContent === "2 / 2");
+      await cdp.detach();
+      check(await isCurrent(1), "Swipe failed");
+      await tab.goBack();
+      await gallery.waitFor({state: "hidden"});
+      check(await pair.isVisible(), "Back left the conversation");
+    } else {
+      await close.click();
+    }
     const original = await tab.evaluate(async () => {
       const canvas = document.createElement("canvas");
       canvas.width = 2880;
@@ -55,7 +110,18 @@ async (page) => {
     check(posts.length === 0 && await tab.locator("#send").isEnabled(), "Early upload or missing Send");
     const box = await tab.locator(".composer").boundingBox();
     check(box.x + box.width <= tab.viewportSize().width, "Composer overflow");
-    await tab.locator(".attachment button").click();
+    await image.click();
+    await gallery.waitFor();
+    await full.evaluate(img => img.decode());
+    check(await full.getAttribute("src") === await image.getAttribute("src"), "Wrong draft source");
+    check(await gallery.locator("#image-navigation").isHidden(), "Single image showed navigation");
+    // decode() can resolve before the load event populates the metadata.
+    const details = gallery.locator("#image-details");
+    await details.filter({ hasText: "KB" }).waitFor();
+    check((await details.textContent()).startsWith(dims.join(" × ")), "Wrong draft dimensions");
+    await close.click();
+    check(!posts.length, "Preview triggered upload");
+    await tab.locator(".attachment-remove").click();
     check(await image.count() === 0 && await tab.locator("#send").isDisabled(), "Remove failed");
     await tab.evaluate(() => window.placeImage("drop"));
     await image.waitFor();
@@ -72,6 +138,9 @@ async (page) => {
     const response = await done;
     check(response.ok(), "Image delivery failed " + (await response.text()));
     await tab.waitForSelector("#attachments[hidden]", {state:"attached"});
+    const pending = tab.locator(".turn.user.pending");
+    await pending.locator("img").evaluate(img => img.decode());
+    check(await pending.locator(".bubble").count() === Number(!mobile), "Incorrect pending caption");
     const request = posts.at(-1);
     const size = Number(await request.headerValue("content-length"));
     check(request.headers()["content-type"].includes("multipart/form-data"), "Expected binary upload");

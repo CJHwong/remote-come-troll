@@ -129,7 +129,9 @@ You can combine four text cards with four images. **Send** replays each card as 
 
 ## Paste images
 
-**Web and phone.** Paste a screenshot in the composer, drag in an image or choose **+**. Up to four thumbnails stay with the selected session's draft. Each shows its compressed size. Remove one with **×**, add an optional caption, then press **Send**. The image stays on this device until you send. If delivery is uncertain, inspect the terminal draft before retrying. The terminal keyboard panel continues to handle text and keys.
+**Web and phone.** Paste a screenshot in the composer, drag in an image or choose **+**. Up to four thumbnails stay with the selected session's draft. Each shows its compressed size. Tap a thumbnail to inspect it or zoom in. Swipe between images or use the arrow keys. Remove one with **×**, add an optional caption, then press **Send**. The image stays on this device until you send. If delivery is uncertain, inspect the terminal draft before retrying. The terminal keyboard panel continues to handle text and keys.
+
+In the conversation, images appear above the message. Tap a thumbnail or a numbered image reference in the text to open the same viewer.
 
 **SSH and Mosh.** Update the local runtime and the one on the destination machine. Substitute your SSH alias for `office` and the actual location of your Mac app.
 
