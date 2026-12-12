@@ -399,6 +399,46 @@ async fn validate_send(
     Ok(())
 }
 
+pub enum MessagePart {
+    Image(Attachment),
+    Paste(String),
+}
+
+// Count UTF-8 bytes across the whole draft. Each paste will be replayed as
+// terminal input, so apply the same control-character rules as a manual paste.
+fn check_parts(parts: &[MessagePart], text: &str, limit: usize) -> Result<(), ApiError> {
+    if !parts.is_empty() && !text.is_empty() && !valid_input(text, InputMode::Pasted) {
+        return Err(ApiError::new(
+            400,
+            "paste",
+            "The caption contains unsupported control characters.",
+        ));
+    }
+    let mut size = text.len();
+    for part in parts {
+        if let MessagePart::Paste(paste) = part {
+            if paste.trim().is_empty() || !valid_input(paste, InputMode::Pasted) {
+                return Err(ApiError::new(
+                    400,
+                    "paste",
+                    "Pasted text is empty or contains unsupported control characters.",
+                ));
+            }
+            size += paste.len();
+        }
+    }
+    if size > limit {
+        return Err(ApiError::new(
+            413,
+            "too_large",
+            format!(
+                "Message and pasted text total {size} bytes. Shorten them to {limit} bytes or less."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn send(
     config: &Config,
     discovery: &Discovery,
@@ -406,14 +446,12 @@ pub async fn send(
     text: &str,
     expected_host: Option<&str>,
     expected_pane_id: Option<&str>,
-    images: Vec<Attachment>,
+    parts: Vec<MessagePart>,
 ) -> Result<Value, ApiError> {
-    if text.trim().is_empty() && images.is_empty() {
+    if text.trim().is_empty() && parts.is_empty() {
         return Err(ApiError::new(400, "empty", "the message is empty"));
     }
-    if text.len() > config.safety.max_message_bytes {
-        return Err(ApiError::new(413, "too_large", "the message is too large"));
-    }
+    check_parts(&parts, text, config.safety.max_message_bytes)?;
     let session = discovery
         .find(id, false)
         .await
@@ -425,20 +463,40 @@ pub async fn send(
     if expected_pane_id.is_some_and(|expected| expected != pane) {
         return Err(stale("The selected session moved to another pane."));
     }
+    if session.runtime == "codex"
+        && parts
+            .iter()
+            .any(|part| matches!(part, MessagePart::Paste(s) if is_slash_command(s)))
+    {
+        return Err(ApiError::new(
+            409,
+            "terminal_command",
+            "Run slash commands in the Codex terminal.",
+        ));
+    }
     let (host, binary) = destination(config, &session)?;
     let _guard = lock_pane(&session.host, pane).await;
     check_message(config, discovery, &session, &host, binary, text).await?;
-    if images.is_empty() {
+    if parts.is_empty() {
         write_text(&host, binary, pane, text, InputMode::Message).await?;
     } else {
-        let mut paths = Vec::new();
-        for image in images {
-            paths.push(stage_image(config, &session, &host, image).await?);
+        let mut pastes = Vec::with_capacity(parts.len());
+        let mut uploaded = false;
+        for part in parts {
+            pastes.push(match part {
+                MessagePart::Paste(s) => s,
+                MessagePart::Image(image) => {
+                    uploaded = true;
+                    stage_image(config, &session, &host, image).await?
+                }
+            });
         }
         // Uploading can take several seconds. Check the same agent, pane,
         // thread and prompt again while holding the per-pane send lock.
-        check_message(config, discovery, &session, &host, binary, text).await?;
-        paste_message(&host, binary, pane, &paths, text).await?;
+        if uploaded {
+            check_message(config, discovery, &session, &host, binary, text).await?;
+        }
+        paste_message(&host, binary, pane, &pastes, text).await?;
     }
     Ok(json!({"ok":true}))
 }
@@ -528,7 +586,7 @@ async fn paste_message(
     host: &Host,
     binary: &str,
     pane: &str,
-    paths: &[String],
+    pastes: &[String],
     text: &str,
 ) -> Result<(), ApiError> {
     // Agents recognize an image when its path arrives as its own bracketed
@@ -540,8 +598,8 @@ async fn paste_message(
             "Delivery unconfirmed. Check the terminal draft before retrying.",
         )
     };
-    for path in paths {
-        write_text(host, binary, pane, path, InputMode::Pasted)
+    for paste in pastes {
+        write_text(host, binary, pane, paste, InputMode::Pasted)
             .await
             .map_err(|_| partial())?;
     }
@@ -669,6 +727,13 @@ pub async fn keys(
     Ok(json!({"ok":true}))
 }
 
+fn valid_input(text: &str, mode: InputMode) -> bool {
+    !text.is_empty()
+        && !text.chars().any(|c| {
+            c.is_control() && !(mode == InputMode::Pasted && matches!(c, '\n' | '\r' | '\t'))
+        })
+}
+
 pub async fn input(
     config: &Config,
     discovery: &Discovery,
@@ -689,11 +754,7 @@ pub async fn input(
             "terminal input is too large",
         ));
     }
-    if text.is_empty()
-        || text.chars().any(|c| {
-            c.is_control() && !(mode == InputMode::Pasted && matches!(c, '\n' | '\r' | '\t'))
-        })
-    {
+    if !valid_input(text, mode) {
         return Err(ApiError::new(
             400,
             "input",
@@ -721,6 +782,32 @@ pub async fn screen(config: &Config, discovery: &Discovery, id: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pasted_text_shares_the_utf8_budget_with_the_caption() {
+        let parts = [
+            MessagePart::Paste("台灣".into()),
+            MessagePart::Paste("a\n\t".into()),
+        ];
+        check_parts(&parts, "ok", 11).unwrap();
+        assert_eq!(check_parts(&parts, "ok", 10).unwrap_err().status, 413);
+    }
+
+    #[test]
+    fn paste_blocks_reject_empty_text_and_terminal_control_sequences() {
+        for s in ["", "  \t\n", "a\x1b[201~b", "abc\0", "a\u{3}"] {
+            let parts = [
+                MessagePart::Paste("first".into()),
+                MessagePart::Paste(s.into()),
+            ];
+            assert_eq!(check_parts(&parts, "", 100).unwrap_err().status, 400);
+        }
+        let parts = [MessagePart::Paste("first".into())];
+        assert_eq!(
+            check_parts(&parts, "a\x1b[201~", 100).unwrap_err().status,
+            400
+        );
+    }
+
     #[test]
     fn terminal_keys_accept_modifiers_without_passing_tmux_options_or_commands() {
         for key in [

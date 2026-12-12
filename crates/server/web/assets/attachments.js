@@ -1,7 +1,19 @@
-// Images stay in memory with their own session draft until Send.
+// Attachments stay in memory with their own session draft until Send.
 const maxBytes = 256 * 1024;
 const maxEdge = 1280;
-const maxCount = 4;
+const maxImages = 4;
+const maxPastes = 4;
+const cardChars = 1000;
+const cardLines = 10;
+
+function textCard(value) {
+  if (!value || value.length < cardLines || !value.trim()) return null;
+  const text = value.replace(/\r\n?/g, "\n");
+  const lines = 1 + (text.match(/\n/g)?.length || 0);
+  if (lines < cardLines && text.length < cardChars) return null;
+  const chars = Array.from(text).length;
+  return lines >= cardLines || chars >= cardChars ? { text, lines, chars } : null;
+}
 
 function encode(canvas, type, quality) {
   return new Promise((resolve, reject) => canvas.toBlob(
@@ -50,25 +62,35 @@ export async function compactImage(file) {
   }
 }
 
-export function imageDrafts({ input, session, update, error, formatBytes }) {
+export function attachmentDrafts({ input, session, update, edited, error, formatBytes }) {
   const drafts = new Map();
   const add = document.querySelector("#attach-image");
   const picker = document.querySelector("#image-picker");
   const tray = document.querySelector("#attachments");
   const container = input.closest(".composer");
+  const dialog = document.querySelector("#paste-dialog");
+  const content = document.querySelector("#paste-content");
+  const inline = document.querySelector("#paste-inline");
   const items = () => drafts.get(session()) || [];
-  const busy = () => items().some(item => !item.blob);
+  const imageCount = () => items().filter(item => item.kind === "image").length;
+  const busy = () => items().some(item => item.kind === "image" && !item.blob);
   let queue = Promise.resolve();
+  let reviewing = null;
 
   function render() {
-    const images = items();
-    add.disabled = input.disabled || input.readOnly || images.length >= maxCount;
-    tray.hidden = images.length === 0;
-    // Reuse nodes across status updates so focus stays on the remove button.
-    if (tray.children.length !== images.length || images.some((item, i) => item.tile !== tray.children[i])) {
-      tray.replaceChildren(...images.map(item => item.tile));
+    const list = items();
+    add.disabled = input.disabled || input.readOnly || imageCount() >= maxImages;
+    tray.hidden = !list.length;
+    // Reuse nodes across status updates so keyboard focus stays on the card.
+    if (tray.children.length !== list.length || list.some((item, i) => item.tile !== tray.children[i])) {
+      tray.replaceChildren(...list.map(item => item.tile));
     }
-    for (const item of images) item.remove.disabled = input.readOnly;
+    for (const item of list) {
+      item.remove.disabled = input.readOnly;
+      if (item.review) item.review.disabled = input.readOnly;
+    }
+    if (reviewing && !list.includes(reviewing)) dialog.close();
+    inline.disabled = input.disabled || input.readOnly;
   }
 
   function discard(id, item) {
@@ -82,26 +104,87 @@ export function imageDrafts({ input, session, update, error, formatBytes }) {
     for (const item of [...(drafts.get(id) || [])]) discard(id, item);
     update();
   }
+  function append(item, label) {
+    const id = session();
+    const tile = document.createElement("div");
+    tile.className = "attachment attachment-" + item.kind;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "attachment-remove";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", "Remove " + label);
+    remove.onclick = () => { discard(id, item); edited(); update(); input.focus(); };
+    tile.append(remove);
+    Object.assign(item, { tile, remove });
+    const list = items();
+    list.push(item);
+    drafts.set(id, list);
+    edited();
+    update();
+    tray.scrollLeft = tray.scrollWidth;
+  }
+
+  function attachPaste({ text, lines, chars }) {
+    if (items().length - imageCount() >= maxPastes) {
+      error("You can attach four text pastes. Remove one or move it into the text field first.");
+      return false;
+    }
+    const info = lines.toLocaleString() + (lines === 1 ? " line" : " lines")
+      + " · " + chars.toLocaleString() + " characters";
+    const review = document.querySelector("#paste-card").content.firstElementChild.cloneNode(true);
+    const excerpt = text.trim().slice(0, 160).replace(/\s+/g, " ");
+    review.querySelector(".paste-excerpt").textContent = excerpt;
+    review.querySelector("small").textContent = info;
+    const item = { kind: "paste", text, review };
+    review.onclick = () => {
+      reviewing = item;
+      document.querySelector("#paste-info").textContent = info;
+      content.textContent = text;
+      dialog.showModal();
+      content.scrollTop = 0;
+    };
+    append(item, "pasted text " + excerpt.slice(0, 40));
+    item.tile.prepend(review);
+    return true;
+  }
+
+  document.querySelector("#paste-close").onclick = () => dialog.close();
+  dialog.addEventListener("keydown", event => event.stopPropagation());
+  dialog.addEventListener("close", () => {
+    if (!dialog.open) {
+      content.textContent = "";
+      reviewing = null;
+    }
+  });
+  document.querySelector("#paste-remove").onclick = () => {
+    const item = reviewing;
+    dialog.close();
+    item?.remove.click();
+  };
+  inline.onclick = () => {
+    const item = reviewing;
+    if (!items().includes(item) || input.disabled || input.readOnly) return;
+    dialog.close();
+    // Keep the existing draft even when the user had text selected.
+    const pos = input.selectionEnd;
+    input.setRangeText(item.text, pos, pos, "end");
+    discard(session(), item);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  };
+
   function attach(files) {
     const id = session();
     if (!id || input.disabled || input.readOnly) return;
     for (const file of files) {
+      if (imageCount() >= maxImages) { error("You can attach up to four images per message."); break; }
+      const item = { kind: "image" };
+      append(item, file.name || "image");
       const list = items();
-      if (list.length >= maxCount) { error("You can attach up to four images per message."); break; }
-      const tile = document.createElement("div");
-      tile.className = "attachment";
       const label = document.createElement("span");
       label.textContent = "Preparing…";
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.textContent = "×";
-      remove.setAttribute("aria-label", "Remove " + (file.name || "image"));
-      tile.append(label, remove);
-      const item = { tile, remove };
-      remove.onclick = () => { discard(id, item); update(); input.focus(); };
-      list.push(item);
-      drafts.set(id, list);
-      update();
+      const tile = item.tile;
+      tile.prepend(label);
       // Decode one full-resolution source at a time on mobile.
       queue = queue.then(async () => {
         if (!list.includes(item)) return;
@@ -131,11 +214,52 @@ export function imageDrafts({ input, session, update, error, formatBytes }) {
     picker.value = "";
     input.focus();
   };
-  input.addEventListener("paste", event => {
-    const files = [...(event.clipboardData?.files || [])].filter(f => f.type.startsWith("image/"));
-    if (!files.length) return;
+  function intercept(event) {
+    if (!event.cancelable || event.defaultPrevented || input.disabled || input.readOnly || !session()) return;
+    const data = event.clipboardData || event.dataTransfer;
+    const files = [...(data?.files || [])].filter(f => f.type.startsWith("image/"));
+    if (files.length) {
+      event.preventDefault();
+      attach(files);
+      return;
+    }
+    const card = textCard(data?.getData("text/plain") || event.data);
+    if (!card) return;
     event.preventDefault();
-    attach(files);
+    attachPaste(card);
+  }
+  input.addEventListener("paste", intercept);
+
+  // Android keyboards can commit the clipboard as one insertText edit, without
+  // a paste event. WebView can then emit a separate input for every line.
+  const insertion = event => !event.isComposing && ["insertText", "insertFromPaste",
+    "insertReplacementText"].includes(event.inputType);
+  let before = null;
+  input.addEventListener("beforeinput", event => {
+    before = null;
+    if (!insertion(event) || input.disabled || input.readOnly || !session()) return;
+    intercept(event);
+    if (!event.defaultPrevented && (!event.cancelable || !event.data)) {
+      before = { id: session(), value: input.value, start: input.selectionStart, end: input.selectionEnd };
+    }
+  });
+  input.addEventListener("input", event => {
+    const old = before;
+    before = null;
+    if (!insertion(event) || input.disabled || input.readOnly || !session()) return;
+    // Some keyboards disclose the inserted text only after the edit. Only
+    // undo a verified insertion, never classify the entire accumulated draft.
+    const end = input.selectionEnd;
+    const start = old ? old.start : end - (event.data?.length || 0);
+    if (start < 0 || start >= end) return;
+    const value = input.value;
+    if (old) {
+      if (old.id !== session() || value.slice(0, start) !== old.value.slice(0, start)
+          || value.slice(end) !== old.value.slice(old.end)) return;
+    } else if (value.slice(start, end) !== event.data) return;
+    const card = textCard(value.slice(start, end));
+    if (!card || !attachPaste(card)) return;
+    input.setRangeText(old ? old.value.slice(start, old.end) : "", start, end, "select");
   });
   container.addEventListener("dragover", event => {
     if (!event.dataTransfer.types.includes("Files")) return;
@@ -154,11 +278,19 @@ export function imageDrafts({ input, session, update, error, formatBytes }) {
   });
   function body(payload) {
     const data = new FormData();
-    for (const [name, value] of Object.entries(payload)) data.append(name, value);
+    for (const [name, value] of Object.entries(payload)) {
+      if (name === "text") data.append(name, new Blob([value], { type: "text/plain" }), "message.txt");
+      else data.append(name, value);
+    }
     for (const item of items()) {
-      data.append("image", item.blob, item.blob.type === "image/png" ? "image.png" : "image.jpg");
+      if (item.kind === "paste") {
+        // FormData expands string newlines to CRLF. A Blob preserves the paste.
+        data.append("paste", new Blob([item.text], { type: "text/plain" }), "paste.txt");
+      } else {
+        data.append("image", item.blob, item.blob.type === "image/png" ? "image.png" : "image.jpg");
+      }
     }
     return data;
   }
-  return { render, busy, clear, body, count: () => items().length };
+  return { render, busy, clear, body, imageCount, count: () => items().length };
 }

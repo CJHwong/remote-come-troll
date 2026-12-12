@@ -1,4 +1,4 @@
-import { imageDrafts } from "./attachments.js";
+import { attachmentDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 
 const DOT_LABEL = {
@@ -439,9 +439,9 @@ const sendBtn = $("#send");
 const sideState = $("#side-state");
 const sendError = $("#send-error");
 const composerState = $("#composer-state");
-const attachments = imageDrafts({
+const attachments = attachmentDrafts({
   input: composerEl, session: () => ui.selectedId, update: renderComposer,
-  error: showSendError, formatBytes,
+  edited: draftEdited, error: showSendError, formatBytes,
 });
 if (new URLSearchParams(location.search).get("view") === "phone") {
   document.documentElement.classList.add("phone-app");
@@ -1613,7 +1613,7 @@ function applyMessages(selected) {
     const text = ui.pending.text;
     const shown = ui.messages.some(
       (message) => message.role === "user" && (ui.pending.count
-        ? message.seq >= ui.pending.after && message.images?.length >= ui.pending.count
+        ? message.seq >= ui.pending.after && (message.images?.length || 0) >= ui.pending.images
         : String(message.text || "").trim() === text),
     );
     if (shown) clearPending();
@@ -1836,9 +1836,9 @@ function selectSession(id) {
   else startEvents();
 }
 
-function setPending(text, count = 0) {
+function setPending(text, count, images) {
   clearPending();
-  ui.pending = { text: text.trim(), count, after: ui.after };
+  ui.pending = { text: text.trim(), count, images, after: ui.after };
   ui.anchorUser = true;
   ui.scrollBottom = false;
   renderChat();
@@ -1872,6 +1872,12 @@ function hideSendError() {
   sendError.textContent = "";
 }
 
+function draftEdited() {
+  // A receipt for the previous send would cover the new attachment tray.
+  if (toastEl.classList.contains("sent")) toastWrap.hidden = true;
+  hideSendError();
+}
+
 async function sendMessage() {
   const text = composerEl.value;
   const session = state.selected;
@@ -1884,10 +1890,12 @@ async function sendMessage() {
   const timeout = setTimeout(() => controller.abort(), 30000);
   ui.sending = sessionId;
   hideSendError();
-  setPending(text || (count === 1 ? "1 image" : count + " images"), count);
+  const images = attachments.imageCount();
+  const summary = count > 1 ? count + " attachments" : images ? "1 image" : "Pasted text";
+  setPending(text.trim() || summary, count, images);
   renderComposer();
   try {
-    const action = count ? "images" : "messages";
+    const action = count ? "attachments" : "messages";
     const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/${action}`, {
       method: "POST",
       signal: controller.signal,
@@ -1908,7 +1916,7 @@ async function sendMessage() {
     if (ui.selectedId === sessionId) {
       composerEl.value = "";
       resizeComposer();
-      toast(data.queued === true ? "Queued" : "Sent to pane");
+      toast(data.queued === true ? "Queued" : "Sent to pane", "sent");
     }
     if (!ui.events) schedule(250);
   } catch (error) {
@@ -3195,6 +3203,7 @@ function bind() {
 
   threadsEl.addEventListener("scroll", updateThreadScroll, { passive: true });
   composerEl.addEventListener("input", () => {
+    draftEdited();
     resizeComposer();
     renderComposer();
   });

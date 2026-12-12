@@ -132,9 +132,9 @@
       </div>
 
       <div class="composer-wrap">
-        <div class="send-error" id="send-error" hidden></div>
+        <div class="send-error" id="send-error" role="alert" hidden></div>
         <div class="composer">
-          <div class="attachments" id="attachments" role="group" aria-label="Attached images" aria-live="polite" hidden></div>
+          <div class="attachments" id="attachments" role="group" aria-label="Message attachments" aria-live="polite" hidden></div>
           <input id="image-picker" type="file" accept="image/*" multiple hidden>
           <button type="button" id="attach-image" class="attach-image" aria-label="Attach images" title="Attach images" disabled>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg>
@@ -221,6 +221,33 @@
 
   <div class="backdrop" id="backdrop"></div>
   <div class="file-backdrop" id="file-backdrop" hidden></div>
+
+  <template id="paste-card">
+    <button type="button" class="paste-review" aria-haspopup="dialog">
+      <strong>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM12 2v5h4M7 10h6M7 13h4"/></svg>
+        Pasted text
+      </strong>
+      <span class="paste-excerpt" dir="auto"></span>
+      <small></small>
+    </button>
+  </template>
+  <dialog id="paste-dialog" aria-labelledby="paste-title">
+    <header class="dialog-head">
+      <div>
+        <h2 id="paste-title">Pasted text</h2>
+        <p class="dialog-note" id="paste-info"></p>
+      </div>
+      <button type="button" class="icon-btn" id="paste-close" aria-label="Close preview" autofocus>
+        <svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>
+      </button>
+    </header>
+    <pre class="dialog-body" id="paste-content" tabindex="0" dir="auto"></pre>
+    <footer class="dialog-foot">
+      <button type="button" class="btn btn-danger" id="paste-remove">Remove</button>
+      <button type="button" class="btn btn-primary" id="paste-inline">Show in text field</button>
+    </footer>
+  </dialog>
 
   <div class="dialog" id="connect-dialog" hidden>
     <div class="dialog-overlay" data-close="connect"></div>

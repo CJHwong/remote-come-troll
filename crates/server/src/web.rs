@@ -280,9 +280,14 @@ async fn session_get(
     };
     Ok(Json(v))
 }
-// Use binary multipart fields. A custom header also prevents third-party
-// HTML forms from submitting a paste through the loopback interface.
-async fn image_message(
+
+const MAX_PASTES: usize = 4;
+// Allow the largest configurable message, four compact images and multipart headers.
+const ATTACHMENT_LIMIT: usize = images::MAX_COUNT * images::MAX_BYTES + 1_000_000 + 16 * 1024;
+
+// Multipart preserves the order of pasted text and images. The custom header
+// prevents third-party HTML forms from submitting a paste through loopback.
+async fn attachment_message(
     State(a): State<Shared>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -297,37 +302,54 @@ async fn image_message(
         return Err(ApiError::new(
             403,
             "attachments",
-            "Use the message composer to attach images.",
+            "Use the message composer to add attachments.",
         ));
     }
-    let invalid = || ApiError::new(400, "attachments", "Invalid image message.");
+    let invalid = || ApiError::new(400, "attachments", "Invalid message attachments.");
     let mut fields = HashMap::new();
-    let mut files = Vec::new();
+    let mut parts = Vec::new();
+    let (mut images_seen, mut pastes_seen) = (0, 0);
     while let Some(field) = form.next_field().await.map_err(|_| invalid())? {
         let key = field.name().ok_or_else(invalid)?.to_owned();
-        if key == "image" && files.len() < images::MAX_COUNT {
-            let bytes = field.bytes().await.map_err(|_| invalid())?;
-            if bytes.len() > images::MAX_BYTES {
-                return Err(ApiError::new(413, "attachments", "Image exceeds 256 KiB."));
+        let bytes = field.bytes().await.map_err(|_| invalid())?;
+        match key.as_str() {
+            "image" if images_seen < images::MAX_COUNT => {
+                if bytes.len() > images::MAX_BYTES {
+                    return Err(ApiError::new(413, "attachments", "Image exceeds 256 KiB."));
+                }
+                images_seen += 1;
+                parts.push((key, bytes));
             }
-            files.push(bytes.to_vec());
-        } else if matches!(key.as_str(), "text" | "expectedHost" | "expectedPaneId")
-            && !fields.contains_key(&key)
-        {
-            fields.insert(key, field.text().await.map_err(|_| invalid())?);
-        } else {
-            return Err(invalid());
+            "paste" if pastes_seen < MAX_PASTES => {
+                pastes_seen += 1;
+                parts.push((key, bytes));
+            }
+            "text" | "expectedHost" | "expectedPaneId" if !fields.contains_key(&key) => {
+                fields.insert(
+                    key,
+                    String::from_utf8(bytes.to_vec()).map_err(|_| invalid())?,
+                );
+            }
+            _ => return Err(invalid()),
         }
     }
     let get = |key: &str| fields.get(key).map(String::as_str).ok_or_else(invalid);
     let (text, host, pane) = (get("text")?, get("expectedHost")?, get("expectedPaneId")?);
-    if files.is_empty() || host.is_empty() || pane.is_empty() {
+    if parts.is_empty() || host.is_empty() || pane.is_empty() {
         return Err(invalid());
     }
-    let images = tokio::task::spawn_blocking(move || {
-        files
+    let parts = tokio::task::spawn_blocking(move || {
+        parts
             .into_iter()
-            .map(images::Attachment::checked)
+            .map(|(kind, bytes)| {
+                if kind == "image" {
+                    images::Attachment::checked(bytes.to_vec()).map(terminal::MessagePart::Image)
+                } else {
+                    String::from_utf8(bytes.to_vec())
+                        .map(terminal::MessagePart::Paste)
+                        .map_err(|_| "Pasted text must be UTF-8.".to_owned())
+                }
+            })
             .collect::<std::result::Result<Vec<_>, _>>()
     })
     .await
@@ -341,7 +363,7 @@ async fn image_message(
         text,
         Some(host),
         Some(pane),
-        images,
+        parts,
     )
     .await
     .map(Json)
@@ -554,6 +576,7 @@ pub fn panic_response(payload: Box<dyn std::any::Any + Send + 'static>) -> Respo
 }
 
 pub fn router(a: Shared) -> Router {
+    let attachments = post(attachment_message).layer(DefaultBodyLimit::max(ATTACHMENT_LIMIT));
     Router::new()
         .route(
             "/",
@@ -574,7 +597,9 @@ pub fn router(a: Shared) -> Router {
             "/api/sessions/{id}/{*action}",
             get(session_get).post(session_post),
         )
-        .route("/api/sessions/{id}/images",post(image_message).layer(DefaultBodyLimit::max(images::MAX_COUNT*images::MAX_BYTES+128*1024)))
+        .route("/api/sessions/{id}/attachments", attachments.clone())
+        // Open tabs from the initial image composer still use this path.
+        .route("/api/sessions/{id}/images", attachments)
         .route("/api/connect/{op}", post(connect).get(connect))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(CompressionLayer::new())

@@ -57,7 +57,9 @@ For a standalone server, run `rc-troll serve`. Only one process can write the se
 
 In the web console, open **Terminal** and click the output to type into the displayed pane. On a phone, tap **Keyboard** to type with the native keyboard. The toolbar provides Esc, Tab, arrows, Enter, and a one-shot Ctrl modifier. Paste inserts clipboard text without adding Enter. After a connection error, check the pane before typing again.
 
-To [attach screenshots](docs/guides.md#paste-images), paste, drop, or select an image with **+** in the message composer. For an interactive remote tmux session, run `rc-troll attach office` or `rc-troll attach office --via mosh` and press **Ctrl+V** in Claude Code or Codex. Images shrink automatically on the sending device.
+In the message composer, [long pastes](docs/guides.md#paste-text) become cards you can review, edit or remove. Paste, drop, or select a [screenshot](docs/guides.md#paste-images) with **+**. Images shrink automatically on the sending device.
+
+For an interactive remote tmux session, run `rc-troll attach office` or `rc-troll attach office --via mosh` and press **Ctrl+V** in Claude Code or Codex.
 
 ### Configuration
 

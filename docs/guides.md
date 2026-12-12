@@ -121,6 +121,12 @@ Each jump shares one deadline across its commands.
 
 SSH navigation selects the pane on the remote machine. If tmux has a custom installation path, set the host’s tmux override once.
 
+## Paste text
+
+In the web or phone composer, paste as usual. On Android, you can also tap a clip in your keyboard's clipboard. A single paste with at least 1,000 characters or 10 lines becomes a **Pasted text** card. Shorter pastes go into the text field. Open a card to read the full text, choose **Show in text field** to edit it at the cursor, or use **×** to remove it. Each session keeps its own draft in browser memory until you send or reload the page.
+
+You can combine four text cards with four images. **Send** replays each card as a separate paste in the order shown, pastes the text field last and presses Enter once. Include any line breaks you want between blocks. Text goes directly to the tmux pane. The cards and your message share the configured `safety.max_message_bytes` limit, which defaults to 32,768 UTF-8 bytes.
+
 ## Paste images
 
 **Web and phone.** Paste a screenshot in the composer, drag in an image or choose **+**. Up to four thumbnails stay with the selected session's draft. Each shows its compressed size. Remove one with **×**, add an optional caption, then press **Send**. The image stays on this device until you send. If delivery is uncertain, inspect the terminal draft before retrying. The terminal keyboard panel continues to handle text and keys.

@@ -83,7 +83,7 @@ def exercise_images(root, origin, capture):
             )
             result = browser(root, session, "run-code", f"--filename={script}")
             received = capture.read_bytes()[offset:]
-            match = re.fullmatch(
+            match = re.match(
                 rb"\x1b\[200~([^\x1b]+)\x1b\[201~"
                 + (b"" if mobile else rb"\x1b\[200~Review this\x1b\[201~")
                 + rb"\r",
@@ -96,7 +96,27 @@ def exercise_images(root, origin, capture):
                 file.stat().st_size <= 256 * 1024
                 and file.stat().st_mode & 0o777 == 0o600
             )
+            # Each card is a separate Cmd+V, followed by one final Enter.
+            first = "Build log\n" + "step\t台灣\n" * 9
+            second = "<script>throw Error()</script>" + "z" * 1000
+            expected = [first.encode()]
+            replay = received[match.end() :]
+            parts = re.findall(rb"\x1b\[200~([^\x1b]+)\x1b\[201~", replay)
+            if not mobile:
+                assert len(parts) == 4
+                middle = Path(os.fsdecode(parts[1]))
+                assert middle.parent.samefile(file.parent) and middle.is_file()
+                expected += [parts[1], second.encode(), b"Compare\nthese"]
+            assert parts == expected
+            assert (
+                replay
+                == b"".join(b"\x1b[200~" + block + b"\x1b[201~" for block in expected)
+                + b"\r"
+            )
             print("Image transfer", result.split("### Ran")[0].strip())
+            print(
+                "Verified pasted text previews, removal, editing and exact tmux input."
+            )
     finally:
         browser(root, session, "close")
 
@@ -146,6 +166,20 @@ def check(binary, root, images=False):
             )
         )
         if images:
+            other, opid = tmux(
+                "new-window", "-dP", "-F", "#{pane_id} #{pane_pid}", "sleep 120"
+            ).split()
+            (directory / f"{opid}.json").write_text(
+                json.dumps(
+                    {
+                        "sessionId": "other",
+                        "pid": int(opid),
+                        "tmux": other,
+                        "cwd": str(root),
+                        "status": "idle",
+                    }
+                )
+            )
             tool = root / "claude-probe"
             tool.write_text(f"""#!/bin/sh
 printf '['
