@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex questions stay visible in the menu, tmux sidebar, web console and phone while other tools run.
+
 ### Added
 
 - Paste compact images into remote agent drafts over SSH or Mosh. The web and Android composers accept image attachments and show the prepared upload size.

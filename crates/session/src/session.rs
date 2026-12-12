@@ -1,4 +1,4 @@
-use crate::{Position, State};
+use crate::{Position, Questions, State};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -98,6 +98,7 @@ pub struct Session {
     tool_start: Option<i64>,
     message: Option<String>,
     open_turn: Option<String>,
+    questions: Questions,
     subagents: BTreeMap<String, i64>,
 }
 
@@ -156,6 +157,7 @@ impl Session {
                 self.transcript_path.clear();
                 self.term.clear();
                 self.subagents.clear();
+                self.questions = Questions::default();
             }
             self.pid = Some(pid);
             self.pid_ts = e.ts;
@@ -212,16 +214,27 @@ impl Session {
             | "StopFailure" | "Interrupt" | "SessionEnd" | "RunEnd" => self.blocking.clear(),
             _ => {}
         }
+        let question =
+            self.questions
+                .update(&self.agent, &e.event, e.tool.as_deref(), e.turn.as_deref());
+        if self.questions.pending() && self.blocking.is_empty() {
+            self.blocking = "Waiting for your answer".into();
+        }
         if e.event != "Notification" || !self.blocking.is_empty() {
             self.phase_at = Some(e.ts);
         }
         self.kind.clone_from(&e.event);
         let previous = self.state;
-        self.state = previous.after(&e.event, &self.agent, self.activity);
-        let mut asks = matches!(
-            e.event.as_str(),
-            "Stop" | "StopFailure" | "PermissionRequest" | "Notification"
-        );
+        self.state = if self.questions.pending() {
+            State::Waiting
+        } else {
+            previous.after(&e.event, &self.agent, self.activity)
+        };
+        let mut asks = question
+            || matches!(
+                e.event.as_str(),
+                "Stop" | "StopFailure" | "PermissionRequest" | "Notification"
+            );
         match e.event.as_str() {
             "SessionStart" => {
                 self.source = e.source;
@@ -372,6 +385,9 @@ impl Session {
                 .zip(self.tool_start)
                 .map(|(t, s)| format!("{t}, {}", duration(now - s)))
                 .unwrap_or_else(|| "thinking".into()),
+            State::Waiting if self.questions.pending() && self.blocking != "permission" => {
+                self.blocking.clone()
+            }
             State::Waiting => self
                 .tool
                 .as_ref()

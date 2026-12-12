@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 mod position;
 pub use position::{Position, marker_parts, receipt_covers};
+mod questions;
+pub use questions::Questions;
 mod session;
 pub use session::{Accent, Event, Session, duration};
 mod store;
