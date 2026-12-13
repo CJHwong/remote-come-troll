@@ -1069,6 +1069,51 @@ body::-webkit-scrollbar,
   gap: 8px;
 }
 
+.shell-command {
+  max-width: min(88%, 52rem);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px 14px 4px 14px;
+  background: var(--surface-2);
+}
+
+.shell-command-line {
+  display: flex;
+  gap: 8px;
+  padding: 9px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.shell-command-line code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.shell-prompt {
+  flex: none;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.shell-command-out {
+  margin: 0;
+  padding: 9px 12px;
+  max-height: 40vh;
+  overflow: auto;
+  background: #0f1411;
+  color: #d7ddd8;
+  font: 11.5px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.shell-command-out.failed {
+  color: #f0b3b3;
+}
+
 .bubble {
   display: flex;
   flex-direction: column;
