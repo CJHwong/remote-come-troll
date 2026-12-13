@@ -2045,7 +2045,8 @@ body::-webkit-scrollbar,
   }
 }
 
-/* Touch targets for phones and tablets. */
+/* Touch targets for phones and tablets. A coarse pointer gets the tools menu
+   instead of the icon row, so the counts show as menu labels, not badges. */
 @media (pointer: coarse) {
   #connect-btn {
     display: none;
@@ -2054,6 +2055,21 @@ body::-webkit-scrollbar,
   .icon-btn {
     width: 40px;
     height: 40px;
+  }
+
+  .head-actions > .icon-btn:not(.prompt-action),
+  .head-actions .status-pill {
+    display: none;
+  }
+
+  .head-actions #tools-toggle {
+    display: inline-grid;
+    width: 44px;
+    height: 44px;
+  }
+
+  .head-actions .prompt-action {
+    min-height: 44px;
   }
 
   .send {
