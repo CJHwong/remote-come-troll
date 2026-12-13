@@ -6,6 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-13
+
+### Added
+
+- The Tasks and Files tools show a count badge. On a phone, the tools menu shows the same counts.
+
+### Fixed
+
+- The Files badge counts only files that exist, the same set the panel lists.
+- An async subagent stays running in the Tasks list until its completion notification arrives.
+- Native latency checks keep the fastest of three attempts, so a loaded runner does not fail a correct build.
+
 ## [0.1.5] - 2026-12-13
 
 ### Fixed
