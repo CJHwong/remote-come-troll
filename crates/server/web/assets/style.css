@@ -1485,6 +1485,19 @@ body::-webkit-scrollbar,
   font-size: 9.5px;
 }
 
+.tool-output {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  max-height: 40vh;
+  overflow: auto;
+  border-radius: 6px;
+  background: #0f1411;
+  color: #d7ddd8;
+  font: 11.5px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .tool-state.running {
   color: var(--warn);
 }

@@ -607,10 +607,13 @@ function toolDisclosure(tools) {
       const tool = message.tool || {};
       const label = toolState(tool.status);
       const stateHtml = label ? `<span class="tool-state ${tool.status}">${label}</span>` : "";
-      return `<div class="tool-row" data-seq="${message.seq}"><span class="tool-name" title="${escapeHtml(tool.name || "tool")}">${escapeHtml(tool.label || tool.name || "tool")}</span><span class="tool-sum">${escapeHtml(tool.summary || "")}</span>${stateHtml}</div>`;
+      const summary = tool.user ? `! ${tool.summary || ""}` : (tool.summary || "");
+      const output = tool.output ? `<pre class="tool-output">${escapeHtml(tool.output)}</pre>` : "";
+      return `<div class="tool-row" data-seq="${message.seq}"><span class="tool-name" title="${escapeHtml(tool.name || "tool")}">${escapeHtml(tool.label || tool.name || "tool")}</span><span class="tool-sum">${escapeHtml(summary)}</span>${stateHtml}</div>${output}`;
     })
     .join("");
-  return `<details class="tools" data-key="tools-${escapeHtml(String(tools[0].seq))}"><summary><svg class="chev" viewBox="0 0 20 20"><path d="M7 5l6 5-6 5"/></svg>${escapeHtml(toolActivity(tools))}</summary><div class="tool-list">${rows}</div></details>`;
+  const open = tools.some((message) => message.tool?.user) ? " open" : "";
+  return `<details class="tools" data-key="tools-${escapeHtml(String(tools[0].seq))}"${open}><summary><svg class="chev" viewBox="0 0 20 20"><path d="M7 5l6 5-6 5"/></svg>${escapeHtml(toolActivity(tools))}</summary><div class="tool-list">${rows}</div></details>`;
 }
 
 const USER_PREVIEW_CHARS = 2000;
@@ -709,7 +712,7 @@ function finishSessionLoading() {
 }
 
 function messageFingerprint(message) {
-  return `${message.seq}:${message.kind}:${message.text ? message.text.length : 0}:${message.images ? message.images.length : 0}:${message.tool ? `${message.tool.label || message.tool.name}:${message.tool.summary || ""}` : ""}`;
+  return `${message.seq}:${message.kind}:${message.text ? message.text.length : 0}:${message.images ? message.images.length : 0}:${message.tool ? `${message.tool.label || message.tool.name}:${message.tool.summary || ""}:${message.tool.status || ""}:${message.tool.output ? message.tool.output.length : 0}` : ""}`;
 }
 
 function turnMarker(index) {

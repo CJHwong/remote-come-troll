@@ -143,6 +143,48 @@ fn strip_bash_transport(text: &str) -> String {
 fn clean_user_text(text: &str) -> String {
     strip_bash_transport(&unwrap_pasted_content(text))
 }
+struct BashOutput {
+    text: String,
+    failed: bool,
+}
+fn bash_input(text: &str) -> Option<String> {
+    let command = text
+        .trim()
+        .strip_prefix("<bash-input>")?
+        .strip_suffix("</bash-input>")?
+        .trim();
+    (!command.is_empty()).then(|| command.to_owned())
+}
+fn bash_output(text: &str) -> Option<BashOutput> {
+    let body = text.trim();
+    if !body.starts_with("<bash-stdout>") && !body.starts_with("<bash-stderr>") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut failed = false;
+    for (open, close, error) in [
+        ("<bash-stdout>", "</bash-stdout>", false),
+        ("<bash-stderr>", "</bash-stderr>", true),
+    ] {
+        let Some(start) = body.find(open) else {
+            continue;
+        };
+        let start = start + open.len();
+        let Some(end) = body[start..].find(close) else {
+            continue;
+        };
+        let value = body[start..start + end].trim();
+        if value.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(value);
+        failed |= error;
+    }
+    (!out.is_empty()).then_some(BashOutput { text: out, failed })
+}
 fn question_reply(text: &str) -> Option<String> {
     let body = text
         .trim()
@@ -190,6 +232,7 @@ pub struct Timeline {
     tasks: HashMap<String, (i64, Value)>,
     queued: HashSet<String>,
     queued_seq: HashMap<String, i64>,
+    pending_bash: Option<String>,
     stamp: i64,
 }
 impl Timeline {
@@ -205,6 +248,7 @@ impl Timeline {
             tasks: Default::default(),
             queued: Default::default(),
             queued_seq: Default::default(),
+            pending_bash: None,
             stamp: 0,
         }
     }
@@ -263,8 +307,11 @@ impl Timeline {
         self.messages.push_back(json!({"seq":seq,"role":role,"kind":kind,"text":text,"ts":ts.as_str(),"updatedAt":self.stamp}));
         self.messages.back_mut().expect("just appended")
     }
-    fn tool(&mut self, id: &str, name: &str, input: &Value, ts: &Value) {
-        let value = tools::make(id, if name.is_empty() { "tool" } else { name }, input);
+    fn tool(&mut self, id: &str, name: &str, input: &Value, ts: &Value, user: bool) {
+        let mut value = tools::make(id, if name.is_empty() { "tool" } else { name }, input);
+        if user {
+            value["user"] = true.into();
+        }
         let seq = self.next;
         self.emit("assistant", "tool", "", ts)["tool"] = value.clone();
         if !id.is_empty() {
@@ -294,6 +341,9 @@ impl Timeline {
         let Some((seq, mut tool)) = self.pending.remove(id) else {
             return;
         };
+        if tool["kind"] == "shell" && !text.is_empty() {
+            tool["output"] = json!(text.chars().take(20_000).collect::<String>());
+        }
         if let Some(stop) = tool["stopTaskId"].as_str() {
             self.change_task(stop, "status", "stopped".into());
         }
@@ -410,7 +460,7 @@ impl Timeline {
                                     return;
                                 }
                             }
-                            self.tool(str_at(b, "id"), str_at(b, "name"), &b["input"], ts);
+                            self.tool(str_at(b, "id"), str_at(b, "name"), &b["input"], ts, false);
                         }
                         _ => (),
                     }
@@ -440,11 +490,23 @@ impl Timeline {
         if result || !rec["toolUseResult"].is_null() {
             return;
         }
-        let text = content
+        let raw = content
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| join(content, &["text"]));
-        let text = clean_user_text(&text);
+        if let Some(command) = bash_input(&raw) {
+            let id = format!("bash-{}", self.next);
+            self.tool(&id, "Bash", &json!(command), ts, true);
+            self.pending_bash = Some(id);
+            return;
+        }
+        if let Some(output) = bash_output(&raw)
+            && let Some(id) = self.pending_bash.take()
+        {
+            self.finish(&id, output.failed, &output.text);
+            return;
+        }
+        let text = clean_user_text(&raw);
         if let Some((id, status)) = tools::notification(&text) {
             let status = match status.to_lowercase().as_str() {
                 "completed" | "ok" | "success" => "ok",
@@ -508,6 +570,7 @@ impl Timeline {
                     str_at(p, "name"),
                     p.get("input").unwrap_or(&p["arguments"]),
                     ts,
+                    false,
                 );
                 if p["status"] == "error" {
                     self.finish(id, true, "")
@@ -612,5 +675,23 @@ mod tests {
             timeline.messages[0]["images"],
             json!(["data:image/png;base64,AAAA"])
         );
+    }
+
+    #[test]
+    fn bash_command_and_output_become_one_shell_tool() {
+        let mut timeline = Timeline::new(false, String::new());
+        let records = format!(
+            "{}\n{}\n",
+            json!({"type":"user","timestamp":"t","message":{"role":"user","content":"<bash-input> echo hi </bash-input>"}}),
+            json!({"type":"user","timestamp":"t","message":{"role":"user","content":"<bash-stdout>hi</bash-stdout><bash-stderr></bash-stderr>"}})
+        );
+        timeline.feed(records.as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 1);
+        let tool = &timeline.messages[0]["tool"];
+        assert_eq!(tool["kind"].as_str(), Some("shell"));
+        assert_eq!(tool["summary"].as_str(), Some("echo hi"));
+        assert_eq!(tool["output"].as_str(), Some("hi"));
+        assert_eq!(tool["status"].as_str(), Some("ok"));
+        assert_eq!(tool["user"], true);
     }
 }
