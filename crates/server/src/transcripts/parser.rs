@@ -125,6 +125,24 @@ fn unwrap_pasted_content(text: &str) -> String {
     out.push_str(rest);
     out.trim().to_owned()
 }
+/// Claude Code wraps a local shell command and its result in `<bash-*>` transport
+/// elements. The wrapped text is the command or output; the elements are not text.
+fn strip_bash_transport(text: &str) -> String {
+    if !text.contains("<bash-") {
+        return text.to_owned();
+    }
+    text.replace("<bash-input>", "")
+        .replace("</bash-input>", "\n")
+        .replace("<bash-stdout>", "")
+        .replace("</bash-stdout>", "\n")
+        .replace("<bash-stderr>", "")
+        .replace("</bash-stderr>", "\n")
+        .trim()
+        .to_owned()
+}
+fn clean_user_text(text: &str) -> String {
+    strip_bash_transport(&unwrap_pasted_content(text))
+}
 fn question_reply(text: &str) -> Option<String> {
     let body = text
         .trim()
@@ -334,7 +352,7 @@ impl Timeline {
                 }
             }
             "queue-operation" if rec["operation"] == "enqueue" => {
-                let text = unwrap_pasted_content(str_at(rec, "content"));
+                let text = clean_user_text(str_at(rec, "content"));
                 if !text.trim().is_empty() && !injected(&text, CLAUDE_INJECTED) {
                     self.queued.insert(text.trim().into());
                     let seq = {
@@ -354,7 +372,7 @@ impl Timeline {
                 if urls.is_empty() {
                     return;
                 }
-                let text = unwrap_pasted_content(&join(prompt, &["text"]));
+                let text = clean_user_text(&join(prompt, &["text"]));
                 if let Some(seq) = self.queued_seq.remove(text.trim()) {
                     if let Some(message) = self
                         .messages
@@ -426,7 +444,7 @@ impl Timeline {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| join(content, &["text"]));
-        let text = unwrap_pasted_content(&text);
+        let text = clean_user_text(&text);
         if let Some((id, status)) = tools::notification(&text) {
             let status = match status.to_lowercase().as_str() {
                 "completed" | "ok" | "success" => "ok",
@@ -548,7 +566,7 @@ impl Timeline {
 
 #[cfg(test)]
 mod tests {
-    use super::{Timeline, unwrap_pasted_content};
+    use super::{Timeline, clean_user_text, unwrap_pasted_content};
     use serde_json::json;
 
     #[test]
@@ -564,6 +582,19 @@ mod tests {
             unwrap_pasted_content("<pasted_content id=\"x\">unterminated"),
             "<pasted_content id=\"x\">unterminated"
         );
+    }
+
+    #[test]
+    fn bash_transport_tags_are_not_user_text() {
+        assert_eq!(
+            clean_user_text("<bash-input> ssh spark 'true'</bash-input>"),
+            "ssh spark 'true'"
+        );
+        assert_eq!(
+            clean_user_text("<bash-stdout>out\nmore</bash-stdout><bash-stderr>err</bash-stderr>"),
+            "out\nmore\nerr"
+        );
+        assert_eq!(clean_user_text("plain message"), "plain message");
     }
 
     #[test]
