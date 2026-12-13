@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-13
+
+### Fixed
+
+- Local shell commands and their output no longer show Claude's `<bash-input>`, `<bash-stdout>` and `<bash-stderr>` transport tags in the web console.
+
 ## [0.1.1] - 2026-12-13
 
 ### Fixed
