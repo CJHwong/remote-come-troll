@@ -22,3 +22,15 @@ Apple notarization is optional. Supply all three of `APPLE_API_KEY_BASE64` (the 
 5. Download the packages and `SHA256SUMS` to an empty directory and run `shasum -a 256 -c SHA256SUMS`.
 
 A missing signing input or mismatched version stops the release before publication. On failure, inspect the Actions log and any existing draft before rerunning. Never replace an already published tag.
+
+## Publish the Homebrew cask
+
+The release job writes `Casks/remote-come-troll.rb` in `CJHwong/homebrew-tap` after a tag publishes. A tag with a hyphen is a prerelease and does not update the cask. Store `HOMEBREW_TAP_KEY` as a repository secret. The key is a deploy key with write access to the tap repository only. Without the key, the job warns and leaves the cask unchanged.
+
+Users install the released app with:
+
+```sh
+brew install --cask CJHwong/tap/remote-come-troll
+```
+
+To update the cask by hand, run `sh scripts/homebrew-cask.sh VERSION SHA256` and commit the output as `Casks/remote-come-troll.rb`. Take the checksum from the `SHA256SUMS` line for `remote-come-troll-VERSION-macos-universal.dmg`.

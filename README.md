@@ -16,9 +16,15 @@ Jump to a terminal from the macOS menu bar or tmux sidebar, or reply from the we
 
 <sub>Demo sessions. Select a screenshot to enlarge it.</sub>
 
-## Build and run the macOS app
+## Install the macOS app
 
-Install Rust and Xcode Command Line Tools on macOS 14 or later. Run these commands from the repository root.
+Install the released app from the Homebrew tap on macOS 14 or later. This adds the menu bar app and the `rc-troll` command.
+
+```sh
+brew install --cask CJHwong/tap/remote-come-troll
+```
+
+To build from source, install Rust and Xcode Command Line Tools on macOS 14 or later. Run these commands from the repository root.
 
 ```sh
 ./build.sh

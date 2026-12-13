@@ -168,3 +168,41 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
             --title "Remote Come Troll $VERSION" "${files[@]}" SHA256SUMS
           gh release edit "$GITHUB_REF_NAME" --draft=false
+
+  homebrew:
+    if: github.event_name == 'push' && !contains(github.ref_name, '-')
+    needs: publish
+    runs-on: ubuntu-24.04
+    env:
+      TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check for the tap key
+        if: env.TAP_KEY == ''
+        run: echo "::warning::HOMEBREW_TAP_KEY is not set. Update Casks/remote-come-troll.rb by hand."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.TAP_KEY != ''
+        with:
+          persist-credentials: false
+      - name: Update the cask
+        if: env.TAP_KEY != ''
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --dir "$RUNNER_TEMP/release"
+          sha256=$(awk -v file="remote-come-troll-$version-macos-universal.dmg" '$2 == file { print $1 }' "$RUNNER_TEMP/release/SHA256SUMS")
+          test -n "$sha256"
+          key="$RUNNER_TEMP/tap_key"
+          printf '%s\n' "$TAP_KEY" > "$key"
+          chmod 600 "$key"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone git@github.com:CJHwong/homebrew-tap.git "$RUNNER_TEMP/tap"
+          mkdir -p "$RUNNER_TEMP/tap/Casks"
+          sh scripts/homebrew-cask.sh "$version" "$sha256" > "$RUNNER_TEMP/tap/Casks/remote-come-troll.rb"
+          cd "$RUNNER_TEMP/tap"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/remote-come-troll.rb
+          git commit -m "remote-come-troll ${version}"
+          git push

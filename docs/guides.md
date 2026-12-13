@@ -5,6 +5,16 @@ Tasks, one at a time. Each one ends with what you should see.
 For a first run, follow [your first session on Mac](tutorial.md).
 For the terminal interface, see the [tmux guide](../crates/tmux/README.md).
 
+## Install the released app
+
+Install the published app from the Homebrew tap on macOS 14 or later. This installs the menu bar app and the `rc-troll` command.
+
+```sh
+brew install --cask CJHwong/tap/remote-come-troll
+```
+
+To build from source instead, follow the next section.
+
 ## Build or update the macOS app
 
 Use macOS 14 or later with Rust, Cargo, and the Xcode Command Line Tools.
