@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-13
+
+### Fixed
+
+- Background shell tasks clear from running when their completion notification arrives in a queued message.
+- A server restart waits briefly for the checkpoint lock instead of starting read-only.
+
 ## [0.1.4] - 2026-12-13
 
 ### Fixed
