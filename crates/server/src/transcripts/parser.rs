@@ -400,6 +400,16 @@ impl Timeline {
             }
             "queue-operation" if rec["operation"] == "enqueue" => {
                 let text = clean_user_text(str_at(rec, "content"));
+                if let Some((id, status)) = tools::notification(&text) {
+                    let status = match status.to_lowercase().as_str() {
+                        "completed" | "ok" | "success" => "ok",
+                        "failed" | "error" => "error",
+                        "stopped" => "stopped",
+                        _ => return,
+                    };
+                    self.change_task(id, "status", status.into());
+                    return;
+                }
                 if !text.trim().is_empty() && !injected(&text, CLAUDE_INJECTED) {
                     self.queued.insert(text.trim().into());
                     let seq = {
@@ -681,6 +691,27 @@ mod tests {
             timeline.messages[0]["images"],
             json!(["data:image/png;base64,AAAA"])
         );
+    }
+
+    #[test]
+    fn background_task_notification_clears_running_shell() {
+        let mut timeline = Timeline::new(false, String::new());
+        timeline.tool(
+            "call_1",
+            "Bash",
+            &json!({"command": "sleep 1"}),
+            &json!("t"),
+        );
+        timeline.finish(
+            "call_1",
+            false,
+            "Command running in background with ID: task1. Output is being written to: /tmp/task1.output",
+        );
+        let notification = json!({"type":"queue-operation","operation":"enqueue","timestamp":"t","content":"<task-notification>\n<task-id>task1</task-id>\n<tool-use-id>call_1</tool-use-id>\n<status>completed</status>\n</task-notification>"});
+        timeline.feed(format!("{notification}\n").as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 1);
+        let tool = &timeline.messages[0]["tool"];
+        assert_eq!(tool["status"].as_str(), Some("ok"));
     }
 
     #[test]
