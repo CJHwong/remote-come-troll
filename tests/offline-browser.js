@@ -27,8 +27,14 @@ async (page) => {
             const data = {
               sessions: rows, remoteLoading: [],
               remoteErrors: offline ? { office: "Connection timed out during banner exchange\r\nConnection to UNKNOWN port 65535 timed out" } : {},
-              selected: selected ? { ...selected, nextSeq: 1, reset: true,
-                messages: [{ role: "assistant", seq: 1, text: "Saved conversation", kind: "text" }] } : null,
+              selected: selected ? { ...selected, nextSeq: 4, reset: true,
+                messages: [
+                  { role: "assistant", seq: 1, text: "Saved conversation", kind: "text" },
+                  { role: "assistant", seq: 2, kind: "tool",
+                    tool: { kind: "shell", status: "running", background: true,
+                      label: "Shell", summary: "sleep 60", taskId: "task-1" } },
+                  { role: "assistant", seq: 3, text: "Edited `crates/server/src/main.rs`.", kind: "text" },
+                ] } : null,
             };
             this.dispatchEvent(new MessageEvent("state", { data: JSON.stringify(data) }));
           };
@@ -65,6 +71,15 @@ async (page) => {
       await tab.waitForFunction(() => !document.querySelector(".host-offline"));
       check(await tab.locator("#composer").isEnabled(), "Composer did not recover");
       check(await tab.locator("#screen-btn").isEnabled(), "Terminal did not recover");
+      await tab.waitForFunction(() => {
+        const tasks = document.querySelector("#tasks-badge");
+        return !tasks.hidden && tasks.textContent === "1";
+      });
+      if (mobile) {
+        await tab.locator("#tools-toggle").click();
+        check((await tab.locator('[data-tool="tasks"]').textContent()).includes("(1)"), "Tasks count missing from the tools menu");
+        await tab.locator("#tools-toggle").click();
+      }
       await tab.evaluate(() => window.pushStateFixture(true, true));
       await tab.waitForFunction(() => document.querySelector(".host-offline") && !document.querySelector(".thread.cached"));
       check(!(await tab.locator(".host-offline").textContent()).includes("saved sessions"), "Promised unavailable history");

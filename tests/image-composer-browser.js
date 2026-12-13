@@ -10,7 +10,9 @@ async (page) => {
   const posts = [];
   const check = (ok, msg) => { if (!ok) throw Error(msg); };
   tab.on("pageerror", error => errors.push(String(error)));
-  tab.on("request", req => { if (req.method() === "POST") posts.push(req); });
+  tab.on("request", req => {
+    if (req.method() === "POST" && !req.url().includes("/files/exist")) posts.push(req);
+  });
   tab.setDefaultTimeout(8000);
   try {
     await tab.addInitScript(() => localStorage.setItem("rct.selected", "probe"));
@@ -23,6 +25,12 @@ async (page) => {
     const position = gallery.locator("#image-position");
     const close = gallery.locator("#image-close");
     await turns.nth(1).waitFor();
+    await tab.waitForFunction(() => {
+      const files = document.querySelector("#files-badge");
+      return !files.hidden && files.textContent === "1";
+    }, null, { timeout: 8000 });
+    check(await tab.evaluate(() => document.querySelector("#tasks-badge").hidden),
+      "Task badge shown without a running task");
     check(await turns.first().locator(".image-preview").count() === 1
       && !await turns.first().locator(".bubble").count(), "Lost image-only input or left an empty bubble");
     const pair = turns.nth(1);

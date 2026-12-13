@@ -480,6 +480,11 @@ const tasksList = $("#tasks-list");
 const toolsToggle = $("#tools-toggle");
 const toolsPopover = $("#tools-popover");
 const tasksBtn = $("#tasks-btn");
+const tasksBadge = $("#tasks-badge");
+const filesBtn = $("#files-btn");
+const filesBadge = $("#files-badge");
+const taskEntry = toolsPopover.querySelector('[data-tool="tasks"]');
+const fileEntry = toolsPopover.querySelector('[data-tool="files"]');
 const fileTitle = $("#file-title");
 const fileMeta = $("#file-meta");
 const fileText = $("#file-text");
@@ -1594,6 +1599,7 @@ function render() {
   renderHeader();
   renderHistoryMore();
   renderChat();
+  updateToolBadges();
   renderComposer();
   if (panelRoute?.view === "files") renderFiles();
   if (panelRoute?.view === "tasks") renderTasks();
@@ -2927,6 +2933,14 @@ function messageFilePaths(messages) {
   return [...paths].reverse();
 }
 
+// The paths the Files panel can show, relative to the session folder.
+function sessionFilePaths() {
+  const root = state.selected?.cwd?.replace(/\/?$/, "/");
+  return [...new Set(messageFilePaths(ui.messages).map((path) =>
+    root && path.startsWith(root) ? path.slice(root.length) : path,
+  ))];
+}
+
 async function fetchFileExistence(sessionId, paths) {
   if (ui.fileCheckAvailable === false || !paths.length) return null;
   try {
@@ -3104,10 +3118,7 @@ function renderFiles() {
     fileListSignature = "";
     return;
   }
-  const root = state.selected?.cwd?.replace(/\/?$/, "/");
-  const paths = [...new Set(messageFilePaths(ui.messages).map((path) =>
-    root && path.startsWith(root) ? path.slice(root.length) : path,
-  ))];
+  const paths = sessionFilePaths();
   const known = paths.filter((path) => ui.fileChecks.get(`${sessionId}:${path}`)?.exists);
   const now = Date.now();
   const unchecked = paths.filter((path) => {
@@ -3150,6 +3161,77 @@ function isRunningTask(message) {
 }
 
 let taskListSignature = "";
+
+const BADGE_LIMIT = 99;
+let badgeFileKey = "";
+let badgeFiles = [];
+let badgeFilesSession = null;
+let badgeCheckInFlight = false;
+
+function paintBadge(badge, count) {
+  badge.hidden = count < 1;
+  if (badge.hidden) return;
+  const text = count > BADGE_LIMIT ? `${BADGE_LIMIT}+` : String(count);
+  if (badge.textContent !== text) badge.textContent = text;
+}
+
+// The badge shows the files the panel lists, so it checks existence the same
+// way. Checks run in the background and the cache serves both views.
+function checkBadgeFiles(sessionId, paths) {
+  if (badgeCheckInFlight || ui.fileCheckAvailable === false || !paths.length) return;
+  const now = Date.now();
+  const unchecked = paths.filter((path) => {
+    const checked = ui.fileChecks.get(`${sessionId}:${path}`);
+    return !checked || now - checked.at >= FILE_CHECK_TTL_MS;
+  });
+  if (!unchecked.length) return;
+  badgeCheckInFlight = true;
+  fetchFileExistence(sessionId, unchecked.slice(0, 300)).then(() => {
+    badgeCheckInFlight = false;
+    if (ui.selectedId === sessionId) scheduleRender();
+  });
+}
+
+// The counts show without opening a panel. On a phone the two buttons are
+// hidden and the tools popover is the only path, so it carries the same counts.
+function updateToolBadges() {
+  const live = Boolean(ui.selectedId && ui.messagesSessionId === ui.selectedId);
+  let running = 0;
+  let textLength = 0;
+  if (live) {
+    for (const message of ui.messages) {
+      if (isRunningTask(message)) running += 1;
+      if (message.kind !== "tool") textLength += String(message.text || "").length;
+    }
+  }
+  let files = 0;
+  if (live) {
+    const key = `${ui.messagesSessionId}:${ui.messages.length}:${textLength}`;
+    if (key !== badgeFileKey) {
+      badgeFileKey = key;
+      badgeFilesSession = ui.messagesSessionId;
+      badgeFiles = sessionFilePaths();
+    }
+    files = badgeFiles.filter((path) =>
+      ui.fileChecks.get(`${badgeFilesSession}:${path}`)?.exists).length;
+    checkBadgeFiles(badgeFilesSession, badgeFiles);
+  } else {
+    badgeFileKey = "";
+    badgeFiles = [];
+    badgeFilesSession = null;
+  }
+  const enabled = !tasksBtn.disabled;
+  const taskCount = enabled ? running : 0;
+  const fileCount = enabled ? files : 0;
+  paintBadge(tasksBadge, taskCount);
+  paintBadge(filesBadge, fileCount);
+  tasksBtn.title = taskCount ? `Tasks: ${taskCount} running` : "Tasks";
+  tasksBtn.setAttribute("aria-label", tasksBtn.title);
+  filesBtn.title = fileCount ? `Files: ${fileCount} in this session` : "Files";
+  filesBtn.setAttribute("aria-label", filesBtn.title);
+  taskEntry.textContent = taskCount ? `Tasks (${taskCount})` : "Tasks";
+  fileEntry.textContent = fileCount ? `Files (${fileCount})` : "Files";
+}
 
 function renderTasks() {
   const tools = ui.messagesSessionId === ui.selectedId ? ui.messages.filter(isRunningTask).reverse() : [];

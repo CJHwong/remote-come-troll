@@ -172,6 +172,10 @@ def image_transcript(home):
                 ],
             },
         },
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "See `notes.md`."}]},
+        },
     ]
     (project / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
 
@@ -221,6 +225,7 @@ def check(binary, root, images=False):
             )
         )
         if images:
+            (root / "notes.md").write_text("Session notes.\n")
             image_transcript(home)
             other, opid = tmux(
                 "new-window", "-dP", "-F", "#{pane_id} #{pane_pid}", "sleep 120"
