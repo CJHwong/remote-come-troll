@@ -6,6 +6,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+### Added
+
+- The web console terminal has wrap, text size, copy and jump-to-latest controls.
+
+### Changed
+
+- The terminal key row wraps on phones, and hidden prompt keys no longer take space. Wrap defaults on for narrow and touch screens.
+
 ## [0.1.0] - 2026-12-13
 
 ### Fixed
