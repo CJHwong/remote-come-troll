@@ -2250,7 +2250,78 @@ body::-webkit-scrollbar,
 }
 
 .key-row .btn.is-empty {
-  visibility: hidden;
+  display: none;
+}
+
+.screen-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 6px max(12px, env(safe-area-inset-right, 0px)) 6px max(12px, env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.screen-tools::-webkit-scrollbar {
+  display: none;
+}
+
+.screen-tools .btn {
+  flex: none;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.screen-tools button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.screen-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.screen-latest {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  z-index: 2;
+  min-height: 30px;
+  border-radius: 999px;
+  padding: 4px 12px;
+  border-color: var(--accent-line);
+  background: var(--surface-2);
+  color: var(--accent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+.screen.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 599px), (pointer: coarse) {
+  .key-row {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .key-row .btn {
+    min-width: 34px;
+    padding: 6px 8px;
+  }
+
+  .screen-tools .btn {
+    padding: 4px 8px;
+  }
 }
 
 .dialog-note {
@@ -2293,7 +2364,9 @@ body::-webkit-scrollbar,
   border-radius: 8px;
   background: #0f1411;
   color: #d7ddd8;
-  font: 12px/1.6 var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: var(--screen-font, 12px);
+  line-height: 1.6;
   tab-size: 4;
   white-space: pre;
 }

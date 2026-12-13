@@ -459,6 +459,11 @@ const screenText = $("#screen-text");
 const screenWarning = $("#screen-warning");
 const screenRefresh = $("#screen-refresh");
 const screenKeys = $("#screen-keys");
+const screenWrapBtn = $("#screen-wrap");
+const screenFontDown = $("#screen-font-down");
+const screenFontUp = $("#screen-font-up");
+const screenCopy = $("#screen-copy");
+const screenLatest = $("#screen-latest");
 const connectDialog = $("#connect-dialog");
 const connectBody = $("#connect-body");
 const rotateDialog = $("#rotate-dialog");
@@ -2279,6 +2284,91 @@ const keyboard = terminalKeyboard({
   send: queueTerminalInput,
 });
 
+const TERMINAL_FONT_KEY = "rct.terminal.font";
+const TERMINAL_WRAP_KEY = "rct.terminal.wrap";
+const TERMINAL_FONT_MIN = 10;
+const TERMINAL_FONT_MAX = 18;
+
+function readTerminalSetting(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeTerminalSetting(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private browsing can refuse storage. The setting still applies for this visit.
+  }
+}
+
+function terminalFontSize() {
+  const saved = Number.parseInt(readTerminalSetting(TERMINAL_FONT_KEY) || "", 10);
+  if (!Number.isFinite(saved)) return 12;
+  return Math.min(TERMINAL_FONT_MAX, Math.max(TERMINAL_FONT_MIN, saved));
+}
+
+function screenAtBottom() {
+  return screenText.scrollHeight - screenText.scrollTop - screenText.clientHeight < 4;
+}
+
+function updateScreenLatest() {
+  if (!screenLatest) return;
+  const overflows = screenText.scrollHeight > screenText.clientHeight + 1;
+  screenLatest.hidden = !terminalView || !overflows || screenAtBottom();
+}
+
+function applyTerminalPrefs() {
+  const saved = readTerminalSetting(TERMINAL_WRAP_KEY);
+  const wrapped = saved === null
+    ? window.matchMedia("(max-width: 599px), (pointer: coarse)").matches
+    : saved === "1";
+  screenText.classList.toggle("wrap", wrapped);
+  screenWrapBtn?.setAttribute("aria-pressed", String(wrapped));
+  const size = terminalFontSize();
+  screenText.style.setProperty("--screen-font", `${size}px`);
+  if (screenFontDown) screenFontDown.disabled = size <= TERMINAL_FONT_MIN;
+  if (screenFontUp) screenFontUp.disabled = size >= TERMINAL_FONT_MAX;
+  updateScreenLatest();
+}
+
+function toggleTerminalWrap() {
+  const wrapped = !screenText.classList.contains("wrap");
+  screenText.classList.toggle("wrap", wrapped);
+  screenWrapBtn?.setAttribute("aria-pressed", String(wrapped));
+  screenText.scrollLeft = 0;
+  writeTerminalSetting(TERMINAL_WRAP_KEY, wrapped ? "1" : "0");
+  updateScreenLatest();
+}
+
+function changeTerminalFont(delta) {
+  const previous = terminalFontSize();
+  const size = Math.min(TERMINAL_FONT_MAX, Math.max(TERMINAL_FONT_MIN, previous + delta));
+  if (size === previous) return;
+  const follow = screenAtBottom();
+  const before = parseFloat(getComputedStyle(screenText).lineHeight) || 19.2;
+  const line = Math.floor(screenText.scrollTop / before);
+  writeTerminalSetting(TERMINAL_FONT_KEY, String(size));
+  screenText.style.setProperty("--screen-font", `${size}px`);
+  if (screenFontDown) screenFontDown.disabled = size <= TERMINAL_FONT_MIN;
+  if (screenFontUp) screenFontUp.disabled = size >= TERMINAL_FONT_MAX;
+  const after = parseFloat(getComputedStyle(screenText).lineHeight) || before;
+  screenText.scrollTop = follow ? screenText.scrollHeight : line * after;
+  updateScreenLatest();
+}
+
+function copyTerminalScreen() {
+  const text = screenText.textContent || "";
+  if (!text.trim()) {
+    toast("Nothing to copy");
+    return;
+  }
+  void copyText(text, "Terminal copied");
+}
+
 function startTerminal() {
   stopTerminal();
   if (!ui.selectedId) return;
@@ -2304,6 +2394,7 @@ function pauseTerminal() {
   terminalView.prompt = "";
   discardTerminalInput(terminalView);
   screenKeys.hidden = true;
+  if (screenLatest) screenLatest.hidden = true;
 }
 
 function stopTerminal() {
@@ -2368,6 +2459,7 @@ function showTerminal(view, data) {
     screenText.scrollLeft = scrollLeft;
     screenText.scrollTop = follow ? screenText.scrollHeight : terminalReadingOffset(previousLines, scrollTop);
   }
+  updateScreenLatest();
 }
 
 async function refreshScreen() {
@@ -3403,6 +3495,19 @@ function bind() {
   tasksBtn.addEventListener("click", openTasks);
   fileMaxBtn.addEventListener("click", toggleFileMax);
   screenRefresh?.addEventListener("click", refreshScreen);
+  screenWrapBtn?.addEventListener("click", toggleTerminalWrap);
+  screenFontDown?.addEventListener("click", () => changeTerminalFont(-1));
+  screenFontUp?.addEventListener("click", () => changeTerminalFont(1));
+  screenCopy?.addEventListener("click", copyTerminalScreen);
+  screenLatest?.addEventListener("click", () => {
+    screenText.scrollTop = screenText.scrollHeight;
+    updateScreenLatest();
+  });
+  screenText.addEventListener("scroll", updateScreenLatest, { passive: true });
+  window.addEventListener("resize", () => {
+    if (readTerminalSetting(TERMINAL_WRAP_KEY) === null) applyTerminalPrefs();
+  });
+  applyTerminalPrefs();
   $("#connect-btn").addEventListener("click", openConnect);
   rotateCancel.addEventListener("click", () => closeDialog("rotate"));
   rotateConfirm.addEventListener("click", () => {

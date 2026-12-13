@@ -188,11 +188,21 @@
         </div>
       </section>
       <section id="screen-dialog" class="session-tool" role="tabpanel" aria-labelledby="tab-terminal" hidden>
+        <div class="screen-tools" role="toolbar" aria-label="Terminal display">
+          <button class="btn" id="screen-wrap" type="button" aria-pressed="false" title="Wrap long lines">Wrap</button>
+          <button class="btn" id="screen-font-down" type="button" aria-label="Smaller terminal text" title="Smaller text">A−</button>
+          <button class="btn" id="screen-font-up" type="button" aria-label="Larger terminal text" title="Larger text">A+</button>
+          <button class="btn" id="screen-copy" type="button">Copy</button>
+          <button class="btn" id="screen-refresh" type="button">Refresh</button>
+        </div>
         <div class="notice" id="screen-warning" hidden>
           <svg viewBox="0 0 20 20"><path d="M10 3l7.5 13h-15zM10 8v4M10 14.5v.5"/></svg>
           <span></span>
         </div>
-        <pre class="screen" id="screen-text" tabindex="0" aria-label="Terminal output"></pre>
+        <div class="screen-wrap">
+          <pre class="screen" id="screen-text" tabindex="0" aria-label="Terminal output"></pre>
+          <button class="btn screen-latest" id="screen-latest" type="button" hidden>Jump to latest</button>
+        </div>
         <div id="terminal-entry" hidden>
           <textarea id="terminal-input" rows="1" inputmode="text" enterkeyhint="enter"
             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
@@ -213,7 +223,6 @@
             <button class="btn is-empty" type="button" data-prompt-key data-key="2">2</button>
             <button class="btn is-empty" type="button" data-prompt-key data-key="3">3</button>
           </div>
-          <button class="btn" id="screen-refresh" type="button">Refresh</button>
         </footer>
       </section>
     </aside>

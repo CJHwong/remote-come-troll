@@ -32,6 +32,17 @@ async (page) => {
     } else {
       await tab.locator("#screen-btn").click();
     }
+    const wrapControl = tab.locator("#screen-wrap");
+    if (!(await wrapControl.isVisible())) throw Error("Terminal toolbar missing");
+    const wrapped = await tab.locator("#screen-text").evaluate(el => el.classList.contains("wrap"));
+    await wrapControl.click();
+    const nowWrapped = await tab.locator("#screen-text").evaluate(el => el.classList.contains("wrap"));
+    if (nowWrapped === wrapped) throw Error("Wrap toggle did not change");
+    const fontSize = () => tab.locator("#screen-text").evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+    const beforeFont = await fontSize();
+    await tab.locator("#screen-font-up").click();
+    if (!(await fontSize() > beforeFont)) throw Error("Font size did not increase");
+
     await activate();
     await tab.waitForFunction(focused);
     await expectWrite(() => tab.keyboard.type(mobile ? "mb" : "pc"));
