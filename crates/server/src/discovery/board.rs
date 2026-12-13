@@ -88,9 +88,21 @@ impl Board {
         let path = root.join("state.json");
         let mut writer = writable
             .then(|| {
-                super::retention::lock(root)
-                    .map_err(|e| tracing::warn!(%e, "checkpoint writer unavailable"))
-                    .ok()
+                // A restart can overlap the previous instance's shutdown. Retry
+                // briefly before leaving the checkpoint read-only.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                loop {
+                    match super::retention::lock(root) {
+                        Ok(file) => return Some(file),
+                        Err(_) if std::time::Instant::now() < deadline => {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        Err(e) => {
+                            tracing::warn!(%e, "checkpoint writer unavailable");
+                            return None;
+                        }
+                    }
+                }
             })
             .flatten();
         let mut store = Store::load(&path).unwrap_or_else(|e| {
