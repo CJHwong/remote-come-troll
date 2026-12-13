@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-13
+
+### Added
+
+- Local `!` shell commands and Codex shell calls render as a shell tool with the command and its output.
+
 ## [0.1.2] - 2026-12-13
 
 ### Fixed

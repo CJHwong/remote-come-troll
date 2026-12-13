@@ -2995,7 +2995,7 @@ dependencies = [
 
 [[package]]
 name = "rc-troll"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "clap",
  "libc",
@@ -3017,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "rc-troll-config"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "notify",
  "serde",
@@ -3030,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "rc-troll-hooks"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "libc",
  "serde",
@@ -3040,7 +3040,7 @@ dependencies = [
 
 [[package]]
 name = "rc-troll-logging"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "tempfile",
  "tracing",
@@ -3050,7 +3050,7 @@ dependencies = [
 
 [[package]]
 name = "rc-troll-macos"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -3076,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "rc-troll-pipe"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "iroh",
@@ -3089,7 +3089,7 @@ dependencies = [
 
 [[package]]
 name = "rc-troll-server"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-stream",
  "axum",
@@ -3126,7 +3126,7 @@ dependencies = [
 
 [[package]]
 name = "rc-troll-session"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -3135,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "rc-troll-tmux"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "crossterm",
  "libc",
