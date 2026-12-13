@@ -171,6 +171,7 @@ pub struct Timeline {
     pending: HashMap<String, (i64, Value)>,
     tasks: HashMap<String, (i64, Value)>,
     queued: HashSet<String>,
+    queued_seq: HashMap<String, i64>,
     stamp: i64,
 }
 impl Timeline {
@@ -185,6 +186,7 @@ impl Timeline {
             pending: Default::default(),
             tasks: Default::default(),
             queued: Default::default(),
+            queued_seq: Default::default(),
             stamp: 0,
         }
     }
@@ -335,7 +337,36 @@ impl Timeline {
                 let text = unwrap_pasted_content(str_at(rec, "content"));
                 if !text.trim().is_empty() && !injected(&text, CLAUDE_INJECTED) {
                     self.queued.insert(text.trim().into());
-                    self.emit("user", "text", &text, ts);
+                    let seq = {
+                        let message = self.emit("user", "text", &text, ts);
+                        message["seq"].as_i64().unwrap_or(0)
+                    };
+                    self.queued_seq.insert(text.trim().into(), seq);
+                }
+            }
+            "attachment" => {
+                let attachment = &rec["attachment"];
+                if attachment["type"] != "queued_command" {
+                    return;
+                }
+                let prompt = &attachment["prompt"];
+                let urls = images(prompt);
+                if urls.is_empty() {
+                    return;
+                }
+                let text = unwrap_pasted_content(&join(prompt, &["text"]));
+                if let Some(seq) = self.queued_seq.remove(text.trim()) {
+                    if let Some(message) = self
+                        .messages
+                        .iter_mut()
+                        .find(|message| message["seq"].as_i64() == Some(seq))
+                    {
+                        message["images"] = json!(urls);
+                        message["updatedAt"] = self.stamp.into();
+                    }
+                } else if !injected(&text, CLAUDE_INJECTED) {
+                    let message = self.emit("user", "text", &text, ts);
+                    message["images"] = json!(urls);
                 }
             }
             _ if rec["isSidechain"] == true => (),
@@ -517,7 +548,8 @@ impl Timeline {
 
 #[cfg(test)]
 mod tests {
-    use super::unwrap_pasted_content;
+    use super::{Timeline, unwrap_pasted_content};
+    use serde_json::json;
 
     #[test]
     fn pasted_content_wrapper_is_transport_not_text() {
@@ -531,6 +563,23 @@ mod tests {
         assert_eq!(
             unwrap_pasted_content("<pasted_content id=\"x\">unterminated"),
             "<pasted_content id=\"x\">unterminated"
+        );
+    }
+
+    #[test]
+    fn queued_command_attachment_adds_its_image() {
+        let mut timeline = Timeline::new(false, String::new());
+        let records = format!(
+            "{}\n{}\n",
+            json!({"type":"queue-operation","operation":"enqueue","content":"hello","timestamp":"t"}),
+            json!({"type":"attachment","timestamp":"t","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"hello"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}})
+        );
+        timeline.feed(records.as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 1);
+        assert_eq!(timeline.messages[0]["text"].as_str(), Some("hello"));
+        assert_eq!(
+            timeline.messages[0]["images"],
+            json!(["data:image/png;base64,AAAA"])
         );
     }
 }

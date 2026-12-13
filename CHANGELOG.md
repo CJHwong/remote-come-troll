@@ -11,6 +11,7 @@ All notable changes to this project are recorded here. The format follows
 ### Fixed
 
 - Queued mid-turn messages no longer show Claude's internal `<pasted_content>` wrapper in the web console.
+- Images attached to a queued mid-turn message now appear in the web console.
 
 ### Added
 
