@@ -28,6 +28,14 @@ pattern!(
     NOTICE,
     r"(?s)<task-notification>.*?<task-id>([^<]+)</task-id>.*?<status>([^<]+)</status>"
 );
+pattern!(
+    AGENT,
+    r"(?s)Async agent launched successfully\..*?agentId: (\w+)"
+);
+pattern!(
+    AGENT_OUTPUT,
+    r"(?s)Async agent launched successfully\..*?output_file: ([^\s]+)"
+);
 
 fn capture<'a>(pattern: &Regex, value: &'a str) -> Option<&'a str> {
     Some(pattern.captures(value)?.get(1)?.as_str())
@@ -215,6 +223,14 @@ pub fn background(text: &str) -> Option<(&str, &str)> {
 pub fn notification(text: &str) -> Option<(&str, &str)> {
     let cap = NOTICE.captures(text)?;
     Some((cap.get(1)?.as_str().trim(), cap.get(2)?.as_str().trim()))
+}
+/// The tool result of an async `Agent` call reports a launch, not a finish.
+/// Keep the task id so the completion notification can close it.
+pub fn agent_launch(text: &str) -> Option<(&str, Option<&str>)> {
+    if !text.contains("Async agent launched successfully") {
+        return None;
+    }
+    Some((capture(&AGENT, text)?, capture(&AGENT_OUTPUT, text)))
 }
 pub fn cell(text: &str) -> Option<&str> {
     capture(&CELL, text)

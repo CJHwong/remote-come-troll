@@ -341,6 +341,18 @@ impl Timeline {
         if tool["kind"] == "shell" && !text.is_empty() {
             tool["output"] = json!(text.chars().take(20_000).collect::<String>());
         }
+        if tool["kind"] == "agent"
+            && let Some((task, path)) = tools::agent_launch(text)
+        {
+            tool["taskId"] = task.into();
+            if let Some(path) = path {
+                tool["outputPath"] = path.into();
+            }
+            tool["status"] = "running".into();
+            self.tasks.insert(task.into(), (seq, tool.clone()));
+            self.publish_tool(seq, &tool);
+            return;
+        }
         if let Some(stop) = tool["stopTaskId"].as_str() {
             self.change_task(stop, "status", "stopped".into());
         }
@@ -712,6 +724,36 @@ mod tests {
         assert_eq!(timeline.messages.len(), 1);
         let tool = &timeline.messages[0]["tool"];
         assert_eq!(tool["status"].as_str(), Some("ok"));
+    }
+
+    #[test]
+    fn async_agent_launch_stays_running_until_its_notification() {
+        let mut timeline = Timeline::new(false, String::new());
+        timeline.tool(
+            "call_1",
+            "Agent",
+            &json!({"description": "Fix stale label races", "subagent_type": "general-purpose"}),
+            &json!("t"),
+        );
+        timeline.finish(
+            "call_1",
+            false,
+            "Async agent launched successfully. (This tool result is internal metadata.)\n\
+             agentId: a3a8383e1d72bfc1b (internal ID - do not mention to user.)\n\
+             output_file: /tmp/tasks/a3a8383e1d72bfc1b.output",
+        );
+        assert_eq!(timeline.messages.len(), 1);
+        assert_eq!(
+            timeline.messages[0]["tool"]["status"].as_str(),
+            Some("running")
+        );
+        assert_eq!(
+            timeline.messages[0]["tool"]["taskId"].as_str(),
+            Some("a3a8383e1d72bfc1b")
+        );
+        let notification = json!({"type":"queue-operation","operation":"enqueue","timestamp":"t","content":"<task-notification>\n<task-id>a3a8383e1d72bfc1b</task-id>\n<status>completed</status>\n</task-notification>"});
+        timeline.feed(format!("{notification}\n").as_bytes(), 0);
+        assert_eq!(timeline.messages[0]["tool"]["status"].as_str(), Some("ok"));
     }
 
     #[test]
