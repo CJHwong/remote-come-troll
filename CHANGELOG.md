@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [0.1.1] - 2026-12-13
 
+### Fixed
+
+- Queued mid-turn messages no longer show Claude's internal `<pasted_content>` wrapper in the web console.
+
 ### Added
 
 - The web console terminal has wrap, text size, copy and jump-to-latest controls.

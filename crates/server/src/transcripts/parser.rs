@@ -92,6 +92,39 @@ fn injected(text: &str, prefixes: &[&str]) -> bool {
     let body = text.trim_start();
     prefixes.iter().any(|prefix| body.starts_with(prefix))
 }
+/// Claude Code wraps a queued mid-turn message in a `<pasted_content>` transport
+/// element. The inner text is the user's message; the element is not content.
+fn unwrap_pasted_content(text: &str) -> String {
+    if !text.contains("<pasted_content") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(start) = rest.find("<pasted_content") {
+        let Some(open_end) = rest[start..].find('>') else {
+            break;
+        };
+        let open_end = start + open_end + 1;
+        let Some(close_start) = rest[open_end..].find("</pasted_content") else {
+            break;
+        };
+        let close_start = open_end + close_start;
+        let Some(close_end) = rest[close_start..].find('>') else {
+            break;
+        };
+        let close_end = close_start + close_end + 1;
+        out.push_str(&rest[..start]);
+        out.push_str(&rest[open_end..close_start]);
+        rest = &rest[close_end..];
+        changed = true;
+    }
+    if !changed {
+        return text.to_owned();
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
+}
 fn question_reply(text: &str) -> Option<String> {
     let body = text
         .trim()
@@ -299,10 +332,10 @@ impl Timeline {
                 }
             }
             "queue-operation" if rec["operation"] == "enqueue" => {
-                let text = str_at(rec, "content");
-                if !text.trim().is_empty() && !injected(text, CLAUDE_INJECTED) {
+                let text = unwrap_pasted_content(str_at(rec, "content"));
+                if !text.trim().is_empty() && !injected(&text, CLAUDE_INJECTED) {
                     self.queued.insert(text.trim().into());
-                    self.emit("user", "text", text, ts);
+                    self.emit("user", "text", &text, ts);
                 }
             }
             _ if rec["isSidechain"] == true => (),
@@ -362,6 +395,7 @@ impl Timeline {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| join(content, &["text"]));
+        let text = unwrap_pasted_content(&text);
         if let Some((id, status)) = tools::notification(&text) {
             let status = match status.to_lowercase().as_str() {
                 "completed" | "ok" | "success" => "ok",
@@ -478,5 +512,25 @@ impl Timeline {
             .get(&first)
             .is_some_and(|b| b.offset > 0 || b.ordinal > 0);
         json!({"messages":messages,"toolUpdates":updates,"reset":reset,"nextSeq":latest,"earliestSeq":first,"hasEarlier":earlier,"title":self.title})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unwrap_pasted_content;
+
+    #[test]
+    fn pasted_content_wrapper_is_transport_not_text() {
+        let tagged = "<pasted_content id=\"81c6\">\n1. one\n2. two\n</pasted_content id=\"81c6\">";
+        assert_eq!(unwrap_pasted_content(tagged), "1. one\n2. two");
+        assert_eq!(
+            unwrap_pasted_content("before <pasted_content>inside</pasted_content> after"),
+            "before inside after"
+        );
+        assert_eq!(unwrap_pasted_content("plain message"), "plain message");
+        assert_eq!(
+            unwrap_pasted_content("<pasted_content id=\"x\">unterminated"),
+            "<pasted_content id=\"x\">unterminated"
+        );
     }
 }
