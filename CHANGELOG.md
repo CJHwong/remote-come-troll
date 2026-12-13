@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-13
+
+### Fixed
+
+- `!` shell commands render as a user shell block with the command and its output, not an agent tool group.
+- Image messages update in place in the web console without a page refresh.
+
 ## [0.1.3] - 2026-12-13
 
 ### Added
