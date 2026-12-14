@@ -7,10 +7,13 @@ use rc_troll_server::PhoneAction;
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 use view::rect;
+mod diagnosis;
 mod layout;
+mod state;
 use layout::Layout;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -25,12 +28,13 @@ pub(super) enum Page {
     Details(&'static str),
 }
 use Page::*;
+/// The sidebar. Integrations live under Machines, so they are not a tab.
 const TABS: [(Page, &str, &str); 5] = [
     (General, "General", "slider.horizontal.3"),
     (Machines, "Machines", "desktopcomputer"),
-    (Integrations, "Integrations", "powerplug"),
     (Phone, "Web & Phone", "iphone"),
     (Advanced, "Advanced", "terminal"),
+    (Diagnostics, "Diagnostics", "stethoscope"),
 ];
 #[derive(Clone)]
 enum Action {
@@ -45,6 +49,8 @@ enum Action {
     Install(&'static str, bool),
     SavePort,
     SaveAdvanced,
+    RestoreAdvancedDefaults,
+    Protect,
     ShareAtLaunch,
     Server(server::Action),
     Logs,
@@ -81,13 +87,57 @@ enum Job {
     Installing,
 }
 
+/// Keyed by the configured machine name. Each check gets a token, so a late
+/// result from an earlier check cannot overwrite the current one.
 #[derive(Default, Clone)]
 struct MachineReport {
     data: Value,
     job: Option<Job>,
+    token: u64,
     last_success: Option<Instant>,
     message: String,
     failed: bool,
+}
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+/// Run a child process and capture its stdout in a private file. A limit kills
+/// the child when it expires. No limit waits for the child to finish.
+fn run_with_deadline(
+    cmd: &mut std::process::Command,
+    limit: Option<Duration>,
+) -> Result<(std::process::ExitStatus, String), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut captured = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let stdout = captured.try_clone().map_err(|e| e.to_string())?;
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let until = limit.map(|limit| Instant::now() + limit);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if until.is_some_and(|until| Instant::now() >= until) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "The check timed out after {} seconds. Choose Check Again to retry.",
+                state::CHECK_LIMIT_SECS
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    captured
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    captured
+        .take(8 * 1024 * 1024)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    Ok((status, text))
 }
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -96,7 +146,7 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 impl MachineReport {
-    fn start(&mut self, job: Job, force: bool) -> bool {
+    fn start(&mut self, job: Job, force: bool) -> Option<u64> {
         if self.job.is_some()
             || (!force
                 && !self.failed
@@ -104,12 +154,22 @@ impl MachineReport {
                     .last_success
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(30)))
         {
-            return false;
+            return None;
         }
         self.job = Some(job);
-        true
+        self.token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+        Some(self.token)
     }
-    fn finish(&mut self, result: Result<Value, String>, component: Option<&str>) {
+    /// Apply a result only when its check is still the current one.
+    fn finish(
+        &mut self,
+        token: u64,
+        result: Result<Value, String>,
+        component: Option<&str>,
+    ) -> bool {
+        if self.job.is_none() || token != self.token {
+            return false;
+        }
         self.job = None;
         self.failed = result.is_err();
         self.message = match result {
@@ -136,7 +196,8 @@ impl MachineReport {
                 format!("Showing previous results. {reason}")
             }
             Err(reason) => reason,
-        }
+        };
+        true
     }
     fn can_install(&self) -> bool {
         self.job.is_none() && !self.failed && !self.data.is_null()
@@ -166,6 +227,10 @@ pub(super) struct Window {
     reports: RefCell<HashMap<String, MachineReport>>,
     phone: RefCell<Value>,
     refuse: Cell<bool>,
+    /// When the port was last saved in this app run. `None` until the first save.
+    port_save: Cell<Option<Instant>>,
+    /// True while a refresh chain for Web & Phone is scheduled.
+    live: Cell<bool>,
 }
 impl Window {
     fn new(m: MainThreadMarker) -> Self {
@@ -202,6 +267,8 @@ impl Window {
             reports: Default::default(),
             phone: Default::default(),
             refuse: Cell::new(true),
+            port_save: Cell::new(None),
+            live: Cell::new(false),
         }
     }
     fn current(&self) -> MachineReport {
@@ -224,8 +291,7 @@ impl Window {
             .as_mut()
             .ok_or("Fix the configuration file before editing.")?
             .save(edit)?;
-        self.message
-            .replace("Saved. Changes apply automatically.".into());
+        self.message.replace("Saved.".into());
         Ok(())
     }
     fn machines(&self) -> Vec<(String, String)> {
@@ -256,7 +322,7 @@ impl Controller {
             && w.window.isVisible()
         {
             w.message.replace(error.into());
-            self.draw_settings();
+            self.redraw_keeping_edits();
             true
         } else {
             false
@@ -281,34 +347,81 @@ impl Controller {
         if w.window.isVisible() && (changed || (w.page.get() == Phone && phone_changed)) {
             // AppKit may focus the first text field as soon as the window opens.
             // Never suppress a live server update on account of keyboard focus.
-            let edits = w
-                .fields
-                .borrow()
-                .iter()
-                .map(|(&key, field)| {
-                    let editor = field.currentEditor();
-                    let value = editor
-                        .as_ref()
-                        .map_or_else(|| field.stringValue(), |e| e.string());
-                    // The shared field editor mutates its backing string on focus changes.
-                    (key, value.to_string(), editor.map(|e| e.selectedRange()))
-                })
-                .collect::<Vec<_>>();
-            self.draw_settings();
-            for (key, value, selection) in edits {
-                let Some(field) = w.fields.borrow().get(key).cloned() else {
-                    continue;
-                };
-                let value = ns(&value);
-                field.setStringValue(&value);
-                if let Some(range) = selection
-                    && w.window.makeFirstResponder(Some(&field))
-                    && let Some(editor) = field.currentEditor()
-                {
-                    editor.setString(&value);
-                    editor.setSelectedRange(range);
-                }
+            self.redraw_keeping_edits();
+        }
+    }
+    /// Redraw Settings. Typed text, focus and the selection survive the redraw.
+    pub(super) fn redraw_keeping_edits(&self) {
+        let w = self.prefs();
+        let edits = w
+            .fields
+            .borrow()
+            .iter()
+            .map(|(&key, field)| {
+                let editor = field.currentEditor();
+                let value = editor
+                    .as_ref()
+                    .map_or_else(|| field.stringValue(), |e| e.string());
+                // The shared field editor mutates its backing string on focus changes.
+                (key, value.to_string(), editor.map(|e| e.selectedRange()))
+            })
+            .collect::<Vec<_>>();
+        self.draw_settings();
+        for (key, value, selection) in edits {
+            let Some(field) = w.fields.borrow().get(key).cloned() else {
+                continue;
+            };
+            let value = ns(&value);
+            field.setStringValue(&value);
+            if let Some(range) = selection
+                && w.window.makeFirstResponder(Some(&field))
+                && let Some(editor) = field.currentEditor()
+            {
+                editor.setString(&value);
+                editor.setSelectedRange(range);
             }
+        }
+    }
+    /// Read the listener every few seconds while Web & Phone is open. The chain stops
+    /// when Settings closes or shows another page, so nothing polls in the background.
+    fn keep_phone_live(&self) {
+        if !self.prefs().live.replace(true) {
+            Self::refresh_phone_later();
+        }
+    }
+    fn refresh_phone_later() {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(5));
+            on_main(|c| {
+                let w = c.prefs();
+                if !w.window.isVisible() || w.page.get() != Phone {
+                    w.live.set(false);
+                    return;
+                }
+                c.server_action(server::Action::Inspect);
+                Self::refresh_phone_later();
+            });
+        });
+    }
+    /// After a port save, read the listener again and redraw. The second call
+    /// evaluates the apply deadline even when the listener never answers.
+    fn recheck_port_later(&self) {
+        for (delay, inspect) in [
+            (Duration::from_secs(1), true),
+            (state::PORT_CONFIRM + Duration::from_millis(500), false),
+        ] {
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                on_main(move |c| {
+                    if !c.prefs().window.isVisible() {
+                        return;
+                    }
+                    if inspect {
+                        c.server_action(server::Action::Inspect);
+                    }
+                    c.redraw_keeping_edits();
+                });
+            });
         }
     }
     pub(super) fn present(&self, page: Page) {
@@ -329,13 +442,13 @@ impl Controller {
             && !w
                 .machines()
                 .iter()
-                .any(|(_, target)| target == &*w.machine.borrow())
+                .any(|(name, _)| name == &*w.machine.borrow())
         {
             w.machine.take();
         }
+        // Opening Guided Setup does not complete it. Only Done records completion.
         if page == Welcome {
             w.machine.take();
-            set_flag("onboarded", true);
         }
         if !w.window.isVisible() {
             w.phone.take();
@@ -345,6 +458,9 @@ impl Controller {
         NSApplication::sharedApplication(self.mtm()).activate();
         w.window.makeKeyAndOrderFront(None);
         self.server_action(server::Action::Inspect);
+        if page == Phone {
+            self.keep_phone_live();
+        }
         if matches!(page, Integrations | Diagnostics | Welcome) {
             self.inspect(None, false);
         }
@@ -357,29 +473,38 @@ impl Controller {
     }
     fn inspect(&self, install: Option<(&'static str, bool)>, force: bool) {
         let w = self.prefs();
-        let host = w.machine.borrow().clone();
+        let key = w.machine.borrow().clone();
+        // The key is the configured name. The SSH target is only the transport.
+        let target = if key.is_empty() {
+            String::new()
+        } else {
+            match w.machines().into_iter().find(|(name, _)| *name == key) {
+                Some((_, ssh)) => ssh,
+                None => return,
+            }
+        };
         let job = if install.is_some() {
             Job::Installing
         } else {
             Job::Checking
         };
-        if !w
+        let Some(token) = w
             .reports
             .borrow_mut()
-            .entry(host.clone())
+            .entry(key.clone())
             .or_default()
             .start(job, force)
-        {
+        else {
             return;
-        }
+        };
         self.draw_settings();
         std::thread::spawn(move || {
             let result = (|| -> Result<Value, String> {
                 let mut cmd =
                     std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
                 cmd.args(["setup", "--json"]);
-                if !host.is_empty() {
-                    cmd.args(["--remote", &host]);
+                if !target.is_empty() {
+                    cmd.args(["--remote", &target]);
                 }
                 if let Some((name, migrate)) = install {
                     cmd.args(["--apply", "--component", name]);
@@ -387,27 +512,26 @@ impl Controller {
                         cmd.arg("--migrate");
                     }
                 }
-                let out = cmd
-                    .stdin(std::process::Stdio::null())
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                let data: Value = serde_json::from_slice(&out.stdout)
-                    .map_err(|_| "Unable to read the machine report.")?;
-                if let Some(e) = data["error"].as_str() {
-                    return Err(e.to_owned());
-                }
+                // Only a check has a deadline. An install runs to its end, so it is never cut off.
+                let limit = install
+                    .is_none()
+                    .then(|| Duration::from_secs(state::CHECK_LIMIT_SECS));
+                let (status, text) = run_with_deadline(&mut cmd, limit)?;
+                let data = state::report_from_output(status.success(), &status.to_string(), &text)?;
                 Ok(data)
             })();
             on_main(move |c| {
                 let w = c.prefs();
                 {
                     let mut reports = w.reports.borrow_mut();
-                    let Some(report) = reports.get_mut(&host) else {
+                    let Some(report) = reports.get_mut(&key) else {
                         return;
                     };
-                    report.finish(result, install.map(|v| v.0));
+                    if !report.finish(token, result, install.map(|v| v.0)) {
+                        return;
+                    }
                 }
-                if host == *w.machine.borrow() && w.page.get().uses_report() && w.window.isVisible()
+                if key == *w.machine.borrow() && w.page.get().uses_report() && w.window.isVisible()
                 {
                     c.draw_settings();
                 }
@@ -423,14 +547,10 @@ impl Controller {
                 self.present(page);
                 return;
             }
-            if matches!(action, Action::Flag("refuse")) {
-                w.refuse.set(!w.refuse.get());
-                return;
-            }
             if let Err(message) = self.perform_setting(action, sender) {
                 w.message.replace(message);
             }
-            self.draw_settings();
+            self.redraw_keeping_edits();
         }
     }
     fn perform_setting(&self, action: Action, sender: &NSControl) -> Result<(), String> {
@@ -442,6 +562,22 @@ impl Controller {
                 w.window.close();
             }
             Action::Login => login::toggle()?,
+            Action::Protect => {
+                // Weakening the guard needs confirmation. The change saves at once, not with Apply Changes.
+                let next = !w.refuse.get();
+                if !next
+                    && !confirm(
+                        self.mtm(),
+                        "Allow remote input during confirmations?",
+                        "A remote device could answer a pending permission or confirmation prompt. Keep protection on unless you need this.",
+                        "Allow Input",
+                    )
+                {
+                    return Ok(());
+                }
+                w.save(Edit::RefuseOnPrompt(next))?;
+                w.refuse.set(next);
+            }
 
             Action::Flag(key) => {
                 set_flag(key, !flag(key));
@@ -463,11 +599,13 @@ impl Controller {
                     "Remove",
                 ) {
                     w.save(Edit::Remove(&name))?;
+                    // Drop the report, so a check still running for this name cannot apply here.
+                    w.reports.borrow_mut().remove(&name);
                     w.machine.take();
                 }
             }
-            Action::Test(host) => {
-                w.machine.replace(host);
+            Action::Test(name) => {
+                w.machine.replace(name);
                 w.page.set(Integrations);
                 self.inspect(None, true);
             }
@@ -479,12 +617,12 @@ impl Controller {
                 } else {
                     return Err("Choose a machine.".into());
                 };
-                let target = w
+                let key = w
                     .machines()
                     .get(index.wrapping_sub(1) as usize)
-                    .map(|v| v.1.clone())
+                    .map(|v| v.0.clone())
                     .unwrap_or_default();
-                w.machine.replace(target);
+                w.machine.replace(key);
                 self.inspect(None, false);
             }
             Action::Inspect => self.inspect(None, true),
@@ -535,15 +673,37 @@ impl Controller {
                     .filter(|p| *p > 0)
                     .ok_or("Enter a port between 1 and 65535.")?;
                 w.save(Edit::Port(port))?;
+                // The listener reports the port later. The stage shows that wait, not a success message.
+                w.message.borrow_mut().clear();
+                w.port_save.set(Some(Instant::now()));
+                self.recheck_port_later();
             }
             Action::SaveAdvanced => w.save(Edit::Advanced {
                 discovery: w
                     .text("discovery")
                     .parse()
-                    .map_err(|_| "Enter discovery seconds.")?,
-                idle: w.text("idle").parse().map_err(|_| "Enter idle seconds.")?,
+                    .map_err(|_| "Enter discovery seconds, at least 0.1.")?,
+                idle: w
+                    .text("idle")
+                    .parse()
+                    .map_err(|_| "Enter idle seconds, at least 0.5.")?,
                 refuse: w.refuse.get(),
             })?,
+            Action::RestoreAdvancedDefaults => {
+                let defaults = rc_troll_config::Config::default().agents;
+                w.save(Edit::Advanced {
+                    discovery: defaults.discovery_ttl,
+                    idle: defaults.transcript_idle_interval,
+                    refuse: w.refuse.get(),
+                })?;
+                // The fields keep typed text across redraws, so the defaults go into them here.
+                if let Some(field) = w.fields.borrow().get("discovery") {
+                    field.setStringValue(&ns(&defaults.discovery_ttl.to_string()));
+                }
+                if let Some(field) = w.fields.borrow().get("idle") {
+                    field.setStringValue(&ns(&defaults.transcript_idle_interval.to_string()));
+                }
+            }
             Action::ShareAtLaunch => {
                 let on = w
                     .editor
@@ -553,13 +713,8 @@ impl Controller {
                 w.save(Edit::ShareOnStart(!on))?;
             }
             Action::Server(action) => {
-                if matches!(action, server::Action::Phone(PhoneAction::Rotate))
-                    && !confirm(
-                        self.mtm(),
-                        "Replace the pairing code?",
-                        "Existing devices must pair again.",
-                        "Replace",
-                    )
+                if let Some(prompt) = state::prompt_for(&action)
+                    && !confirm(self.mtm(), prompt.title, prompt.body, prompt.button)
                 {
                     return Ok(());
                 }
@@ -570,6 +725,24 @@ impl Controller {
         }
         Ok(())
     }
+}
+
+/// Write the content view as a TIFF when the harness has an output folder.
+fn write_check_image(view: &NSView, filename: &str) {
+    let Some(output) = std::env::var_os("RC_TROLL_CHECK_IMAGES") else {
+        return;
+    };
+    let path = std::path::Path::new(&output).join(format!("{filename}.tiff"));
+    let bitmap = view
+        .bitmapImageRepForCachingDisplayInRect(view.bounds())
+        .unwrap();
+    view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
+    assert!(
+        bitmap
+            .TIFFRepresentation()
+            .unwrap()
+            .writeToFile_atomically(&ns(&path.to_string_lossy()), true)
+    );
 }
 
 /// Invoked by the isolated AppKit harness. Use fixture data only, including
@@ -598,11 +771,20 @@ pub(super) fn check(c: &Controller) {
         )
     };
     update(server::Status::Off);
-    w.reports
+    let token = w
+        .reports
         .borrow_mut()
         .entry(String::new())
         .or_default()
-        .finish(Ok(data), None);
+        .start(Job::Checking, true)
+        .expect("fixture check");
+    assert!(
+        w.reports
+            .borrow_mut()
+            .entry(String::new())
+            .or_default()
+            .finish(token, Ok(data), None)
+    );
     for (page, filename) in [
         (General, "General"),
         (Advanced, "Advanced"),
@@ -691,19 +873,46 @@ pub(super) fn check(c: &Controller) {
         let view = w.window.contentView().expect("settings content");
         view.layoutSubtreeIfNeeded();
         assert!(w.actions.borrow().len() > 5);
-        if let Some(output) = std::env::var_os("RC_TROLL_CHECK_IMAGES") {
-            let path = std::path::Path::new(&output).join(format!("{filename}.tiff"));
-            let bitmap = view
-                .bitmapImageRepForCachingDisplayInRect(view.bounds())
-                .unwrap();
-            view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
-            assert!(
-                bitmap
-                    .TIFFRepresentation()
-                    .unwrap()
-                    .writeToFile_atomically(&ns(&path.to_string_lossy()), true)
-            );
-        }
+        write_check_image(&view, filename);
+    }
+    // Web & Phone with a live code, without one, and with remote access off.
+    // The server state is fixture data.
+    for (filename, running, pair_state) in [
+        ("PhoneLive", true, "live"),
+        ("PhoneNoCode", true, "none"),
+        ("PhoneStopped", false, "none"),
+    ] {
+        let uri = if pair_state == "live" {
+            "remote-come-troll://pair?v=3&ticket=127.0.0.1:8787&port=8787&code=FIXTURE&expires=0"
+        } else {
+            ""
+        };
+        let expires_ms = (now() as u64 + 540) * 1000;
+        let devices = if running {
+            serde_json::json!([
+                {"id":"a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718","state":"connected","active":true,"seen":0,"enrolled":true},
+                {"id":"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0","state":"paired","active":false,"seen":3600,"enrolled":true},
+                {"id":"9999888877776666555544443333222211110000aaaabbbbccccddddeeeeffff","state":"revoked","active":false,"seen":0,"enrolled":false}
+            ])
+        } else {
+            serde_json::json!([
+                {"id":"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0","state":"paired","active":false,"seen":3600,"enrolled":true},
+                {"id":"5566778899aabbccddeeff00112233445566778899aabbccddeeff0011223344","state":"seen","active":false,"seen":45,"enrolled":false}
+            ])
+        };
+        *w.phone.borrow_mut() = serde_json::json!({
+            "running": running,
+            "pairState": pair_state,
+            "pairUri": uri,
+            "pairExpires": if pair_state == "live" { expires_ms } else { 0 },
+            "pairTtlSeconds": 600,
+            "devices": devices
+        });
+        w.page.set(Phone);
+        c.draw_settings();
+        let view = w.window.contentView().expect("settings content");
+        view.layoutSubtreeIfNeeded();
+        write_check_image(&view, filename);
     }
     // Simulate two checks in flight. Switching hosts and opening details
     // must remain possible, without contacting real machines from the harness.
@@ -726,6 +935,7 @@ pub(super) fn check(c: &Controller) {
                 .entry(machine.into())
                 .or_default()
                 .start(Job::Checking, true)
+                .is_some()
         );
     }
     c.draw_settings();
@@ -773,17 +983,29 @@ mod tests {
     #[test]
     fn checking_keeps_last_report_and_coalesces_navigation() {
         let mut report = MachineReport::default();
-        assert!(report.start(Job::Checking, false));
-        assert!(!report.start(Job::Checking, true));
-        report.finish(Ok(serde_json::json!({"runtime":true})), None);
-        assert!(!report.start(Job::Checking, false));
-        assert!(report.start(Job::Checking, true));
+        let first = report.start(Job::Checking, false).unwrap();
+        assert!(report.start(Job::Checking, true).is_none());
+        assert!(report.finish(first, Ok(serde_json::json!({"runtime":true})), None));
+        assert!(report.start(Job::Checking, false).is_none());
+        let second = report.start(Job::Checking, true).unwrap();
         assert_eq!(report.data["runtime"], true);
         assert!(!report.can_install());
-        report.finish(Err("SSH timed out".into()), None);
+        assert!(report.finish(second, Err("SSH timed out".into()), None));
         assert_eq!(report.data["runtime"], true);
         assert!(!report.can_install());
         assert!(report.footer("office").contains("previous results"));
-        assert!(report.start(Job::Checking, false));
+        assert!(report.start(Job::Checking, false).is_some());
+    }
+    #[test]
+    fn an_obsolete_result_cannot_overwrite_a_newer_check() {
+        let mut report = MachineReport::default();
+        let old = report.start(Job::Checking, true).unwrap();
+        assert!(report.finish(old, Ok(serde_json::json!({"runtime":true})), None));
+        let newer = report.start(Job::Checking, true).unwrap();
+        assert!(!report.finish(old, Ok(serde_json::json!({"runtime":false})), None));
+        assert_eq!(report.data["runtime"], true);
+        assert!(report.job.is_some());
+        assert!(report.finish(newer, Ok(serde_json::json!({"runtime":false})), None));
+        assert_eq!(report.data["runtime"], false);
     }
 }

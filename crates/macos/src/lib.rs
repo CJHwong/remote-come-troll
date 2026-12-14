@@ -277,6 +277,7 @@ impl Controller {
             Status::External => "External server",
             Status::Occupied => "Port in use",
             Status::Off => "Server stopped",
+            Status::Unavailable => "Server not responding",
         };
         add("Remote Come Troll", None, "", "");
         add(&format!("{label}  ·  {address}"), None, "", "circle.fill");

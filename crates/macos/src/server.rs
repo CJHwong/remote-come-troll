@@ -17,6 +17,8 @@ pub(super) enum Status {
     Owned,
     External,
     Occupied,
+    /// The listener did not answer in time. This is not the same as Off.
+    Unavailable,
 }
 
 /// One reading of the live listener shared by the menu and Settings.
@@ -166,6 +168,14 @@ impl Server {
         let body = match self.get("/api/health") {
             Ok(body) => body,
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Status::Off,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Status::Unavailable;
+            }
             Err(_) => return Status::Occupied,
         };
         let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) else {
@@ -231,6 +241,9 @@ impl Server {
             Status::External | Status::Owned => return Ok(()),
             Status::Occupied => {
                 return Err(format!("Another service is using {}.", self.authority()));
+            }
+            Status::Unavailable => {
+                return Err("The web server did not answer. Try again.".into());
             }
             Status::Off => (),
         }
@@ -367,6 +380,8 @@ pub(super) enum Action {
     Status,
     Inspect,
     Phone(rc_troll_server::PhoneAction),
+    /// Revoke one device by its full key, or every device when the key is `None`.
+    Revoke(Option<String>),
     Start,
     Stop,
     Open,
@@ -392,6 +407,7 @@ impl Control {
                         Action::Inspect
                             | Action::Restore
                             | Action::Phone(_)
+                            | Action::Revoke(_)
                             | Action::Start
                             | Action::Stop
                             | Action::Address(_)
@@ -403,6 +419,16 @@ impl Control {
                             .as_ref()
                             .ok_or_else(|| "Start this app’s web server first.".to_owned())
                             .and_then(|l| server.desktop.phone(l, action).map(|_| ())),
+                        Action::Revoke(peer) => server
+                            .listener
+                            .as_ref()
+                            .ok_or_else(|| "Start this app’s web server first.".to_owned())
+                            .and_then(|l| {
+                                server
+                                    .desktop
+                                    .revoke_devices(l, peer.as_deref())
+                                    .map(|_| ())
+                            }),
                         Action::Status => server.status().map(|status| {
                             let snapshot = Snapshot {
                                 status,
