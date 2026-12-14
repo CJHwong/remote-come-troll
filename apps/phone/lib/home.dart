@@ -70,12 +70,7 @@ class _HomePageState extends State<HomePage> {
       _detail = '';
     });
     try {
-      String? token;
-      try {
-        token = await _storage.read(key: _tokenKey);
-      } on Object {
-        token = null;
-      }
+      var token = await _storedToken(pairing);
       await _pipe.start(
         pairing.ticket,
         pairing.port,
@@ -91,7 +86,10 @@ class _HomePageState extends State<HomePage> {
       final enrolled = await _pipe.enrolledToken();
       var saved = pairing;
       if (enrolled != null) {
-        await _storage.write(key: _tokenKey, value: enrolled);
+        await _storage.write(
+          key: _tokenKey,
+          value: DeviceToken.encode(pairing.ticket, enrolled),
+        );
         token = enrolled;
         // The pairing code is single-use. Keep the way back, not the code.
         await _storage.write(key: _key, value: pairing.toStoredUri());
@@ -156,13 +154,19 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _restart(Pairing pairing) async {
-    String? token;
+  /// The token for this computer only. A token issued for another ticket
+  /// stays in storage and is never sent here.
+  Future<String?> _storedToken(Pairing pairing) async {
     try {
-      token = await _storage.read(key: _tokenKey);
+      final raw = await _storage.read(key: _tokenKey);
+      return DeviceToken.forTicket(raw, pairing.ticket);
     } on Object {
-      token = null;
+      return null;
     }
+  }
+
+  Future<void> _restart(Pairing pairing) async {
+    final token = await _storedToken(pairing);
     await _pipe.start(
       pairing.ticket,
       pairing.port,
