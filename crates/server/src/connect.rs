@@ -700,11 +700,20 @@ impl Connect {
     /// loses access even when the pipe fails to start. Returns the denied count.
     pub(crate) fn reconcile_configured(&self) -> std::result::Result<usize, String> {
         let outcome = self.trust.reconcile_configured(&self.configured);
-        let written = self
-            .devices
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .write_allow();
+        // Only a denial changes the allowlist. A start with no denial leaves the
+        // file alone. A failed save still rewrites it, because the denial holds in memory.
+        let rewrite = match &outcome {
+            Ok(dropped) => !dropped.is_empty(),
+            Err(_) => true,
+        };
+        let written = if rewrite {
+            self.devices
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .write_allow()
+        } else {
+            Ok(())
+        };
         let dropped = outcome?;
         written?;
         if !dropped.is_empty() {
@@ -778,6 +787,25 @@ mod tests {
         assert!(trust.revoked_peers().contains(&peer));
         let allowed = fs::read_to_string(dir.path().join("connect-allow.txt")).unwrap();
         assert!(!allowed.contains(&peer), "{allowed}");
+    }
+
+    /// A start that drops no key leaves the allowlist file untouched. The pipe
+    /// reads that file while it runs, so an unneeded rewrite is a live change.
+    #[test]
+    fn a_start_without_a_dropped_key_leaves_the_allowlist_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = dir.path().into();
+        let file = dir.path().join("connect-allow.txt");
+        fs::write(&file, "sentinel\n").unwrap();
+        let trust = Arc::new(Trust::open(dir.path()).unwrap());
+        assert_eq!(
+            Connect::new(&config, true, trust)
+                .reconcile_configured()
+                .unwrap(),
+            0
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "sentinel\n");
     }
 
     fn connect(root: &Path) -> Connect {
