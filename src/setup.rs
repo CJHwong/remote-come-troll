@@ -465,10 +465,14 @@ fn install_targets(profiles: &[PathBuf], agent: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+// The hook events Codex registers from the plugin's hooks.json. The file lists 12 keys, but
+// Codex does not register Notification or StopFailure, so 10 is the expected count.
+const CODEX_HOOK_EVENTS: usize = 10;
+
 // The Codex client must see every expected event and trust its current
 // command. An absent, partial, or stale review cannot retire a working source.
 fn replacement_ready(reviews: Option<(usize, usize)>) -> bool {
-    matches!(reviews,Some((trusted,total)) if total==10 && trusted==total)
+    matches!(reviews, Some((trusted, total)) if total == CODEX_HOOK_EVENTS && trusted == total)
 }
 
 fn install_agent(
@@ -690,8 +694,8 @@ fn inventory(home: &Path, state: &Path, exe: &[u8]) -> Value {
                 }
                 if agent == "codex" && row["current"] == true && row["legacy"].is_string() {
                     row["migration"] = if row["enabled"] == true
-                        && row["reviewed"] == 10
-                        && row["hookCount"] == 10
+                        && row["reviewed"] == CODEX_HOOK_EVENTS
+                        && row["hookCount"] == CODEX_HOOK_EVENTS
                     {
                         json!("ready")
                     } else {

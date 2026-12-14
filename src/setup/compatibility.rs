@@ -201,8 +201,8 @@ fn reviewed(data: &Value) -> bool {
             && rows.iter().all(|r| {
                 r["enabled"] == true
                     && r["current"] == true
-                    && r["reviewed"] == 10
-                    && r["hookCount"] == 10
+                    && r["reviewed"] == CODEX_HOOK_EVENTS
+                    && r["hookCount"] == CODEX_HOOK_EVENTS
                     && r["legacy"].is_null()
             })
     })
@@ -307,6 +307,10 @@ mod tests {
         assert!(reviewed(&report));
         report["codex"]["profiles"][0]["reviewed"] = json!(9);
         assert!(!reviewed(&report));
+        // A partial install reports fewer events. It must not count as the full set.
+        report["codex"]["profiles"][0]["reviewed"] = json!(8);
+        report["codex"]["profiles"][0]["hookCount"] = json!(8);
+        assert!(!reviewed(&report), "a partial install counted as reviewed");
     }
 
     #[test]
