@@ -126,6 +126,18 @@ Enrolled device keys stay enrolled; they need the new ticket.
 Every `/api/` route except `/api/health` and `POST /api/auth` requires a
 session cookie or a bearer token. The check fails closed.
 
+A bearer token is the owner token or a device token. A launch code opens one
+owner session at `POST /api/auth` and is used up there. A request that sends a
+launch code as a bearer token is refused, and the code stays unused.
+
+Failed launch codes are counted per server. After twenty failures in a minute,
+`POST /api/auth` answers 429 for every wrong code. A valid owner or device token
+is never throttled, so the owner can still sign in during a flood of wrong codes.
+
+Enrollment has no rate limit. A pairing code is 128 random bits, expires after
+ten minutes, and works once. A wrong code writes nothing to the audit log and
+changes nothing, so guessing is not feasible and is accepted.
+
 Before a credential is considered, the server rejects:
 
 - a Host header that is not `127.0.0.1`, `localhost`, or `[::1]`
