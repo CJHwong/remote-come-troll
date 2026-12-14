@@ -24,6 +24,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   static const _storage = FlutterSecureStorage();
   static const _key = 'pairing';
+  static const _tokenKey = 'device_token';
 
   late final DumbpipeTransport _dumbpipe = DumbpipeTransport();
   int _connectionVersion = 0;
@@ -69,15 +70,42 @@ class _HomePageState extends State<HomePage> {
       _detail = '';
     });
     try {
-      await _pipe.start(pairing.ticket, pairing.port);
+      String? token;
+      try {
+        token = await _storage.read(key: _tokenKey);
+      } on Object {
+        token = null;
+      }
+      await _pipe.start(
+        pairing.ticket,
+        pairing.port,
+        token: token,
+        code: pairing.code,
+      );
       if (!_current(version)) return;
       final reachable =
           await (widget.probe?.call(pairing.port) ??
               waitForPage(pairing.port, current: () => _current(version)));
       if (!_current(version)) return;
       if (!reachable) throw StateError('The page did not answer.');
+      final enrolled = await _pipe.enrolledToken();
+      var saved = pairing;
+      if (enrolled != null) {
+        await _storage.write(key: _tokenKey, value: enrolled);
+        token = enrolled;
+        // The pairing code is single-use. Keep the way back, not the code.
+        await _storage.write(key: _key, value: pairing.toStoredUri());
+        saved = Pairing.parse(pairing.toStoredUri()) ?? pairing;
+        if (mounted) setState(() => _pairing = saved);
+      }
+      if (token == null) {
+        throw StateError(
+          'The computer did not issue a device token. Scan a new code.',
+        );
+      }
+      if (!_current(version)) return;
       setState(() => _connected = true);
-      if (open) await _pushBrowser(pairing);
+      if (open) await _pushBrowser(saved, token);
     } on TransportError catch (error) {
       if (!_current(version)) return;
       await _pipe.stop();
@@ -106,13 +134,14 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _pushBrowser(Pairing pairing) async {
+  Future<void> _pushBrowser(Pairing pairing, String? token) async {
     if (!mounted) return;
     final action = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (_) => BrowserPage(
           port: pairing.port,
-          restart: () => _pipe.start(pairing.ticket, pairing.port),
+          token: token,
+          restart: () => _restart(pairing),
           pairingUri: pairing.toUri(),
         ),
       ),
@@ -125,6 +154,21 @@ class _HomePageState extends State<HomePage> {
     } else if (action == 'offline' || action == null) {
       await _lost();
     }
+  }
+
+  Future<void> _restart(Pairing pairing) async {
+    String? token;
+    try {
+      token = await _storage.read(key: _tokenKey);
+    } on Object {
+      token = null;
+    }
+    await _pipe.start(
+      pairing.ticket,
+      pairing.port,
+      token: token,
+      code: pairing.code,
+    );
   }
 
   Future<void> _lost() async {
@@ -216,6 +260,7 @@ class _HomePageState extends State<HomePage> {
     });
     await _pipe.stop();
     await _storage.delete(key: _key);
+    await _storage.delete(key: _tokenKey);
   }
 
   @override

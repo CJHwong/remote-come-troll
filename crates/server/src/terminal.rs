@@ -13,6 +13,7 @@ use std::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -34,10 +35,34 @@ pub struct Pane {
 #[derive(Debug, Clone, Default)]
 pub struct Proc {
     pub started: String,
+    /// Process start as a Unix second, derived from `ps -o etime=`. It is the
+    /// second identity that makes PID reuse visible.
+    pub start_epoch: Option<i64>,
     pub pid: i32,
     pub ppid: i32,
     pub stat: String,
     pub comm: String,
+}
+
+/// Parse BSD `etime`: `[[dd-]hh:]mm:ss`.
+fn elapsed_seconds(text: &str) -> Option<i64> {
+    let (days, clock) = match text.split_once('-') {
+        Some((days, clock)) => (days.parse::<i64>().ok()?, clock),
+        None => (0, text),
+    };
+    let parts: Vec<i64> = clock
+        .split(':')
+        .map(|part| part.parse::<i64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [minutes, seconds] => (0, *minutes, *seconds),
+        [hours, minutes, seconds] => (*hours, *minutes, *seconds),
+        _ => return None,
+    };
+    if minutes >= 60 || seconds >= 60 {
+        return None;
+    }
+    Some(days * 86_400 + hours * 3_600 + minutes * 60 + seconds)
 }
 
 fn tmux_error(message: impl Into<String>) -> ApiError {
@@ -45,6 +70,29 @@ fn tmux_error(message: impl Into<String>) -> ApiError {
 }
 fn stale(message: &str) -> ApiError {
     ApiError::new(409, "stale", message)
+}
+/// The text reached the draft, but the final check or the Enter did not
+/// complete. Never retry this automatically.
+fn unconfirmed(source: ApiError) -> ApiError {
+    let mut error = ApiError::new(
+        502,
+        "unconfirmed",
+        "The message is in the terminal draft but was not sent. Review the terminal.",
+    );
+    error.detail = source.code;
+    error
+}
+/// Cached discovery may be shown, but it cannot authorize a live terminal
+/// operation. The host must have answered the latest probe.
+fn live(session: &Session) -> Result<(), ApiError> {
+    if session.connection == "offline" {
+        return Err(ApiError::new(
+            409,
+            "offline",
+            "This session's host is offline. Live terminal actions are disabled.",
+        ));
+    }
+    Ok(())
 }
 
 async fn tmux(
@@ -100,7 +148,7 @@ pub async fn list_panes(host: &Host, binary: &str) -> Result<HashMap<String, Pan
 pub async fn process_table(host: &Host) -> Result<HashMap<i32, Proc>, String> {
     let ps = host
         .run(
-            &["ps", "-ax", "-o", "pid=,ppid=,stat=,lstart=,comm="],
+            &["ps", "-ax", "-o", "pid=,ppid=,stat=,lstart=,etime=,comm="],
             None,
             10,
         )
@@ -111,15 +159,25 @@ pub async fn process_table(host: &Host) -> Result<HashMap<i32, Proc>, String> {
             String::from_utf8_lossy(&ps.stderr).trim()
         ));
     }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or_default();
     Ok(String::from_utf8_lossy(&ps.stdout)
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            let ppid = fields.next()?.parse().ok()?;
+            let stat = fields.next()?.into();
+            let started = fields.by_ref().take(5).collect::<Vec<_>>().join(" ");
+            let elapsed = elapsed_seconds(fields.next()?)?;
             let proc = Proc {
-                pid: fields.next()?.parse().ok()?,
-                ppid: fields.next()?.parse().ok()?,
-                stat: fields.next()?.into(),
-                started: fields.by_ref().take(5).collect::<Vec<_>>().join(" "),
+                started,
+                start_epoch: Some(now.saturating_sub(elapsed)),
+                pid,
+                ppid,
+                stat,
                 comm: fields.collect::<Vec<_>>().join(" "),
             };
             Some((proc.pid, proc))
@@ -146,21 +204,43 @@ pub fn is_descendant(table: &HashMap<i32, Proc>, mut pid: i32, ancestor: i32) ->
     false
 }
 
+fn unix_seconds(value: i64) -> i64 {
+    if value > 10_000_000_000 {
+        value / 1000
+    } else {
+        value
+    }
+}
+
 fn checked_owner(
     pane: &str,
     agent_pid: i32,
+    started_at: Option<i64>,
     panes: &HashMap<String, Pane>,
     procs: &HashMap<i32, Proc>,
 ) -> Result<(), ApiError> {
     let pane = panes
         .get(pane)
         .ok_or_else(|| stale("the tmux pane is gone"))?;
-    if procs
-        .get(&agent_pid)
-        .is_none_or(|p| p.stat.starts_with('Z'))
-        || !is_descendant(procs, agent_pid, pane.pane_pid)
-    {
+    let Some(agent) = procs.get(&agent_pid) else {
         return Err(stale("the pane no longer holds this agent"));
+    };
+    if agent.stat.starts_with('Z') || !is_descendant(procs, agent_pid, pane.pane_pid) {
+        return Err(stale("the pane no longer holds this agent"));
+    }
+    // A recorded start time turns a recycled PID into a different identity.
+    // Discovery times are milliseconds; process times are seconds. Allow two
+    // minutes for clock and registry rounding.
+    if let Some(started_at) = started_at {
+        let expected = unix_seconds(started_at);
+        if agent
+            .start_epoch
+            .is_none_or(|actual| (actual - expected).abs() > 120)
+        {
+            return Err(stale(
+                "the agent process is not the one this session started",
+            ));
+        }
     }
     Ok(())
 }
@@ -170,10 +250,11 @@ async fn verify_owner(
     binary: &str,
     pane: &str,
     agent_pid: i32,
+    started_at: Option<i64>,
 ) -> Result<(), ApiError> {
     let (panes, procs) =
         tokio::try_join!(list_panes(host, binary), process_table(host)).map_err(tmux_error)?;
-    checked_owner(pane, agent_pid, &panes, &procs)
+    checked_owner(pane, agent_pid, started_at, &panes, &procs)
 }
 
 fn destination<'a>(config: &'a Config, session: &Session) -> Result<(Host, &'a str), ApiError> {
@@ -251,7 +332,16 @@ async fn lock_pane(host: &str, pane: &str) -> OwnedMutexGuard<()> {
 enum InputMode {
     Typed,
     Pasted,
+    /// A finished message: paste it, then press Enter.
     Message,
+    /// A message paste without Enter, so the target can be checked once more
+    /// before the Enter answers whatever is on screen.
+    MessageDraft,
+}
+impl InputMode {
+    fn message(self) -> bool {
+        matches!(self, InputMode::Message | InputMode::MessageDraft)
+    }
 }
 
 async fn write_text(
@@ -280,7 +370,7 @@ async fn write_text(
     if mode != InputMode::Typed {
         args.push("-p");
     }
-    if mode != InputMode::Message {
+    if !mode.message() {
         args.push("-r");
     }
     args.extend(["-d", "-b", &buffer, "-t", pane]);
@@ -290,7 +380,7 @@ async fn write_text(
         let unsupported = first.contains("unknown flag")
             || first.contains("unknown option")
             || first.contains("usage:");
-        let result = if mode == InputMode::Message && !text.contains('\n') && unsupported {
+        let result = if mode.message() && !text.contains('\n') && unsupported {
             tmux(
                 host,
                 binary,
@@ -307,10 +397,15 @@ async fn write_text(
         }
     }
     if mode == InputMode::Message {
-        tmux(host, binary, &["send-keys", "-t", pane, "Enter"], None)
-            .await
-            .map_err(tmux_error)?;
+        press_enter(host, binary, pane).await?;
     }
+    Ok(())
+}
+
+async fn press_enter(host: &Host, binary: &str, pane: &str) -> Result<(), ApiError> {
+    tmux(host, binary, &["send-keys", "-t", pane, "Enter"], None)
+        .await
+        .map_err(tmux_error)?;
     Ok(())
 }
 
@@ -451,11 +546,21 @@ pub async fn send(
     if text.trim().is_empty() && parts.is_empty() {
         return Err(ApiError::new(400, "empty", "the message is empty"));
     }
+    // Ordinary agent text must not carry terminal escapes. Newlines, carriage
+    // returns and tabs stay because messages and code blocks use them.
+    if parts.is_empty() && !valid_input(text, InputMode::Pasted) {
+        return Err(ApiError::new(
+            400,
+            "message",
+            "The message contains an unsupported control character.",
+        ));
+    }
     check_parts(&parts, text, config.safety.max_message_bytes)?;
     let session = discovery
         .find(id, false)
         .await
         .ok_or_else(|| stale("this session is no longer live"))?;
+    live(&session)?;
     if expected_host.is_some_and(|host| host != session.host) {
         return Err(stale("The selected session moved to another host."));
     }
@@ -478,7 +583,15 @@ pub async fn send(
     let _guard = lock_pane(&session.host, pane).await;
     check_message(config, discovery, &session, &host, binary, text).await?;
     if parts.is_empty() {
-        write_text(&host, binary, pane, text, InputMode::Message).await?;
+        // Paste first, then check once more before Enter. The second check
+        // catches a dialog that opened while the paste crossed the transport.
+        write_text(&host, binary, pane, text, InputMode::MessageDraft).await?;
+        if let Err(error) = check_message(config, discovery, &session, &host, binary, text).await {
+            return Err(unconfirmed(error));
+        }
+        press_enter(&host, binary, pane)
+            .await
+            .map_err(unconfirmed)?;
     } else {
         let mut pastes = Vec::with_capacity(parts.len());
         let mut uploaded = false;
@@ -496,7 +609,10 @@ pub async fn send(
         if uploaded {
             check_message(config, discovery, &session, &host, binary, text).await?;
         }
-        paste_message(&host, binary, pane, &pastes, text).await?;
+        paste_message(
+            config, discovery, &session, &host, binary, pane, &pastes, text,
+        )
+        .await?;
     }
     Ok(json!({"ok":true}))
 }
@@ -511,7 +627,7 @@ async fn check_message(
 ) -> Result<(), ApiError> {
     let pane = &session.pane_id;
     validate_send(config, discovery, session, text).await?;
-    verify_owner(host, binary, pane, session.agent_pid).await?;
+    verify_owner(host, binary, pane, session.agent_pid, session.started_at).await?;
     if config.safety.refuse_on_prompt {
         let screen = capture(host, binary, pane, false).await?;
         if let Some(marker) = prompt(config, &screen) {
@@ -582,7 +698,11 @@ async fn stage_image(
     Ok(raw.into())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn paste_message(
+    config: &Config,
+    discovery: &Discovery,
+    session: &Session,
     host: &Host,
     binary: &str,
     pane: &str,
@@ -608,9 +728,12 @@ async fn paste_message(
             .await
             .map_err(|_| partial())?;
     }
-    tmux(host, binary, &["send-keys", "-t", pane, "Enter"], None)
-        .await
-        .map_err(|_| partial())?;
+    // The pastes can take seconds. Check the agent, pane, thread and prompt
+    // once more before the Enter that would answer a dialog.
+    if let Err(error) = check_message(config, discovery, session, host, binary, text).await {
+        return Err(unconfirmed(error));
+    }
+    press_enter(host, binary, pane).await.map_err(unconfirmed)?;
     Ok(())
 }
 
@@ -678,12 +801,20 @@ async fn resolve_terminal<'a>(
         .find(id, false)
         .await
         .ok_or_else(|| stale("this session is no longer live"))?;
+    live(&session)?;
     if expected.is_some_and(|(host, pane)| host != session.host || pane != session.pane_id) {
         return Err(stale("The selected terminal changed. Reopen Terminal."));
     }
     let guard = lock_pane(&session.host, &session.pane_id).await;
     let (host, binary) = destination(config, &session)?;
-    verify_owner(&host, binary, &session.pane_id, session.agent_pid).await?;
+    verify_owner(
+        &host,
+        binary,
+        &session.pane_id,
+        session.agent_pid,
+        session.started_at,
+    )
+    .await?;
     Ok(TerminalTarget {
         host,
         binary,
@@ -766,11 +897,20 @@ pub async fn input(
     Ok(json!({"ok":true}))
 }
 
-pub async fn screen(config: &Config, discovery: &Discovery, id: &str) -> Result<Value, ApiError> {
+pub async fn screen(
+    config: &Config,
+    discovery: &Discovery,
+    id: &str,
+    expected_host: Option<&str>,
+) -> Result<Value, ApiError> {
     let session = discovery
         .find(id, false)
         .await
         .ok_or_else(|| ApiError::new(404, "stale", "this session is no longer live"))?;
+    live(&session)?;
+    if expected_host.is_some_and(|host| !host.is_empty() && host != session.host) {
+        return Err(stale("The selected session moved to another host."));
+    }
     let (host, binary) = destination(config, &session)?;
     let text = capture(&host, binary, &session.pane_id, true).await?;
     let marker = prompt(config, &text).unwrap_or_default();
@@ -832,6 +972,57 @@ mod tests {
         path::PathBuf,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn process_elapsed_formats_are_parsed() {
+        assert_eq!(elapsed_seconds("05:06"), Some(306));
+        assert_eq!(elapsed_seconds("01:02:03"), Some(3_723));
+        assert_eq!(
+            elapsed_seconds("2-03:04:05"),
+            Some(2 * 86_400 + 3 * 3_600 + 4 * 60 + 5)
+        );
+        assert_eq!(elapsed_seconds("bad"), None);
+        assert_eq!(elapsed_seconds("01:99"), None);
+        assert_eq!(elapsed_seconds("1-2-3"), None);
+    }
+
+    #[test]
+    fn a_recycled_process_start_is_a_different_terminal_target() {
+        let panes = HashMap::from([(
+            "%1".into(),
+            Pane {
+                pane_id: "%1".into(),
+                pane_pid: 100,
+                ..Default::default()
+            },
+        )]);
+        let procs = HashMap::from([(
+            200,
+            Proc {
+                pid: 200,
+                ppid: 100,
+                stat: "S".into(),
+                start_epoch: Some(1_000_000),
+                ..Default::default()
+            },
+        )]);
+        checked_owner("%1", 200, Some(1_000_000), &panes, &procs).unwrap();
+        // The registry reports milliseconds. A PID reused after the recorded
+        // start is not the process the session owns.
+        assert_eq!(
+            checked_owner("%1", 200, Some(99_000_000_000), &panes, &procs)
+                .unwrap_err()
+                .code,
+            "stale"
+        );
+        assert_eq!(
+            checked_owner("%1", 200, Some(1_000_000_000), &panes, &procs)
+                .unwrap_err()
+                .code,
+            "stale"
+        );
+        assert!(checked_owner("%1", 201, None, &panes, &procs).is_err());
+    }
 
     #[test]
     fn slash_commands_are_not_file_paths() {
@@ -902,8 +1093,8 @@ mod tests {
         let id = id.trim();
         let panes = list_panes(&host, binary).await.unwrap();
         let pid = panes[id].pane_pid;
-        verify_owner(&host, binary, id, pid).await.unwrap();
-        let error = verify_owner(&host, binary, id, std::process::id() as i32)
+        verify_owner(&host, binary, id, pid, None).await.unwrap();
+        let error = verify_owner(&host, binary, id, std::process::id() as i32, None)
             .await
             .unwrap_err();
         assert_eq!(error.code, "stale");
@@ -977,7 +1168,7 @@ mod tests {
         }
         assert_eq!(fs::read(&record).unwrap(), expected.as_bytes());
         fs::remove_file(record).unwrap();
-        let missing = verify_owner(&host, binary, "%999999", pid)
+        let missing = verify_owner(&host, binary, "%999999", pid, None)
             .await
             .unwrap_err();
         assert_eq!(missing.code, "stale");

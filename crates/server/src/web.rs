@@ -1,4 +1,5 @@
 use crate::{
+    auth::{self, Context, Role},
     config::Config,
     connect::Connect,
     discovery::{Discovery, Session},
@@ -7,9 +8,9 @@ use crate::{
     transcripts::Store,
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::{Body, Bytes},
-    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{
@@ -24,11 +25,10 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     convert::Infallible,
-    net::SocketAddr,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicU16},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Semaphore, watch};
 use tower_http::{catch_panic::CatchPanicLayer, compression::CompressionLayer};
 
 #[derive(RustEmbed)]
@@ -57,7 +57,8 @@ impl Sharing {
             } else {
                 running
             };
-        let mut replacement = Connect::new(next, allowed);
+        let mut replacement = Connect::new(next, allowed, self.connect.trust.clone());
+        replacement.forward_to(&self.connect.forward_host);
         if desired {
             replacement.preflight_start().await.map_err(|e| e.message)?;
         }
@@ -87,6 +88,14 @@ pub struct App {
     pub transcripts: Store,
     pub sharing: Mutex<Sharing>,
     pub stop: watch::Receiver<bool>,
+    pub trust: Arc<auth::Trust>,
+    pub bound_port: AtomicU16,
+    /// Bounds the number of live SSE streams so a client cannot pin an
+    /// unbounded number of snapshot loops.
+    pub streams: Arc<Semaphore>,
+    /// One shared clock for every stream. Clients keep their own selected
+    /// session; only the wake-up is shared.
+    pub ticks: watch::Receiver<u64>,
 }
 type Shared = Arc<App>;
 type Q = HashMap<String, String>;
@@ -98,6 +107,41 @@ fn now() -> i64 {
 }
 fn integer(v: Option<&String>) -> i64 {
     v.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0).max(0)
+}
+fn live(s: &Session) -> Result<()> {
+    if s.connection == "offline" {
+        return Err(ApiError::new(
+            409,
+            "offline",
+            "This session's host is offline. Live operations are disabled.",
+        ));
+    }
+    Ok(())
+}
+/// Record the delivery decision after the fact. `unconfirmed` means text may
+/// have reached the draft, so it is neither a clean allow nor a refusal.
+fn audit_terminal(a: &App, context: Context, action: &str, id: &str, result: &Result<Value>) {
+    let (decision, code) = match result {
+        Ok(_) => ("allow", "ok"),
+        Err(error) if error.code == "unconfirmed" => ("uncertain", error.code.as_str()),
+        Err(error) => ("deny", error.code.as_str()),
+    };
+    a.trust.record(
+        context,
+        &format!("terminal.{action}"),
+        decision,
+        &format!("session={id} code={code}"),
+    );
+}
+fn scoped(s: &Session, host: Option<&str>) -> Result<()> {
+    if host.is_some_and(|host| !host.is_empty() && host != s.host) {
+        return Err(ApiError::new(
+            409,
+            "stale",
+            "The selected session is on another host.",
+        ));
+    }
+    Ok(())
 }
 fn validate_id(id: &str) -> Result<()> {
     if id.is_empty()
@@ -123,8 +167,12 @@ impl App {
     async fn snapshot(&self, id: &str, after: i64, since: i64) -> Value {
         let runtime = self.runtime.borrow().clone();
         let sessions = runtime.discovery.console_view().await;
-        self.transcripts
-            .prune(&sessions.iter().map(|s| s.session_id.clone()).collect());
+        self.transcripts.prune(
+            &sessions
+                .iter()
+                .map(|s| (s.host.clone(), s.session_id.clone()))
+                .collect(),
+        );
         let selected = if let Some(s) = sessions.iter().find(|s| s.session_id == id) {
             self.selected(s, after, since, &runtime.config).await
         } else {
@@ -177,15 +225,23 @@ impl Runtime {
             .ok_or_else(|| ApiError::new(status, "stale", "this session is no longer live"))
     }
 }
-async fn state(State(a): State<Shared>, Query(q): Query<Q>) -> Json<Value> {
-    Json(
-        a.snapshot(
+async fn session_identity(Extension(context): Extension<Context>) -> Json<Value> {
+    Json(json!({"role":context.role}))
+}
+async fn state(
+    State(a): State<Shared>,
+    Query(q): Query<Q>,
+    Extension(context): Extension<Context>,
+) -> Json<Value> {
+    let mut value = a
+        .snapshot(
             q.get("session").map_or("", String::as_str),
             integer(q.get("after")),
             integer(q.get("since")),
         )
-        .await,
-    )
+        .await;
+    value["role"] = json!(context.role);
+    Json(value)
 }
 async fn events(State(a): State<Shared>, Query(q): Query<Q>, headers: HeaderMap) -> Response {
     let id = q.get("session").cloned().unwrap_or_default();
@@ -200,8 +256,18 @@ async fn events(State(a): State<Shared>, Query(q): Query<Q>, headers: HeaderMap)
         }
     }
     let once = q.get("once").is_some_and(|s| s == "1");
+    let Ok(permit) = a.streams.clone().try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "application/json")],
+            Body::from(json!({"error":"Too many live panels. Close another tab."}).to_string()),
+        )
+            .into_response();
+    };
     let mut stop = a.stop.clone();
+    let mut ticks = a.ticks.clone();
     let stream = async_stream::stream! {
+       let _permit = permit;
        let mut previous=None;
        loop{
         let mut data=tokio::select!{_=stop.changed()=>break,v=a.snapshot(&id,after,since)=>v};
@@ -212,7 +278,7 @@ async fn events(State(a): State<Shared>, Query(q): Query<Q>, headers: HeaderMap)
            yield Ok::<Event,Infallible>(Event::default().event("state").id(format!("{after}:{since}")).data(data.to_string()));
            if once{break}
         }
-        tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>{}}
+        tokio::select!{_=stop.changed()=>break,_=ticks.changed()=>{}}
        }
     };
     (
@@ -232,20 +298,26 @@ async fn session_get(
 ) -> Result<Json<Value>> {
     validate_id(&id)?;
     let runtime = a.runtime.borrow().clone();
+    let host = q.get("host").map(String::as_str);
     let v = match action.as_str() {
-        "screen" => terminal::screen(&runtime.config, &runtime.discovery, &id).await?,
+        "screen" => terminal::screen(&runtime.config, &runtime.discovery, &id, host).await?,
         "file" => {
             let p = q
                 .get("path")
                 .filter(|p| !p.is_empty())
                 .ok_or_else(|| ApiError::new(400, "path", "path is required"))?;
-            files::read(&runtime.config, &runtime.find(&id, 404).await?, p).await?
+            let session = runtime.find(&id, 404).await?;
+            scoped(&session, host)?;
+            live(&session)?;
+            files::read(&runtime.config, &session, p).await?
         }
         "earlier" => {
             let limit = integer(q.get("limit"));
+            let session = runtime.find(&id, 409).await?;
+            scoped(&session, host)?;
             a.transcripts
                 .earlier(
-                    &runtime.find(&id, 409).await?,
+                    &session,
                     integer(q.get("before")),
                     if limit == 0 {
                         200
@@ -271,8 +343,10 @@ async fn session_get(
                 return Err(ApiError::new(404, "task", "unknown task"));
             }
             let s = runtime.find(&id, 409).await?;
+            scoped(&s, host)?;
+            live(&s)?;
             a.transcripts
-                .task_output(&s, task)
+                .task_output(&s, task, &runtime.config)
                 .await
                 .ok_or_else(|| ApiError::new(404, "task", "the task output is not available"))?
         }
@@ -290,6 +364,7 @@ const ATTACHMENT_LIMIT: usize = images::MAX_COUNT * images::MAX_BYTES + 1_000_00
 async fn attachment_message(
     State(a): State<Shared>,
     Path(id): Path<String>,
+    Extension(context): Extension<Context>,
     headers: HeaderMap,
     mut form: axum::extract::Multipart,
 ) -> Result<Json<Value>> {
@@ -356,7 +431,7 @@ async fn attachment_message(
     .map_err(|_| invalid())?
     .map_err(|message| ApiError::new(400, "attachments", message))?;
     let runtime = a.runtime.borrow().clone();
-    terminal::send(
+    let result = terminal::send(
         &runtime.config,
         &runtime.discovery,
         &id,
@@ -365,13 +440,15 @@ async fn attachment_message(
         Some(pane),
         parts,
     )
-    .await
-    .map(Json)
+    .await;
+    audit_terminal(&a, context, "attachments", &id, &result);
+    result.map(Json)
 }
 
 async fn session_post(
     State(a): State<Shared>,
     Path((id, action)): Path<(String, String)>,
+    Extension(context): Extension<Context>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>> {
@@ -385,7 +462,7 @@ async fn session_post(
                     return Err(ApiError::new(409, "stale", "Invalid selected session."));
                 }
             }
-            terminal::send(
+            let result = terminal::send(
                 &runtime.config,
                 &runtime.discovery,
                 &id,
@@ -396,7 +473,9 @@ async fn session_post(
                 v["expectedPaneId"].as_str(),
                 vec![],
             )
-            .await?
+            .await;
+            audit_terminal(&a, context, &action, &id, &result);
+            result?
         }
         "keys" | "input" => {
             let target = match (v.get("expectedHost"), v.get("expectedPaneId")) {
@@ -421,7 +500,7 @@ async fn session_post(
                     "Terminal input requires application/json.",
                 ));
             }
-            if action == "input" {
+            let result = if action == "input" {
                 terminal::input(
                     &runtime.config,
                     &runtime.discovery,
@@ -433,7 +512,7 @@ async fn session_post(
                     target
                         .ok_or_else(|| ApiError::new(409, "stale", "Invalid terminal target."))?,
                 )
-                .await?
+                .await
             } else {
                 terminal::keys(
                     &runtime.config,
@@ -444,8 +523,10 @@ async fn session_post(
                         .ok_or_else(|| ApiError::new(400, "key", "key must be a string"))?,
                     target,
                 )
-                .await?
-            }
+                .await
+            };
+            audit_terminal(&a, context, &action, &id, &result);
+            result?
         }
         "files/exist" => {
             let paths: Vec<String> = serde_json::from_value(v["paths"].clone())
@@ -453,13 +534,18 @@ async fn session_post(
             if paths.len() > 300 || paths.iter().any(|p| p.chars().count() > 1000) {
                 return Err(ApiError::new(400, "paths", "too many or oversized paths"));
             }
-            files::exist(&runtime.config, &runtime.find(&id, 404).await?, &paths).await?
+            let session = runtime.find(&id, 404).await?;
+            scoped(&session, v["host"].as_str())?;
+            live(&session)?;
+            files::exist(&runtime.config, &session, &paths).await?
         }
         _ => return Err(ApiError::new(404, "", "unknown session operation")),
     };
     Ok(Json(result))
 }
-fn operator(h: &HeaderMap, addr: SocketAddr, local: bool) -> Result<()> {
+/// Administrative operations use the authenticated owner role, never a source
+/// address. The pipe forwards over loopback, so an address proves nothing.
+fn operator(h: &HeaderMap) -> Result<()> {
     let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
     let mut origins = h.get_all("origin").iter();
     if let Some(origin) = origins.next()
@@ -470,22 +556,6 @@ fn operator(h: &HeaderMap, addr: SocketAddr, local: bool) -> Result<()> {
             "origin",
             "Connect controls require a same-origin request.",
         ));
-    }
-    if local {
-        let host = host.parse::<axum::http::uri::Authority>().ok();
-        if !addr.ip().is_loopback()
-            || !host.is_some_and(|h| matches!(h.host(), "127.0.0.1" | "localhost" | "[::1]"))
-            || ["forwarded", "x-forwarded-for", "x-forwarded-host"]
-                .iter()
-                .any(|k| h.contains_key(*k))
-            || h.get("sec-fetch-site").is_some_and(|v| v == "cross-site")
-        {
-            return Err(ApiError::new(
-                403,
-                "pairing_local",
-                "Open pairing on this computer.",
-            ));
-        }
     }
     Ok(())
 }
@@ -506,30 +576,69 @@ fn qr(data: &str) -> Result<Response> {
 }
 async fn connect(
     State(a): State<Shared>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Path(op): Path<String>,
+    Extension(context): Extension<Context>,
     h: HeaderMap,
     method: axum::http::Method,
+    body: Bytes,
 ) -> Result<Response> {
     if method == "POST" {
-        operator(&h, addr, false)?
+        operator(&h)?
+    }
+    // The middleware already denies a device, and this keeps the rule local to
+    // the controller as well.
+    if context.role != Role::Owner {
+        return Err(ApiError::new(
+            403,
+            "owner",
+            "Only the desktop owner can manage remote access.",
+        ));
     }
     let mut s = a.sharing.lock().await;
-    let v = match (method.as_str(), op.as_str()) {
-        ("GET", "status") => s.connect.status().await,
+    let outcome = match (method.as_str(), op.as_str()) {
+        ("GET", "status") => Ok(s.connect.status().await),
         ("GET", "qr.svg") => {
             let v = s.connect.status().await;
-            return qr(v["pairUri"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| ApiError::new(404, "connect", "Remote access is not running"))?);
+            match v["pairUri"].as_str().filter(|s| !s.is_empty()) {
+                Some(uri) => {
+                    a.trust
+                        .record(context, "connect.qr", "allow", "pairing code issued");
+                    return qr(uri);
+                }
+                None => Err(ApiError::new(
+                    404,
+                    "connect",
+                    "Remote access is not running",
+                )),
+            }
         }
-        ("POST", "stop") => s.connect.stop().await?,
-        ("POST", "start") => s.connect.start().await?,
-        ("POST", "rotate") => s.connect.rotate().await?,
-        _ => return Err(ApiError::new(405, "", "unsupported operation")),
+        ("POST", "stop") => s.connect.stop().await,
+        ("POST", "start") => s.connect.start().await,
+        ("POST", "rotate") => s.connect.rotate().await,
+        ("POST", "revoke") => {
+            let peer = if body.is_empty() {
+                None
+            } else {
+                object(&body)
+                    .ok()
+                    .and_then(|v| v["peer"].as_str().map(str::to_owned))
+            };
+            s.connect.revoke(peer.as_deref()).await
+        }
+        _ => Err(ApiError::new(405, "", "unsupported operation")),
     };
-    Ok(Json(v).into_response())
+    match outcome {
+        Ok(v) => {
+            a.trust
+                .record(context, &format!("connect.{op}"), "allow", method.as_str());
+            Ok(Json(v).into_response())
+        }
+        Err(e) => {
+            a.trust
+                .record(context, &format!("connect.{op}"), "deny", &e.code);
+            Err(e)
+        }
+    }
 }
 async fn asset(Path(path): Path<String>) -> Response {
     match Assets::get(&path) {
@@ -587,10 +696,13 @@ pub fn router(a: Shared) -> Router {
             "/api/health",
             get(|State(a): State<Shared>| async move {
                 let runtime=a.runtime.borrow();
-                Json(json!({"ok":true,"service":"rc-troll","pid":std::process::id(),"host":runtime.config.server.host,
+                Json(json!({"ok":true,"service":"rc-troll","protocol":1,"version":env!("CARGO_PKG_VERSION"),
+                    "pid":std::process::id(),"host":runtime.config.server.host,
                     "port":runtime.config.server.port,"configError":a.config_error.borrow().as_str()}))
             }),
         )
+        .route("/api/auth", post(auth::bootstrap))
+        .route("/api/session", get(session_identity))
         .route("/api/state", get(state))
         .route("/api/events", get(events))
         .route(
@@ -603,8 +715,11 @@ pub fn router(a: Shared) -> Router {
         .route("/api/connect/{op}", post(connect).get(connect))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(CompressionLayer::new())
-        .layer(middleware::from_fn(headers))
+        .layer(middleware::from_fn_with_state(a.clone(), auth::guard))
         .layer(CatchPanicLayer::custom(panic_response))
+        // Outermost: every response, including a rejection or a panic, carries
+        // the same browser security headers.
+        .layer(middleware::from_fn(headers))
         .with_state(a)
 }
 
@@ -633,24 +748,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_local_operator_can_claim_or_approve_devices() {
-        let local = "127.0.0.1:12345".parse().unwrap();
+    fn administrative_requests_must_be_same_origin() {
         let mut h = HeaderMap::new();
         h.insert("host", "127.0.0.1:8788".parse().unwrap());
         h.insert("origin", "http://127.0.0.1:8788".parse().unwrap());
-        operator(&h, local, true).unwrap();
-        for header in ["forwarded", "x-forwarded-host", "x-forwarded-for"] {
-            h.insert(header, "127.0.0.1".parse().unwrap());
-            assert_eq!(operator(&h, local, true).unwrap_err().status, 403);
-            h.remove(header);
-        }
-        assert_eq!(
-            operator(&h, "10.0.0.4:23456".parse().unwrap(), true)
-                .unwrap_err()
-                .status,
-            403
-        );
+        operator(&h).unwrap();
         h.append("origin", "http://other.test".parse().unwrap());
-        assert_eq!(operator(&h, local, false).unwrap_err().status, 403);
+        assert_eq!(operator(&h).unwrap_err().status, 403);
+        // A source address is never part of the decision; a forwarded request
+        // is denied by the authenticated role, not by where it came from.
+        h.remove("origin");
+        h.insert("origin", "http://127.0.0.1:8788".parse().unwrap());
+        h.insert("x-forwarded-for", "127.0.0.1".parse().unwrap());
+        operator(&h).unwrap();
     }
 }

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
-/// Confirm that the page behind the loopback forward answers.
+/// Confirm that the page behind the loopback forward is this product. A bare
+/// 200 from whatever happens to hold the port after a restart is not enough.
 Future<bool> probePage(
   int port, {
   Duration timeout = const Duration(seconds: 4),
@@ -13,8 +15,20 @@ Future<bool> probePage(
     );
     request.headers.set(HttpHeaders.connectionHeader, 'close');
     final response = await request.close();
-    await response.drain<void>();
-    return response.statusCode == HttpStatus.ok;
+    if (response.statusCode != HttpStatus.ok) {
+      await response.drain<void>();
+      return false;
+    }
+    final bytes = <int>[];
+    await for (final chunk in response) {
+      bytes.addAll(chunk);
+      // A health document is tiny. Anything larger is a different service.
+      if (bytes.length > 4096) return false;
+    }
+    final body = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+    return body is Map &&
+        body['service'] == 'rc-troll' &&
+        body['protocol'] == 1;
   }
 
   try {

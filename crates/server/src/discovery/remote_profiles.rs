@@ -549,6 +549,7 @@ mod tests {
             123,
             crate::terminal::Proc {
                 started: String::new(),
+                start_epoch: None,
                 pid: 123,
                 ppid: 100,
                 comm: "claude".into(),

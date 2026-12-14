@@ -8,7 +8,25 @@ use std::{
     process::{Output, Stdio},
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    time::timeout,
+};
+
+/// A subprocess that writes more than this is misbehaving; the deadline then
+/// kills it rather than letting the server buffer without bound.
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
+async fn read_limited<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader
+        .take(MAX_OUTPUT as u64 + 1)
+        .read_to_end(&mut data)
+        .await?;
+    data.truncate(MAX_OUTPUT);
+    Ok(data)
+}
 
 #[derive(Clone, Debug)]
 pub enum Host {
@@ -208,15 +226,30 @@ impl Host {
             .spawn()
             .map_err(|e| format!("could not start {program}: {e}"))?;
         let pipe = child.stdin.take();
+        let mut stdout = child.stdout.take().ok_or("missing stdout")?;
+        let mut stderr = child.stderr.take().ok_or("missing stderr")?;
         let writes = async {
             if let (Some(mut writer), Some(bytes)) = (pipe, input) {
                 writer.write_all(bytes).await?;
             }
             Ok::<(), std::io::Error>(())
         };
+        let reads = async move {
+            let (out, err) = tokio::join!(read_limited(&mut stdout), read_limited(&mut stderr));
+            // Close both pipes before waiting: a process still writing after
+            // the cap sees EPIPE instead of blocking the wait.
+            drop(stdout);
+            drop(stderr);
+            Ok::<_, std::io::Error>((out?, err?))
+        };
         let work = async {
-            let (output, ()) = tokio::try_join!(child.wait_with_output(), writes)?;
-            Ok::<Output, std::io::Error>(output)
+            let ((out, err), ()) = tokio::try_join!(reads, writes)?;
+            let status = child.wait().await?;
+            Ok::<Output, std::io::Error>(Output {
+                status,
+                stdout: out,
+                stderr: err,
+            })
         };
         let target = match self {
             Self::Local => program,

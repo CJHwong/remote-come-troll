@@ -8,15 +8,18 @@ async (page) => {
   const tab = await context.newPage();
   const errors = [];
   const posts = [];
+  const auth = (path) => `ORIGIN${path}#token=TOKEN`;
   const check = (ok, msg) => { if (!ok) throw Error(msg); };
   tab.on("pageerror", error => errors.push(String(error)));
   tab.on("request", req => {
-    if (req.method() === "POST" && !req.url().includes("/files/exist")) posts.push(req);
+    if (req.method() === "POST"
+        && !req.url().includes("/files/exist")
+        && !req.url().includes("/api/auth")) posts.push(req);
   });
   tab.setDefaultTimeout(8000);
   try {
     await tab.addInitScript(() => localStorage.setItem("rct.selected", "probe"));
-    await tab.goto("ORIGIN" + (mobile ? "/?view=phone" : ""));
+    await tab.goto(auth(mobile ? "/?view=phone" : "/"));
     const composer = tab.locator("#composer");
     await tab.waitForSelector("#composer:enabled");
     const turns = tab.locator(".turn.user");

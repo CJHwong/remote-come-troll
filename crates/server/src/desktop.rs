@@ -1,11 +1,15 @@
 //! The native controller owns an optional listener. Stopping it leaves
 //! discovery, the store and the worker runtime alive for the menu.
-use super::{Args, Discovery, Session, connect::Connect, reload, web};
+use super::{Args, Discovery, Session, auth, connect::Connect, reload, web};
 use rc_troll_config::{Config, ConfigWatcher};
-use std::{io, path::PathBuf, sync::Arc};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicU16},
+};
 use tokio::{
     runtime,
-    sync::{Mutex, mpsc, oneshot, watch},
+    sync::{Mutex, Semaphore, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -13,6 +17,7 @@ use tokio::{
 pub struct Desktop {
     state: watch::Sender<Arc<web::Runtime>>,
     executor: Arc<runtime::Runtime>,
+    trust: Arc<auth::Trust>,
 }
 
 #[derive(Clone, Copy)]
@@ -43,11 +48,18 @@ impl Desktop {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
+        let trust = Arc::new(auth::Trust::open(&config.agents.state_dir)?);
         let discovery = Discovery::open(config.clone(), writable);
         Ok(Self {
             state: watch::channel(Arc::new(web::Runtime { config, discovery })).0,
             executor: Arc::new(executor),
+            trust,
         })
+    }
+
+    /// A single-use fragment the panel page exchanges for an owner session.
+    pub fn bootstrap_fragment(&self) -> String {
+        self.trust.mint_bootstrap()
     }
 
     pub fn reconfigure(&self, config: Config) {
@@ -95,20 +107,39 @@ impl Desktop {
         })?;
         let config = reload::load(&args)?;
         let socket = self.executor.block_on(reload::bind(&config))?;
+        let address = socket.local_addr().map_err(|e| e.to_string())?;
         self.reconfigure(config.clone());
-        let mut connect = Connect::new(&config, true);
+        let mut connect = Connect::new(&config, true, self.trust.clone());
+        connect.forward_to(&address.ip().to_string());
         if config.connect.enabled
             && let Err(e) = self.executor.block_on(connect.start())
         {
             tracing::warn!(error=%e.message,"remote access did not start");
         }
         let (stop, stopping) = watch::channel(false);
+        let (tick, ticks) = watch::channel(0u64);
+        self.executor.spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+            loop {
+                interval.tick().await;
+                if tick.is_closed() {
+                    break;
+                }
+                tick.send_modify(|value| *value = value.wrapping_add(1));
+            }
+        });
+        let bound_port = AtomicU16::new(0);
+        auth::set_bound_port(&bound_port, address);
         let app = Arc::new(web::App {
             runtime: self.state.clone(),
             config_error: watch::channel(String::new()).0,
             transcripts: Default::default(),
             sharing: Mutex::new(web::Sharing::new(connect)),
             stop: stopping,
+            trust: self.trust.clone(),
+            bound_port,
+            streams: Arc::new(Semaphore::new(32)),
+            ticks,
         });
         let (shutdown, rx) = oneshot::channel();
         let owner = app.clone();

@@ -134,7 +134,7 @@ SSH navigation selects the pane on the remote machine. If tmux has a custom inst
 ## Use the web console
 
 1. Start Claude Code or Codex in a tmux pane. The web console and phone show verified tmux sessions. The Mac menu also includes standalone terminal tabs.
-2. Right-click the menu bar icon and choose **Start Server**. Choose **Open Web Console** or open <http://127.0.0.1:8787> if you kept the default port.
+2. Right-click the menu bar icon and choose **Start Server**, then **Open Web Console**. The app passes a one-time owner code; the page exchanges it for a private session. Opening <http://127.0.0.1:8787> by hand does not authenticate, so use the menu item or `rc-troll serve --open`.
 3. Select a session. Use the composer to send a message, [review a long paste](#paste-text) or [attach an image](#paste-images). Select **Terminal** to answer a prompt directly in the pane.
 
 On desktop, click the terminal output to type. On Android, tap **Keyboard**. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.

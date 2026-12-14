@@ -171,19 +171,9 @@ impl Server {
         let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return Status::Occupied;
         };
-        if json["ok"] != true {
-            return Status::Occupied;
-        }
-        if json["service"] == "rc-troll" {
-            return Status::External;
-        }
-        // Older releases expose only {"ok":true}. Verify the product page before opening it.
-        let recognized = json.get("service").is_none()
-            && self.get("/").is_ok_and(|html| {
-                html.windows(b"<title>Remote Come Troll</title>".len())
-                    .any(|s| s == b"<title>Remote Come Troll</title>")
-            });
-        if recognized {
+        // An older server has no authenticated API. Do not adopt it and do not
+        // open its page: the user must update so both ends share one policy.
+        if json["ok"] == true && json["service"] == "rc-troll" && json["protocol"] == 1 {
             Status::External
         } else {
             Status::Occupied
@@ -257,8 +247,9 @@ impl Server {
         {
             return Err("The web server is unavailable.".into());
         }
+        let fragment = self.desktop.bootstrap_fragment();
         let status = Command::new("/usr/bin/open")
-            .arg(format!("http://{}/", self.authority()))
+            .arg(format!("http://{}/#token={fragment}", self.authority()))
             .status()
             .map_err(|e| e.to_string())?;
         if status.success() {
@@ -304,8 +295,16 @@ pub(super) fn check_address_reload() -> Result<(), String> {
     let initial = port(&first)?;
     let new_port = port(&next)?;
     let busy_port = port(&occupied)?;
+    let state = dir.path().join("state");
     let write = |port| {
-        std::fs::write(&path, format!("[server]\nport = {port}\n")).map_err(|e| e.to_string())
+        std::fs::write(
+            &path,
+            format!(
+                "[server]\nport = {port}\n[agents]\nstate_dir = \"{}\"\n",
+                state.display()
+            ),
+        )
+        .map_err(|e| e.to_string())
     };
     let address = |port| rc_troll_config::ServerConfig {
         host: "127.0.0.1".into(),

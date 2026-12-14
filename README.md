@@ -40,6 +40,6 @@ Open **Guided Setup** to connect an agent. Already using an older version? Follo
 | Tutorials | [Your first session on Mac](docs/tutorial.md) · [Your first tmux sidebar](crates/tmux/docs/tutorial.md) |
 | How-to guides | [Connect a machine](docs/guides.md#report-from-a-second-machine) · [Use the web console](docs/guides.md#use-the-web-console) · [Pair Android](apps/phone/README.md#pair-and-verify) · [All guides](docs/guides.md) |
 | Reference | [Status colors, commands and paths](docs/reference.md) · [Server options](crates/server/README.md) · [tmux keys](crates/tmux/docs/reference.md) |
-| Explanation | [How sessions and hooks work](docs/how-it-works.md) · [How the sidebar works](crates/tmux/docs/explanation.md) |
+| Explanation | [How sessions and hooks work](docs/how-it-works.md) · [How the sidebar works](crates/tmux/docs/explanation.md) · [Security model](docs/security.md) |
 
 [Development](CLAUDE.md) · [Changelog](CHANGELOG.md) · [Releases](docs/releasing.md) · [MIT license](LICENSE)

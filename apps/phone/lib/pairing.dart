@@ -1,9 +1,19 @@
 /// A saved way to reach the computer: a dumbpipe ticket and the loopback port.
 class Pairing {
-  const Pairing({required this.ticket, required this.port});
+  const Pairing({
+    required this.ticket,
+    required this.port,
+    this.code = '',
+    this.expires = 0,
+  });
 
   final String ticket;
   final int port;
+
+  /// The studio's single-use enrollment code. Present only on the scan that
+  /// creates the device token.
+  final String code;
+  final int expires;
 
   static Pairing? parse(String raw) {
     final uri = Uri.tryParse(raw.trim());
@@ -30,10 +40,34 @@ class Pairing {
     }
     final port = int.tryParse(query['port'] ?? '');
     if (port == null || port < 1 || port > 65535) return null;
-    return Pairing(ticket: ticket, port: port);
+    final code = query['code'] ?? '';
+    if (code.isNotEmpty && !RegExp(r'^[0-9a-f]{16,64}$').hasMatch(code)) {
+      return null;
+    }
+    final expires = int.tryParse(query['expires'] ?? '') ?? 0;
+    return Pairing(
+      ticket: ticket,
+      port: port,
+      code: code,
+      expires: expires < 0 ? 0 : expires,
+    );
   }
 
-  String toUri() => Uri(
+  String toUri() {
+    final parameters = {'v': '3', 'ticket': ticket, 'port': '$port'};
+    if (code.isNotEmpty) {
+      parameters['code'] = code;
+      if (expires > 0) parameters['expires'] = '$expires';
+    }
+    return Uri(
+      scheme: 'remote-come-troll',
+      host: 'pair',
+      queryParameters: parameters,
+    ).toString();
+  }
+
+  /// The saved form never keeps a spent, single-use code.
+  String toStoredUri() => Uri(
     scheme: 'remote-come-troll',
     host: 'pair',
     queryParameters: {'v': '3', 'ticket': ticket, 'port': '$port'},

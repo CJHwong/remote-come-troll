@@ -130,7 +130,9 @@ impl Default for SafetyConfig {
             max_message_bytes: 32768,
             max_file_bytes: 524288,
             max_image_bytes: 5000000,
-            extra_roots: vec!["/tmp".into()],
+            // The session workspace and rc-troll's attachment store are always
+            // allowed. Anything else must be named here.
+            extra_roots: Vec::new(),
         }
     }
 }

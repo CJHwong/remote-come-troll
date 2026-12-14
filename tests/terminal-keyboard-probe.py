@@ -15,7 +15,25 @@ import socket
 import subprocess
 import tempfile
 import time
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+
+
+def owner_token(home):
+    path = home / ".local/state/rc-troll/owner.token"
+    for _ in range(100):
+        try:
+            token = path.read_text().strip()
+        except FileNotFoundError:
+            token = ""
+        if len(token) == 64:
+            return token
+        time.sleep(0.05)
+    raise AssertionError("The private server did not issue an owner token.")
+
+
+def authorized(url, token, timeout=5):
+    request = Request(url, headers={"Authorization": f"Bearer {token}"})
+    return urlopen(request, timeout=timeout)
 
 
 def browser(root, session, *args):
@@ -31,12 +49,14 @@ def browser(root, session, *args):
     return result.stdout
 
 
-def wait_for_pane(origin, pane, process):
+def wait_for_pane(origin, pane, process, token):
     for _ in range(100):
         if process.poll() is not None:
             raise AssertionError("The private server exited before serving the pane.")
         try:
-            with urlopen(origin + "/api/sessions/probe/screen", timeout=3) as response:
+            with authorized(
+                origin + "/api/sessions/probe/screen", token, timeout=3
+            ) as response:
                 if json.load(response)["paneId"] == pane:
                     return
         except OSError:
@@ -44,10 +64,10 @@ def wait_for_pane(origin, pane, process):
     raise AssertionError("The private terminal did not appear.")
 
 
-def check_console_scope(origin):
+def check_console_scope(origin, token):
     for endpoint in ("state", "events"):
         url = f"{origin}/api/{endpoint}?session=standalone&once=1"
-        with urlopen(url, timeout=5) as response:
+        with authorized(url, token) as response:
             if endpoint == "events":
                 payload = next(
                     line[5:] for line in response if line.startswith(b"data:")
@@ -59,19 +79,31 @@ def check_console_scope(origin):
         assert {s["id"] for s in data["sessions"]} == {"probe"}
 
 
-def exercise_browser(root, origin, capture):
+def exercise_browser(root, origin, token, capture):
     code = Path(__file__).with_name("terminal-keyboard-browser.js").read_text()
     script = root / "exercise.js"
     session = f"rct-keyboard-{os.getpid()}"
     try:
-        browser(root, session, "open", origin)
-        offline = Path(__file__).with_name("offline-browser.js").resolve()
+        # Bootstrap the HttpOnly session cookie from the fragment, then let the
+        # scripts navigate to the plain origin on the same cookie.
+        browser(root, session, "open", f"{origin}/#token={token}")
+        time.sleep(0.5)
+        offline = root / "offline.js"
+        offline.write_text(
+            Path(__file__)
+            .with_name("offline-browser.js")
+            .read_text()
+            .replace("ORIGIN", origin)
+            .replace("TOKEN", token)
+        )
         result = browser(root, session, "run-code", f"--filename={offline}")
         print(result.split("### Ran")[0].strip())
         for mobile in (False, True):
             offset = capture.stat().st_size
             script.write_text(
-                code.replace("VIEWPORT", json.dumps(mobile)).replace("ORIGIN", origin)
+                code.replace("VIEWPORT", json.dumps(mobile))
+                .replace("ORIGIN", origin)
+                .replace("TOKEN", token)
             )
             browser(root, session, "run-code", f"--filename={script}")
             expected = (b"mb" if mobile else b"pc") + b"\x1b[D" + "台灣".encode()
@@ -89,16 +121,20 @@ def exercise_browser(root, origin, capture):
         browser(root, session, "close")
 
 
-def exercise_images(root, origin, capture):
+def exercise_images(root, origin, token, capture):
     code = Path(__file__).with_name("image-composer-browser.js").read_text()
     script = root / "images.js"
     session = f"rct-images-{os.getpid()}"
     try:
+        browser(root, session, "open", f"{origin}/#token={token}")
+        time.sleep(0.5)
         browser(root, session, "open", "about:blank")
         for mobile in (False, True):
             offset = capture.stat().st_size
             script.write_text(
-                code.replace("VIEWPORT", json.dumps(mobile)).replace("ORIGIN", origin)
+                code.replace("VIEWPORT", json.dumps(mobile))
+                .replace("ORIGIN", origin)
+                .replace("TOKEN", token)
             )
             result = browser(root, session, "run-code", f"--filename={script}")
             received = capture.read_bytes()[offset:]
@@ -278,10 +314,13 @@ printf ']'
         )
         try:
             origin = f"http://127.0.0.1:{port}"
-            wait_for_pane(origin, pane, process)
+            token = owner_token(home)
+            wait_for_pane(origin, pane, process, token)
             if not images:
-                check_console_scope(origin)
-            (exercise_images if images else exercise_browser)(root, origin, capture)
+                check_console_scope(origin, token)
+            (exercise_images if images else exercise_browser)(
+                root, origin, token, capture
+            )
         finally:
             process.terminate()
             try:

@@ -8,10 +8,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 abstract class PipeTransport {
-  Future<void> start(String ticket, int port);
+  Future<void> start(String ticket, int port, {String? token, String? code});
   Future<void> stop();
   bool get running;
   String? get error;
+
+  /// The device token issued on enrollment, or null before the first accepted
+  /// connection. The caller stores it in secure storage.
+  Future<String?> enrolledToken();
 }
 
 class TransportError implements Exception {
@@ -36,6 +40,7 @@ class DumbpipeTransport implements PipeTransport {
   _Start? _start;
   _Stop? _stop;
   _DeviceKey? _deviceKey;
+  _Token? _token;
   Future<String>? _identityInProgress;
   bool _running = false;
   int _generation = 0;
@@ -79,6 +84,19 @@ class DumbpipeTransport implements PipeTransport {
     _deviceKey = library.lookupFunction<_DeviceKeyNative, _DeviceKey>(
       'rct_pipe_device_key',
     );
+    _token = library.lookupFunction<_TokenNative, _Token>('rct_pipe_token');
+  }
+
+  @override
+  Future<String?> enrolledToken() async {
+    await _load();
+    final output = malloc<Uint8>(64);
+    try {
+      if (_token!(output, 64) != 0) return null;
+      return String.fromCharCodes(output.asTypedList(64));
+    } finally {
+      malloc.free(output);
+    }
   }
 
   Future<String> deviceKey() async {
@@ -98,7 +116,12 @@ class DumbpipeTransport implements PipeTransport {
   }
 
   @override
-  Future<void> start(String ticketText, int port) async {
+  Future<void> start(
+    String ticketText,
+    int port, {
+    String? token,
+    String? code,
+  }) async {
     final generation = ++_generation;
     _stopCurrent();
     _error = null;
@@ -108,14 +131,18 @@ class DumbpipeTransport implements PipeTransport {
     if (generation != _generation) return;
     final ticket = ticketText.toNativeUtf8();
     final secret = identity.toNativeUtf8();
+    final tokenPointer = token == null ? nullptr : token.toNativeUtf8();
+    final codePointer = code == null ? nullptr : code.toNativeUtf8();
     try {
-      final code = _start!(ticket, port, secret);
-      if (code != 0) {
-        throw TransportError('The pipe refused the ticket (code $code).');
+      final result = _start!(ticket, port, secret, tokenPointer, codePointer);
+      if (result != 0) {
+        throw TransportError('The pipe refused the ticket (code $result).');
       }
     } finally {
       malloc.free(ticket);
       malloc.free(secret);
+      if (token != null) malloc.free(tokenPointer);
+      if (code != null) malloc.free(codePointer);
     }
     _running = true;
     try {
@@ -160,9 +187,25 @@ class DumbpipeTransport implements PipeTransport {
   }
 }
 
-typedef _StartNative = Int32 Function(Pointer<Utf8>, Uint16, Pointer<Utf8>);
-typedef _Start = int Function(Pointer<Utf8>, int, Pointer<Utf8>);
+typedef _StartNative =
+    Int32 Function(
+      Pointer<Utf8>,
+      Uint16,
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+    );
+typedef _Start =
+    int Function(
+      Pointer<Utf8>,
+      int,
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+    );
 typedef _StopNative = Void Function();
 typedef _Stop = void Function();
 typedef _DeviceKeyNative = Int32 Function(Pointer<Utf8>, Pointer<Uint8>);
 typedef _DeviceKey = int Function(Pointer<Utf8>, Pointer<Uint8>);
+typedef _TokenNative = Int32 Function(Pointer<Uint8>, IntPtr);
+typedef _Token = int Function(Pointer<Uint8>, int);

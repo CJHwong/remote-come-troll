@@ -65,6 +65,24 @@ The x64 Linux job also runs the two browser probes with Chrome and `@playwright/
    `~/.local/state/rc-troll`. It holds local events, deployed scripts, and remote
    caches. The private `state.json` checkpoint owns row acknowledgements and log cursors. The store imports legacy receipts from `~/.config/rc-troll/memory.json`.
 8. **Verify every profile.** Setup scans default and named profiles, deduplicates shared settings and plugin directories during writes, and checks hook trust through Codex. Keep existing hook sources until their replacements are verified.
+9. **Loopback is not an identity.** The Iroh pipe forwards over loopback, so
+   the owner browser, a phone and another local application all arrive from
+   127.0.0.1. Every `/api/` route except `/api/health` and `POST /api/auth`
+   requires a session cookie or bearer token. Never add a route that trusts a
+   source address. Administrative routes require the owner role; a device token
+   gets 403. The model is in `crates/server/src/auth.rs` and `docs/security.md`.
+10. **An empty allowlist denies every peer.** A pairing code is random, single
+    use, and expires. The pipe moves `pairing.json` away on use, and the server
+    writes `connect-allow.txt` as the authoritative list. Never fall back to
+    accepting every peer when the list is empty or missing.
+11. **Open previews through `safe_file::open`.** It walks one component per
+    `openat` with `O_NOFOLLOW` and requires a regular file. Do not replace it
+    with `canonicalize` followed by `File::open`. Task output paths come from
+    untrusted transcripts and need the same containment.
+12. **A session identity is the pair (host, session id).** The same id can
+    exist on two machines. Transcript tailers, revocations, and terminal
+    targets are scoped by host. Reads carry the host the panel shows, and the
+    server fails closed when the row is ambiguous or its host is offline.
 
 ## Linting
 

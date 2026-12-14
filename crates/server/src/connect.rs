@@ -1,12 +1,14 @@
 mod log;
 
 use crate::{
+    auth::Trust,
     config::Config,
     error::{ApiError, Result},
 };
 use log::Log;
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     ffi::CString,
     fs::{self, DirBuilder},
     io,
@@ -14,10 +16,10 @@ use std::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     process::{Child, Command},
@@ -26,17 +28,91 @@ use tokio::{
 };
 
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
+const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
+
 pub struct Connect {
     enabled: bool,
     pipe_path: String,
     pipe_identity: PathBuf,
-    allow: Vec<String>,
+    configured: Vec<String>,
+    devices: Arc<Mutex<Devices>>,
+    pub(crate) trust: Arc<Trust>,
     port: u16,
+    pub(crate) forward_host: String,
     child: Option<Child>,
     address: String,
     error: String,
     log: Arc<Mutex<Log>>,
+    pair_code: String,
+    pair_expires: u64,
 }
+
+/// The effective allowlist is derived, never guessed: configured keys minus
+/// revocations, plus enrolled peers. The pipe treats the file as authoritative,
+/// so revocation also closes connections that are already open.
+struct Devices {
+    allow_path: PathBuf,
+    pair_path: PathBuf,
+    configured: Vec<String>,
+    trust: Arc<Trust>,
+}
+impl Devices {
+    fn allowed(&self) -> HashSet<String> {
+        let revoked = self.trust.revoked_peers();
+        self.configured
+            .iter()
+            .filter(|key| !revoked.contains(*key))
+            .cloned()
+            .chain(self.trust.enrolled_peers())
+            .filter(|key| !revoked.contains(key))
+            .collect()
+    }
+    fn write_allow(&self) -> std::result::Result<(), String> {
+        let mut keys: Vec<String> = self.allowed().into_iter().collect();
+        keys.sort();
+        let mut data = keys.join("\n");
+        if !data.is_empty() {
+            data.push('\n');
+        }
+        atomic_state_write(&self.allow_path, data.as_bytes())
+    }
+    fn enrolled(&self, peer: &str, token: &str) -> std::result::Result<(), String> {
+        self.trust.enroll_device(peer, token)?;
+        self.write_allow()
+    }
+    fn revoke(&self, peer: Option<&str>) -> std::result::Result<usize, String> {
+        let count = match peer {
+            Some(peer) => usize::from(self.trust.revoke_peer(peer)?),
+            None => {
+                let mut peers: HashSet<String> = self.configured.iter().cloned().collect();
+                peers.extend(self.trust.enrolled_peers());
+                for peer in &peers {
+                    self.trust.revoke_peer(peer)?;
+                }
+                peers.len()
+            }
+        };
+        self.write_allow()?;
+        Ok(count)
+    }
+}
+
+fn atomic_state_write(path: &Path, data: &[u8]) -> std::result::Result<(), String> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "invalid state path".to_owned())?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    use std::os::unix::fs::PermissionsExt;
+    temp.as_file_mut()
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|e| e.to_string())?;
+    temp.write_all(data).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(())
+}
+
 fn error(message: impl Into<String>) -> ApiError {
     ApiError::new(502, "connect", message)
 }
@@ -69,21 +145,55 @@ pub(crate) fn pipe_program(pipe_path: &str) -> Option<PathBuf> {
         .or_else(|| local.and_then(|path| crate::transport::local_program(&path.to_string_lossy())))
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn random_code() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl Connect {
-    pub fn new(config: &Config, allowed: bool) -> Self {
+    pub fn new(config: &Config, allowed: bool, trust: Arc<Trust>) -> Self {
         let c = &config.connect;
+        let state_dir = &config.agents.state_dir;
+        let configured = c.allow.clone();
+        let devices = Arc::new(Mutex::new(Devices {
+            allow_path: state_dir.join("connect-allow.txt"),
+            pair_path: state_dir.join("pairing.json"),
+            configured: configured.clone(),
+            trust: trust.clone(),
+        }));
         Self {
             enabled: allowed,
             pipe_path: c.pipe_path.clone(),
             pipe_identity: c.pipe_identity.clone(),
-            allow: c.allow.clone(),
+            configured,
+            devices,
+            trust,
             port: c.port.unwrap_or(config.server.port),
+            forward_host: "127.0.0.1".into(),
             child: None,
             address: String::new(),
             error: String::new(),
             log: Arc::default(),
+            pair_code: String::new(),
+            pair_expires: 0,
         }
     }
+
+    /// Forward to the address the server actually bound. A server on `::1`
+    /// cannot be reached through 127.0.0.1.
+    pub fn forward_to(&mut self, host: &str) {
+        self.forward_host = host.to_owned();
+    }
+
     /// The pipe ships inside the app bundle and is also built next to the server,
     /// so resolve it without assuming a shell path.
     fn program(&self) -> Option<PathBuf> {
@@ -158,12 +268,81 @@ impl Connect {
         }
     }
 
+    fn pair_uri(&self, running: bool) -> String {
+        if !running {
+            return String::new();
+        }
+        format!(
+            "remote-come-troll://pair?v=3&ticket={}&port={}&code={}&expires={}",
+            self.address, self.port, self.pair_code, self.pair_expires
+        )
+    }
+
+    /// Write a fresh code. Used before the listener starts, where `running`
+    /// is still false.
+    fn issue_pairing(&mut self) {
+        let path = self
+            .devices
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pair_path
+            .clone();
+        let code = random_code();
+        let expires = now_ms() + PAIRING_TTL.as_millis() as u64;
+        let data = json!({"code":code,"expires":expires}).to_string();
+        if atomic_state_write(&path, data.as_bytes()).is_ok() {
+            self.pair_code = code;
+            self.pair_expires = expires;
+        }
+    }
+
+    /// Issue a new single-use code when the previous one was used, expired, or
+    /// the listener has just started. The pipe renames the file on use, so a
+    /// code cannot enroll a second device.
+    fn refresh_pairing(&mut self) {
+        if !self.running() {
+            self.pair_code.clear();
+            self.pair_expires = 0;
+            return;
+        }
+        let path = self
+            .devices
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pair_path
+            .clone();
+        let expired = self.pair_expires == 0 || now_ms() + 1_000 >= self.pair_expires;
+        if !expired && path.exists() {
+            return;
+        }
+        self.issue_pairing();
+    }
+
     pub async fn status(&mut self) -> Value {
+        self.refresh_pairing();
         let running = self.running();
         let address = if running { &*self.address } else { "" };
-        let devices = self.log.lock().unwrap_or_else(|p| p.into_inner()).devices();
-        json!({"enabled":self.enabled,"running":running,"address":address,"port":self.port,"error":self.error,"devices":devices,
-            "pairUri":if running{format!("remote-come-troll://pair?v=3&ticket={address}&port={}",self.port)}else{String::new()}})
+        let mut devices = self.log.lock().unwrap_or_else(|p| p.into_inner()).devices();
+        let pair_uri = self.pair_uri(running);
+        let enrolled = self.trust.enrolled_peers();
+        for peer in &enrolled {
+            if !devices
+                .iter()
+                .any(|device| device["id"].as_str() == Some(peer.as_str()))
+            {
+                devices.push(
+                    json!({"id":peer,"active":false,"seen":0,"via":"enrolled","enrolled":true}),
+                );
+            }
+        }
+        for device in &mut devices {
+            if let Some(id) = device["id"].as_str() {
+                device["enrolled"] = json!(enrolled.iter().any(|peer| peer == id));
+            }
+        }
+        json!({"enabled":self.enabled,"running":running,"address":address,"port":self.port,"error":self.error,
+            "devices":devices,"pairUri":pair_uri,
+            "pairExpires":if running{self.pair_expires}else{0}})
     }
 
     fn allow_start(&self) -> Result<()> {
@@ -178,7 +357,7 @@ impl Connect {
     }
 
     fn device_keys(&self) -> Result<Vec<String>> {
-        self.allow
+        self.configured
             .iter()
             .map(|key| device_key(key).map_err(|e| ApiError::new(409, "connect", e)))
             .collect()
@@ -210,7 +389,7 @@ impl Connect {
         }
     }
 
-    async fn launch(&mut self, keys: &[String]) -> Result<()> {
+    async fn launch(&mut self) -> Result<()> {
         self.allow_start()?;
         self.preflight().await?;
         self.generate_identity()?;
@@ -222,15 +401,32 @@ impl Connect {
                 "The pipe identity is invalid. Rotate the address to replace it.",
             ));
         }
+        let devices = self.devices.clone();
+        let (allow_path, pair_path) = {
+            let devices = devices.lock().unwrap_or_else(|p| p.into_inner());
+            // The file is authoritative, including an empty list.
+            devices.write_allow().map_err(error)?;
+            (devices.allow_path.clone(), devices.pair_path.clone())
+        };
+        self.pair_code.clear();
+        self.pair_expires = 0;
+        self.issue_pairing();
         let mut cmd = self.command();
-        cmd.env("IROH_SECRET", secret)
-            .args(["listen", "--port", &self.port.to_string(), "--identity"])
-            .arg(&self.pipe_identity);
-        if !keys.is_empty() {
-            cmd.args(["--allow", &keys.join(",")]);
-        }
-        // The pipe stops when stdin closes, so keep the write end in the child
-        // handle and tie the listener lifetime to this server.
+        cmd.env("IROH_SECRET", secret).args([
+            "listen",
+            "--port",
+            &self.port.to_string(),
+            "--host",
+            &self.forward_host,
+            "--identity",
+        ]);
+        cmd.arg(&self.pipe_identity)
+            .arg("--allow-file")
+            .arg(&allow_path)
+            .arg("--pair-file")
+            .arg(&pair_path);
+        // Configured keys are already in the allow file. Passing them again
+        // would let a stale file survive a revocation.
         let mut child = cmd
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -248,8 +444,13 @@ impl Connect {
             .stderr
             .take()
             .ok_or_else(|| error("missing pipe log"))?;
-        tokio::spawn(log::read(out, self.log.clone(), tx.clone()));
-        tokio::spawn(log::read(err, self.log.clone(), tx));
+        tokio::spawn(log::read(
+            out,
+            self.log.clone(),
+            tx.clone(),
+            devices.clone(),
+        ));
+        tokio::spawn(log::read(err, self.log.clone(), tx, devices));
         let ready = timeout(READY_TIMEOUT, rx.wait_for(|address| !address.is_empty()))
             .await
             .ok()
@@ -269,6 +470,7 @@ impl Connect {
         self.address = address;
         self.child = Some(child);
         self.error.clear();
+        self.refresh_pairing();
         Ok(())
     }
 
@@ -281,8 +483,8 @@ impl Connect {
         if self.running() {
             return Ok(self.status().await);
         }
-        let keys = self.device_keys()?;
-        if let Err(mut err) = self.launch(&keys).await {
+        self.device_keys()?;
+        if let Err(mut err) = self.launch().await {
             self.error = err.message.clone();
             if err.status == 502 {
                 err.status = 409;
@@ -313,7 +515,31 @@ impl Connect {
             }
         }
         self.address.clear();
+        self.pair_code.clear();
+        self.pair_expires = 0;
+        let pair = self
+            .devices
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pair_path
+            .clone();
+        let _ = fs::remove_file(pair);
         Ok(self.status().await)
+    }
+
+    /// Revoke one enrolled device, or all of them when `peer` is `None`. The
+    /// pipe closes the affected connection on its next allowlist poll.
+    pub async fn revoke(&mut self, peer: Option<&str>) -> Result<Value> {
+        self.allow_start()?;
+        let devices = self.devices.clone();
+        let count = devices
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .revoke(peer)
+            .map_err(error)?;
+        let mut value = self.status().await;
+        value["revoked"] = json!(count);
+        Ok(value)
     }
 
     pub async fn rotate(&mut self) -> Result<Value> {
@@ -327,5 +553,55 @@ impl Connect {
             Err(e) => return Err(error(format!("could not remove the old identity: {e}"))),
         }
         self.start().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connect(root: &Path) -> Connect {
+        let mut config = Config::default();
+        config.agents.state_dir = root.into();
+        let trust = Arc::new(Trust::open(root).unwrap());
+        Connect::new(&config, true, trust)
+    }
+
+    #[test]
+    fn an_empty_allowlist_authorizes_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let connect = connect(dir.path());
+        let devices = connect.devices.lock().unwrap();
+        assert!(devices.allowed().is_empty());
+        devices.write_allow().unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("connect-allow.txt")).unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn configured_keys_and_enrolled_devices_build_the_allowlist_and_revocation_removes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let configured = "a".repeat(64);
+        let mut config = Config::default();
+        config.agents.state_dir = dir.path().into();
+        config.connect.allow = vec![configured.clone()];
+        let trust = Arc::new(Trust::open(dir.path()).unwrap());
+        let connect = Connect::new(&config, true, trust);
+        let enrolled = "c".repeat(64);
+        {
+            let devices = connect.devices.lock().unwrap();
+            devices.enrolled(&enrolled, &"b".repeat(64)).unwrap();
+            assert!(devices.allowed().contains(&configured));
+            assert!(devices.allowed().contains(&enrolled));
+        }
+        let devices = connect.devices.lock().unwrap();
+        assert_eq!(devices.revoke(Some(&enrolled)).unwrap(), 1);
+        assert!(!devices.allowed().contains(&enrolled));
+        assert!(devices.allowed().contains(&configured));
+        assert_eq!(devices.revoke(None).unwrap(), 1);
+        assert!(!devices.allowed().contains(&configured));
+        assert!(devices.trust.revoked_peers().contains(&configured));
     }
 }

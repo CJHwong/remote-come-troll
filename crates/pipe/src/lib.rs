@@ -27,7 +27,7 @@ mod log;
 mod protocol;
 mod relay;
 
-use protocol::{ALPN, HANDSHAKE, transport};
+use protocol::{ALPN, HANDSHAKE, Hello, Reply, transport};
 
 struct Pipe {
     token: CancellationToken,
@@ -36,6 +36,9 @@ struct Pipe {
 
 static PIPE: Mutex<Option<Pipe>> = Mutex::new(None);
 static INIT: Once = Once::new();
+/// The device token issued by the studio on enrollment. Dart reads it once the
+/// first probe has crossed the tunnel, then stores it in secure storage.
+static DEVICE_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 
 /// Return the device public key as 64 hexadecimal bytes.
 ///
@@ -94,7 +97,9 @@ pub extern "system" fn Java_com_hoss_remote_1come_1troll_1phone_MainActivity_nat
 
 /// Start forwarding the local port to the ticket. 0 means the runtime started.
 /// `secret` is the device's own stable 32 byte hex key, so one device keeps one
-/// identity across app restarts.
+/// identity across app restarts. `token` and `code` are optional; pass a stored
+/// device token for a returning phone, or the scanned single-use code for a new
+/// one. The studio issues a token on the first accepted connection.
 ///
 /// # Safety
 /// Non-null pointers must refer to valid, null-terminated strings for this call.
@@ -103,6 +108,8 @@ pub unsafe extern "C" fn rct_pipe_start(
     ticket: *const c_char,
     port: u16,
     secret: *const c_char,
+    token: *const c_char,
+    code: *const c_char,
 ) -> c_int {
     if ticket.is_null() || secret.is_null() {
         return -1;
@@ -121,6 +128,19 @@ pub unsafe extern "C" fn rct_pipe_start(
     let Ok(secret) = SecretKey::from_str(secret_text) else {
         return -6;
     };
+    let optional = |pointer: *const c_char| -> Option<String> {
+        if pointer.is_null() {
+            return None;
+        }
+        // SAFETY: the caller passes a null-terminated string or null.
+        unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let token = optional(token);
+    let code = optional(code);
     let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -145,19 +165,48 @@ pub unsafe extern "C" fn rct_pipe_start(
         Ok(listener) => listener,
         Err(_) => return -8,
     };
-    let token = CancellationToken::new();
-    let cancel = token.clone();
+    if let Ok(mut slot) = DEVICE_TOKEN.lock() {
+        *slot = token.clone();
+    }
+    let stop = CancellationToken::new();
+    let cancel = stop.clone();
     runtime.spawn(async move {
-        if let Err(error) = run(ticket, endpoint, listener, cancel).await {
+        if let Err(error) = run(ticket, endpoint, listener, cancel, token, code).await {
             log::line(&format!("listener stopped: {error}"));
         }
     });
     if let Ok(mut slot) = PIPE.lock() {
-        *slot = Some(Pipe { token, runtime });
+        *slot = Some(Pipe {
+            token: stop,
+            runtime,
+        });
         0
     } else {
         -5
     }
+}
+
+/// Copy the device token issued on enrollment into `output`. Returns 0 when the
+/// token is present, 1 when no enrollment has happened yet, and negative on bad
+/// arguments. The output must hold 64 bytes.
+///
+/// # Safety
+/// `output` must be valid for 64 bytes when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rct_pipe_token(output: *mut u8, length: usize) -> c_int {
+    if output.is_null() || length < 64 {
+        return -1;
+    }
+    let token = DEVICE_TOKEN
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let Some(token) = token.filter(|token| token.len() == 64) else {
+        return 1;
+    };
+    // SAFETY: the caller guarantees 64 writable bytes and the token is 64 bytes.
+    unsafe { std::ptr::copy_nonoverlapping(token.as_ptr(), output, 64) };
+    0
 }
 
 /// Stop the listener and shut its runtime down. Safe to call more than once.
@@ -169,6 +218,9 @@ pub extern "C" fn rct_pipe_stop() {
         pipe.runtime
             .shutdown_timeout(std::time::Duration::from_secs(1));
     }
+    if let Ok(mut slot) = DEVICE_TOKEN.lock() {
+        *slot = None;
+    }
 }
 
 async fn run(
@@ -176,12 +228,19 @@ async fn run(
     endpoint: Endpoint,
     listener: TcpListener,
     token: CancellationToken,
+    device_token: Option<String>,
+    pairing_code: Option<String>,
 ) -> Result<()> {
     let studio = Arc::new(Studio {
         endpoint: endpoint.clone(),
         addr: ticket.endpoint_addr().clone(),
         connection: tokio::sync::Mutex::new(None),
         awake: Awake::new(now_ms()),
+        credential: Mutex::new(Credential {
+            token: device_token,
+            code: pairing_code,
+        }),
+        enroll: tokio::sync::Mutex::new(()),
     });
     let ticking = Arc::clone(&studio);
     tokio::spawn(async move {
@@ -244,6 +303,31 @@ struct Studio {
     addr: EndpointAddr,
     connection: tokio::sync::Mutex<Option<Connection>>,
     awake: Awake,
+    credential: Mutex<Credential>,
+    /// Serializes the first handshake so concurrent WebView requests do not
+    /// spend the same single-use pairing code twice.
+    enroll: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct Credential {
+    token: Option<String>,
+    code: Option<String>,
+}
+
+impl Studio {
+    fn credential(&self) -> (Option<String>, Option<String>) {
+        let credential = self.credential.lock().unwrap_or_else(|p| p.into_inner());
+        (credential.token.clone(), credential.code.clone())
+    }
+    fn enrolled(&self, token: String) {
+        let mut credential = self.credential.lock().unwrap_or_else(|p| p.into_inner());
+        credential.token = Some(token.clone());
+        credential.code = None;
+        if let Ok(mut slot) = DEVICE_TOKEN.lock() {
+            *slot = Some(token);
+        }
+    }
 }
 
 /// A gap in the wall clock between two ticks this long means the process did not run.
@@ -354,8 +438,34 @@ impl Studio {
 
 async fn forward(tcp: tokio::net::TcpStream, studio: &Studio) -> Result<()> {
     let (tcp_read, tcp_write) = tcp.into_split();
-    let (mut send, recv) = studio.open().await?;
+    // Only the first connection from this process may need to enroll. Later
+    // ones read the token without waiting on the enrollment lock.
+    let (mut token, _) = studio.credential();
+    let _enroll = if token.is_none() {
+        Some(studio.enroll.lock().await)
+    } else {
+        None
+    };
+    let (current, code) = studio.credential();
+    token = current;
+    let (mut send, mut recv) = studio.open().await?;
     send.write_all(&HANDSHAKE).await?;
+    protocol::write_greeting(
+        &mut send,
+        &Hello {
+            token: token.unwrap_or_default(),
+            code: code.unwrap_or_default(),
+        },
+    )
+    .await?;
+    let reply: Reply = serde_json::from_slice(&protocol::read_greeting(&mut recv).await?)?;
+    if !reply.ok {
+        anyhow::bail!("the studio did not accept this device: {}", reply.error);
+    }
+    if !reply.token.is_empty() {
+        studio.enrolled(reply.token);
+    }
+    drop(_enroll);
     relay::relay(tcp_read, tcp_write, recv, send).await?;
     Ok(())
 }

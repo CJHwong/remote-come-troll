@@ -7,9 +7,39 @@
 //! logcat -s rc_troll_pipe` reads. Elsewhere it goes to the file `RC_TROLL_PIPE_LOG`
 //! names, or to stderr when the variable is unset.
 
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iroh::endpoint::Connection;
+
+/// The parent server reads stdout as a control channel. Enrollment lines carry
+/// the new device token once; the token is never written to the log file.
+static CONTROL: Mutex<()> = Mutex::new(());
+
+// The control lines are consumed by the `rc-troll-pipe` binary. The library
+// build shares this module but has no server to report to.
+#[allow(dead_code)]
+fn control(value: serde_json::Value) {
+    use std::io::Write;
+    let _guard = CONTROL.lock().unwrap_or_else(|p| p.into_inner());
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{value}");
+}
+
+#[allow(dead_code)]
+pub fn device(id: &str, state: &str) {
+    let at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    control(serde_json::json!({"kind":"device","id":id,"state":state,"at":at}));
+}
+
+/// Report a new device token to the server, which stores only its hash.
+#[allow(dead_code)]
+pub fn enroll(peer: &str, token: &str) {
+    control(serde_json::json!({"kind":"enrolled","id":peer,"token":token}));
+}
 
 pub fn line(message: &str) {
     let now = SystemTime::now()

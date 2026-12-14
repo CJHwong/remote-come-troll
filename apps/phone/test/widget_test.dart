@@ -17,6 +17,31 @@ void main() {
     );
   });
 
+  test('keeps a single-use code out of the saved pairing', () {
+    final ticket = 'endpoint${'a' * 53}';
+    final code = 'b' * 32;
+    final pairing = Pairing.parse(
+      'remote-come-troll://pair?v=3&ticket=$ticket&port=8787&code=$code&expires=1234',
+    );
+    expect(pairing, isNotNull);
+    expect(pairing!.code, code);
+    expect(pairing.expires, 1234);
+    final stored = Pairing.parse(pairing.toStoredUri());
+    expect(stored, isNotNull);
+    expect(stored!.code, isEmpty);
+    expect(stored.toUri(), isNot(contains('code=')));
+  });
+
+  test('rejects a malformed enrollment code', () {
+    final ticket = 'endpoint${'a' * 53}';
+    expect(
+      Pairing.parse(
+        'remote-come-troll://pair?v=3&ticket=$ticket&port=8787&code=short',
+      ),
+      isNull,
+    );
+  });
+
   test('rejects a tailcat code', () {
     expect(
       Pairing.parse(

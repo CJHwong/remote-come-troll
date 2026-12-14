@@ -1,5 +1,6 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 //! Remote Come Troll, standalone server.
+mod auth;
 mod config;
 mod connect;
 mod desktop;
@@ -11,6 +12,7 @@ mod files;
 pub mod images;
 pub use files::remote_files;
 mod reload;
+mod safe_file;
 pub mod stream;
 mod terminal;
 mod transcripts;
@@ -22,8 +24,8 @@ use clap::Parser;
 use config::Args;
 use discovery::Discovery;
 pub use discovery::{Session, checkpoint, hostname};
-use std::sync::Arc;
-use tokio::sync::{Mutex, mpsc, watch};
+use std::sync::{Arc, atomic::AtomicU16};
+use tokio::sync::{Mutex, Semaphore, mpsc, watch};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
@@ -41,6 +43,7 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
     };
     let config = reload::load(&args)?;
     let _logging = rc_troll_logging::init(&config.agents.state_dir.join("logs"), "server")?;
+    let trust = Arc::new(auth::Trust::open(&config.agents.state_dir)?);
     tracing::info!(
         host = %config.server.host,
         port = config.server.port,
@@ -57,8 +60,10 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
         return Ok(());
     }
     let socket = reload::bind(&config).await?;
+    let address = socket.local_addr().map_err(|e| e.to_string())?;
     let (stop, stopping) = watch::channel(false);
-    let mut connect = connect::Connect::new(&config, !args.no_connect);
+    let mut connect = connect::Connect::new(&config, !args.no_connect, trust.clone());
+    connect.forward_to(&address.ip().to_string());
     if config.connect.enabled && !args.no_connect {
         match connect.start().await {
             Ok(v) => {
@@ -79,14 +84,33 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
             Err(e) => tracing::warn!(error = %e.message, "remote access did not start"),
         }
     }
+    let (tick, ticks) = watch::channel(0u64);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+        loop {
+            interval.tick().await;
+            if tick.is_closed() {
+                break;
+            }
+            tick.send_modify(|value| *value = value.wrapping_add(1));
+        }
+    });
     let app = Arc::new(web::App {
-        runtime: watch::channel(Arc::new(web::Runtime { config, discovery })).0,
+        runtime: watch::channel(Arc::new(web::Runtime {
+            config: config.clone(),
+            discovery,
+        }))
+        .0,
         config_error: watch::channel(String::new()).0,
         transcripts: Default::default(),
         sharing: Mutex::new(web::Sharing::new(connect)),
         stop: stopping,
+        trust: trust.clone(),
+        bound_port: AtomicU16::new(0),
+        streams: Arc::new(Semaphore::new(32)),
+        ticks,
     });
-    let address = socket.local_addr().map_err(|e| e.to_string())?;
+    auth::set_bound_port(&app.bound_port, address);
     println!("Remote Come Troll (Rust) on http://{address}/");
     tracing::info!(%address, "server listening");
     if args.open {
@@ -98,7 +122,10 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
         let opened = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             tokio::process::Command::new(bin)
-                .arg(format!("http://{address}/"))
+                .arg(format!(
+                    "http://{address}/#token={}",
+                    trust.mint_bootstrap()
+                ))
                 .status(),
         )
         .await;

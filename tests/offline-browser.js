@@ -1,6 +1,9 @@
 // Open the fixture server in Playwright before running this script.
 // Only static assets come from the running server. All sessions are fixtures.
 async (page) => {
+  // Each fixture context is fresh, so it authenticates with the same owner
+  // token before the API routes are blocked.
+  const auth = (path) => `ORIGIN${path}#token=TOKEN`;
   for (const mobile of [false, true]) {
     const context = await page.context().browser().newContext({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1220, height: 820 },
@@ -10,7 +13,11 @@ async (page) => {
     tab.setDefaultTimeout(4000);
     const errors = [];
     tab.on("pageerror", error => errors.push(String(error)));
-    await tab.route("**/api/**", route => route.abort());
+    await tab.route("**/api/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/auth" || path === "/api/session") return route.continue();
+      return route.abort();
+    });
     await tab.addInitScript(() => {
       let current = [true,false];
       window.EventSource = class extends EventTarget {
@@ -46,7 +53,7 @@ async (page) => {
     const check = (ok, reason) => { if (!ok) throw new Error(reason); };
     const visible = selector => tab.locator(selector).waitFor({ timeout: 3500 });
     try {
-      await tab.goto(page.url());
+      await tab.goto(auth("/"));
       await tab.waitForSelector('[data-session="local"][aria-current="true"]', { state: "attached", timeout: 5000 });
       check(await tab.locator("#composer").isEnabled(), "Local composer unavailable");
       if (mobile) {

@@ -1,9 +1,21 @@
 use super::tools;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_MESSAGES: usize = 800;
+/// One malformed record must not grow without bound while it waits for a
+/// newline. Real agent records are far smaller.
+const MAX_PARTIAL: usize = 8 * 1024 * 1024;
+/// Bounds the sparse page index; older pages beyond this are no longer
+/// addressable but the live window still works.
+const MAX_OFFSETS: usize = 50_000;
+const MAX_PENDING: usize = 2_048;
+const MAX_TASKS: usize = 1_024;
+const MAX_QUEUED: usize = 1_024;
+const MAX_TEXT: usize = 1_048_576;
+const MAX_IMAGES: usize = 4;
+const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const CLAUDE_INJECTED: &[&str] = &[
     "<local-command-caveat>",
     "<command-name>",
@@ -63,6 +75,7 @@ fn codex_user_text(content: &Value) -> String {
     text.join("\n\n")
 }
 fn images(value: &Value) -> Vec<String> {
+    let mut total = 0;
     blocks(value)
         .iter()
         .filter_map(|b| {
@@ -86,7 +99,22 @@ fn images(value: &Value) -> Vec<String> {
                 && data.len() <= 5_000_000 * 4 / 3 + 4)
                 .then(|| format!("data:{media};base64,{data}"))
         })
+        .filter_map(|image| {
+            total += image.len();
+            (total <= MAX_IMAGE_BYTES).then_some(image)
+        })
+        .take(MAX_IMAGES)
         .collect()
+}
+fn bounded(text: &str) -> String {
+    if text.len() <= MAX_TEXT {
+        return text.to_owned();
+    }
+    let mut end = MAX_TEXT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
 }
 fn injected(text: &str, prefixes: &[&str]) -> bool {
     let body = text.trim_start();
@@ -227,11 +255,14 @@ pub struct Timeline {
     pub next: i64,
     pub messages: VecDeque<Value>,
     pub offsets: HashMap<i64, Boundary>,
+    offset_order: VecDeque<i64>,
     pub partial: Vec<u8>,
     pending: HashMap<String, (i64, Value)>,
     tasks: HashMap<String, (i64, Value)>,
-    queued: HashSet<String>,
-    queued_seq: HashMap<String, i64>,
+    /// One queue per identical text. A mid-turn duplicate is a second
+    /// occurrence, not the same message seen twice.
+    queued: HashMap<String, VecDeque<i64>>,
+    queued_total: usize,
     pending_bash: Option<i64>,
     stamp: i64,
 }
@@ -243,14 +274,37 @@ impl Timeline {
             next: 1,
             messages: Default::default(),
             offsets: Default::default(),
+            offset_order: Default::default(),
             partial: Vec::new(),
             pending: Default::default(),
             tasks: Default::default(),
             queued: Default::default(),
-            queued_seq: Default::default(),
+            queued_total: 0,
             pending_bash: None,
             stamp: 0,
         }
+    }
+    fn remember_offset(&mut self, seq: i64, boundary: Boundary) {
+        self.offsets.insert(seq, boundary);
+        self.offset_order.push_back(seq);
+        while self.offset_order.len() > MAX_OFFSETS {
+            if let Some(old) = self.offset_order.pop_front() {
+                self.offsets.remove(&old);
+            }
+        }
+    }
+    fn take_queued(&mut self, text: &str) -> Option<i64> {
+        let text = text.trim();
+        let (seq, empty) = {
+            let queue = self.queued.get_mut(text)?;
+            let seq = queue.pop_front()?;
+            (seq, queue.is_empty())
+        };
+        self.queued_total = self.queued_total.saturating_sub(1);
+        if empty {
+            self.queued.remove(text);
+        }
+        Some(seq)
     }
     pub fn feed(&mut self, data: &[u8], start: u64) {
         self.feed_until(data, start, None);
@@ -283,7 +337,7 @@ impl Timeline {
                     self.claude_record(&rec, stop);
                 }
                 for seq in before..self.next {
-                    self.offsets.insert(
+                    self.remember_offset(
                         seq,
                         Boundary {
                             offset: position,
@@ -296,7 +350,13 @@ impl Timeline {
             position += size as u64;
             bytes = &bytes[pos + 1..];
         }
-        self.partial.extend_from_slice(bytes);
+        if self.partial.len().saturating_add(bytes.len()) > MAX_PARTIAL {
+            // Drop the oversized incomplete record. The reader still advances,
+            // so the next complete line starts a fresh record.
+            self.partial.clear();
+        } else {
+            self.partial.extend_from_slice(bytes);
+        }
     }
     fn emit(&mut self, role: &str, kind: &str, text: &str, ts: &Value) -> &mut Value {
         let seq = self.next;
@@ -304,6 +364,7 @@ impl Timeline {
         if self.messages.len() == MAX_MESSAGES {
             self.messages.pop_front();
         }
+        let text = bounded(text);
         self.messages.push_back(json!({"seq":seq,"role":role,"kind":kind,"text":text,"ts":ts.as_str(),"updatedAt":self.stamp}));
         self.messages.back_mut().expect("just appended")
     }
@@ -312,6 +373,11 @@ impl Timeline {
         let seq = self.next;
         self.emit("assistant", "tool", "", ts)["tool"] = value.clone();
         if !id.is_empty() {
+            if self.pending.len() >= MAX_PENDING {
+                // A transcript with thousands of unpaired calls is malformed;
+                // keep the newest and stop growing.
+                self.pending.clear();
+            }
             self.pending.insert(id.into(), (seq, value));
         }
     }
@@ -373,6 +439,9 @@ impl Timeline {
         if let Some(task) = task_id {
             tool["taskId"] = task.clone().into();
             tool["status"] = "running".into();
+            if self.tasks.len() >= MAX_TASKS {
+                self.tasks.clear();
+            }
             self.tasks.insert(task, (seq, tool.clone()));
         } else {
             if let Some(cell) = tool["cellId"].as_str()
@@ -423,12 +492,17 @@ impl Timeline {
                     return;
                 }
                 if !text.trim().is_empty() && !injected(&text, CLAUDE_INJECTED) {
-                    self.queued.insert(text.trim().into());
                     let seq = {
                         let message = self.emit("user", "text", &text, ts);
                         message["seq"].as_i64().unwrap_or(0)
                     };
-                    self.queued_seq.insert(text.trim().into(), seq);
+                    if self.queued_total < MAX_QUEUED {
+                        self.queued
+                            .entry(text.trim().into())
+                            .or_default()
+                            .push_back(seq);
+                        self.queued_total += 1;
+                    }
                 }
             }
             "attachment" => {
@@ -442,7 +516,7 @@ impl Timeline {
                     return;
                 }
                 let text = clean_user_text(&join(prompt, &["text"]));
-                if let Some(seq) = self.queued_seq.remove(text.trim()) {
+                if let Some(seq) = self.take_queued(&text) {
                     if let Some(message) = self
                         .messages
                         .iter_mut()
@@ -546,7 +620,7 @@ impl Timeline {
             self.change_task(id, "status", status.into());
             return;
         }
-        if !self.queued.remove(text.trim()) {
+        if self.take_queued(&text).is_none() {
             self.user_message(&text, content, ts, CLAUDE_INJECTED);
         }
     }
@@ -657,7 +731,7 @@ impl Timeline {
 
 #[cfg(test)]
 mod tests {
-    use super::{Timeline, clean_user_text, unwrap_pasted_content};
+    use super::{MAX_PARTIAL, MAX_TEXT, Timeline, clean_user_text, unwrap_pasted_content};
     use serde_json::json;
 
     #[test]
@@ -686,6 +760,39 @@ mod tests {
             "out\nmore\nerr"
         );
         assert_eq!(clean_user_text("plain message"), "plain message");
+    }
+
+    #[test]
+    fn identical_queued_messages_are_counted_separately() {
+        let mut timeline = Timeline::new(false, String::new());
+        let enqueue = json!({"type":"queue-operation","operation":"enqueue","content":"same","timestamp":"t"});
+        let user =
+            json!({"type":"user","timestamp":"t","message":{"role":"user","content":"same"}});
+        timeline.feed(format!("{enqueue}\n{enqueue}\n").as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 2);
+        timeline.feed(format!("{user}\n{user}\n").as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 2);
+        timeline.feed(format!("{user}\n").as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 3);
+    }
+
+    #[test]
+    fn one_oversized_text_is_cut_and_a_malformed_record_cannot_grow() {
+        let mut timeline = Timeline::new(false, String::new());
+        let huge = "x".repeat(MAX_TEXT + 10);
+        let record =
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":huge}]}});
+        timeline.feed(format!("{record}\n").as_bytes(), 0);
+        assert!(timeline.messages[0]["text"].as_str().unwrap().len() <= MAX_TEXT);
+        let mut broken = vec![b'x'; MAX_PARTIAL + 1];
+        timeline.feed(&broken, 0);
+        assert!(timeline.partial.is_empty());
+        broken.extend_from_slice(b"\n");
+        timeline.feed(
+            b"\n{\"type\":\"assistant\",\"message\":{\"content\":\"ok\"}}\n",
+            0,
+        );
+        assert_eq!(timeline.messages.len(), 2);
     }
 
     #[test]

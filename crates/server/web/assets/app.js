@@ -28,6 +28,7 @@ function stateLabel(session) {
 }
 
 const state = {
+  role: "",
   sessions: [],
   selected: null,
   serverTime: 0,
@@ -1540,6 +1541,16 @@ function settleEarlierAnchor(anchor, tries = 0) {
   }
 }
 
+// A session id can repeat on two machines. Every read carries the host the
+// panel is showing so the server can refuse an ambiguous target.
+function sessionHost(sessionId) {
+  return state.selected?.id === sessionId ? state.selected.host || "" : "";
+}
+function hostQuery(sessionId) {
+  const host = sessionHost(sessionId);
+  return host ? `host=${encodeURIComponent(host)}` : "";
+}
+
 function renderHistoryMore() {
   const show = Boolean(state.selected && !hostOffline(state.selected) && ui.hasEarlier);
   historyMore.hidden = !show;
@@ -1556,7 +1567,7 @@ async function loadEarlier() {
   renderHistoryMore();
   try {
     const response = await fetch(
-      `/api/sessions/${encodeURIComponent(sessionId)}/earlier?before=${encodeURIComponent(before)}&limit=50`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/earlier?before=${encodeURIComponent(before)}&limit=50&${hostQuery(sessionId)}`,
       { cache: "no-store" },
     );
     const data = await response.json().catch(() => ({}));
@@ -2485,7 +2496,7 @@ async function refreshScreen() {
   view.read = controller;
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(view.target.id)}/screen`, {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(view.target.id)}/screen?${hostQuery(view.target.id)}`, {
       cache: "no-store",
       signal: controller.signal,
     });
@@ -2614,15 +2625,21 @@ function deviceRow(device) {
   const dot = el("span", `device-dot${device.active ? " active" : ""}`);
   dot.setAttribute("aria-hidden", "true");
   row.appendChild(dot);
-  row.appendChild(el("span", "device-key", device.id || "unknown"));
+  const id = String(device.id || "");
+  row.appendChild(el("span", "device-key", id ? `${id.slice(0, 12)}…` : "unknown"));
   const seen = device.seen < 60
     ? `${device.seen}s`
     : `${Math.round(device.seen / 60)}m`;
   const state = device.active ? "active" : `seen ${seen} ago`;
   row.appendChild(el("span", "device-meta", device.via ? `${device.via} / ${state}` : state));
-  row.title = [device.via, device.port ? `port ${device.port}` : "", state]
+  row.title = [device.via, device.port ? `port ${device.port}` : "", id, state]
     .filter(Boolean)
     .join(" / ");
+  if (device.enrolled) {
+    const revoke = actionButton("Revoke", "btn-danger");
+    revoke.addEventListener("click", () => connectAction("revoke", revoke, { peer: id }));
+    row.appendChild(revoke);
+  }
   return row;
 }
 
@@ -2664,7 +2681,7 @@ async function copyText(text, message) {
   }
 }
 
-async function connectAction(action, button) {
+async function connectAction(action, button, payload = {}) {
   const label = button?.textContent;
   if (button) {
     button.disabled = true;
@@ -2672,7 +2689,11 @@ async function connectAction(action, button) {
   }
   ui.connectRevision++;
   try {
-    const response = await fetch(`/api/connect/${action}`, { method: "POST" });
+    const response = await fetch(`/api/connect/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     state.connect = data;
@@ -2681,9 +2702,11 @@ async function connectAction(action, button) {
     toast(
       action === "rotate"
         ? "New address issued."
-        : action === "start"
-          ? "Remote access is on."
-          : "Remote access is off.",
+        : action === "revoke"
+          ? "Device access revoked."
+          : action === "start"
+            ? "Remote access is on."
+            : "Remote access is off.",
     );
   } catch (error) {
     toast(error.message || "The connection action failed.", "negative");
@@ -2721,7 +2744,9 @@ function renderStoppedConnect() {
 function renderConnect() {
   if (!ui.connectOpen) return;
   const data = state.connect;
-  const view = JSON.stringify([data?.enabled, data?.running, data?.error, data?.address]);
+  // The pairing code is single use, so a new code must refresh the QR image
+  // even when the endpoint ticket has not changed.
+  const view = JSON.stringify([data?.enabled, data?.running, data?.error, data?.address, data?.pairUri]);
   if (ui.connectView === view) return;
   ui.connectView = view;
   const previousQr = connectBody.querySelector(".qr-card img");
@@ -2746,7 +2771,7 @@ function renderConnect() {
   }
 
   connectBody.appendChild(el("p", "dialog-note", "Remote access is on. Scan the code to connect a phone."));
-  connectBody.appendChild(connectQr(previousQr, "/api/connect/qr.svg", data.address || "running", "Reconnect a paired phone"));
+  connectBody.appendChild(connectQr(previousQr, "/api/connect/qr.svg", data.pairUri || data.address || "running", "Reconnect a paired phone"));
   const devices = el("div", "connect-devices");
   devices.id = "connect-devices";
   connectBody.appendChild(devices);
@@ -2761,6 +2786,11 @@ function renderConnect() {
   const stop = actionButton("Turn off remote access");
   stop.addEventListener("click", () => connectAction("stop", stop));
   actions.append(rotate, stop);
+  if ((data.devices || []).some((device) => device.enrolled)) {
+    const revoke = actionButton("Revoke all devices", "btn-danger");
+    revoke.addEventListener("click", () => connectAction("revoke", revoke, {}));
+    actions.appendChild(revoke);
+  }
   connectBody.appendChild(actions);
 }
 
@@ -2949,7 +2979,7 @@ async function fetchFileExistence(sessionId, paths) {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paths }),
+        body: JSON.stringify({ paths, host: sessionHost(sessionId) }),
       },
     );
     if (!response.ok) {
@@ -3030,7 +3060,7 @@ async function readPanelFile(target, targetLine) {
   fileImageEl.alt = "";
   try {
     const response = await fetch(
-      `/api/sessions/${encodeURIComponent(ui.selectedId)}/file?path=${encodeURIComponent(target)}`,
+      `/api/sessions/${encodeURIComponent(ui.selectedId)}/file?path=${encodeURIComponent(target)}&${hostQuery(ui.selectedId)}`,
     );
     const data = await response.json().catch(() => ({}));
     if (request !== ui.fileRequest) return;
@@ -3336,7 +3366,7 @@ async function toggleTaskOutput(message) {
   renderTasks();
   try {
     const response = await fetch(
-      `/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/output`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/output?${hostQuery(sessionId)}`,
     );
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -3629,8 +3659,69 @@ function bind() {
   window.addEventListener("beforeunload", stopEvents);
 }
 
-applyTheme();
-bind();
-render();
-if ("EventSource" in window) startEvents();
-else schedule(0);
+// The app opens this page with the token in the fragment. A fragment never
+// reaches the server or a referrer, and it is removed before the first paint.
+function unauthorized(message) {
+  const box = document.createElement("main");
+  box.style.cssText =
+    "max-width:34rem;margin:18vh auto;padding:0 1.5rem;font:16px/1.5 system-ui,sans-serif;color:#222";
+  const title = document.createElement("h1");
+  title.textContent = "Open the panel from the app";
+  title.style.cssText = "font-size:1.35rem;margin:0 0 .75rem";
+  const body = document.createElement("p");
+  body.textContent = message;
+  body.style.cssText = "margin:0;color:#555";
+  box.append(title, body);
+  document.body.replaceChildren(box);
+}
+
+async function authenticate() {
+  let token = "";
+  try {
+    token = new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "";
+  } catch {
+    token = "";
+  }
+  if (token) {
+    history.replaceState(null, "", location.pathname + location.search);
+    const response = await fetch("/api/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    if (!response.ok) throw new Error("The pairing link has expired.");
+  }
+  const response = await fetch("/api/session", { cache: "no-store" });
+  if (!response.ok) {
+    throw new Error(
+      response.status === 401
+        ? "This browser has no owner or device session. Open the panel from the menu bar app."
+        : "The server did not accept this session.",
+    );
+  }
+  const data = await response.json();
+  state.role = typeof data.role === "string" ? data.role : "";
+}
+
+async function boot() {
+  try {
+    await authenticate();
+  } catch (error) {
+    unauthorized(error.message || "This page is not authorized.");
+    return;
+  }
+  if (state.role !== "owner") {
+    const connect = document.querySelector("#connect-btn");
+    if (connect) {
+      connect.hidden = true;
+      connect.disabled = true;
+    }
+  }
+  applyTheme();
+  bind();
+  render();
+  if ("EventSource" in window) startEvents();
+  else schedule(0);
+}
+
+void boot();

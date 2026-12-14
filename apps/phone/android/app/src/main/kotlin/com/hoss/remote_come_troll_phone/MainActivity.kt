@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
 import android.os.Bundle
+import android.webkit.WebView
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -57,6 +58,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A debugger attached to the WebView could read the device token and
+        // drive the authenticated session. Keep inspection off in every build.
+        WebView.setWebContentsDebuggingEnabled(false)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // iroh resolves names through Android APIs. A standalone process has no
         // Java VM, so the pipe runs inside this app and receives both here.

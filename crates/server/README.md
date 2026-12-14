@@ -3,11 +3,14 @@
 From the repository root:
 
 ```sh
-cargo run --release --locked -- serve
+cargo run --release --locked -- serve --open
 ```
 
-Open <http://127.0.0.1:8787>. The executable embeds the browser client.
-Use `--help` for discovery, profile, port, and sharing options.
+The executable embeds the browser client. `--open` mints a one-time owner code
+and opens the panel; opening <http://127.0.0.1:8787> by hand shows the
+authorization message because the request has no credential. The menu bar app's
+**Open Web Console** does the same exchange. Use `--help` for discovery, profile,
+port, and sharing options.
 
 The menu and server read `~/.config/remote-come-troll/config.toml`. Use `rc-troll migrate-config` to preview imports from a prior server or Agent Board installation. The import preserves the effective identity path and paired devices.
 To enable remote session discovery, set `remotes = ["office"]` using your own SSH alias. Use `--no-connect` for a loopback-only run. Use `--port` to override port 8787.

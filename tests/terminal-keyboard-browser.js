@@ -7,6 +7,7 @@ async (page) => {
   });
   const tab = await context.newPage();
   const errors = [];
+  const auth = (path) => `ORIGIN${path}#token=TOKEN`;
   let writes = 0;
   const isWrite = (request) => request.method() === "POST" && /\/(input|keys)$/.test(request.url());
   tab.on("pageerror", error => errors.push(String(error)));
@@ -22,7 +23,7 @@ async (page) => {
     // A selection remembered before the console was limited to tmux must
     // fall back to the available pane, including when reopened on a phone.
     await tab.addInitScript(() => localStorage.setItem("rct.selected", "standalone"));
-    await tab.goto("ORIGIN");
+    await tab.goto(auth("/"));
     await tab.locator('[data-session="probe"][aria-current="true"]').waitFor({ state: "attached" });
     await tab.waitForSelector("#composer:enabled");
     if (await tab.locator('[data-session="standalone"]').count()) throw Error("Standalone session visible");

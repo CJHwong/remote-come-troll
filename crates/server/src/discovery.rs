@@ -185,8 +185,11 @@ impl Discovery {
         self.board.mark(action)
     }
 
+    /// Find the row the panel shows. `console_view` applies the same merge and
+    /// connection status the panel uses, so an operation cannot bind to a row
+    /// the user is not looking at, and a cached offline row stays marked.
     pub async fn find(&self, id: &str, force: bool) -> Option<Session> {
-        self.sessions(force)
+        self.view_for(force, Scope::Tmux)
             .await
             .into_iter()
             .find(|s| s.session_id == id)
@@ -634,6 +637,7 @@ mod tests {
                 200,
                 Proc {
                     started: String::new(),
+                    start_epoch: None,
                     pid: 200,
                     ppid: 100,
                     stat: "S".into(),
@@ -644,6 +648,7 @@ mod tests {
                 300,
                 Proc {
                     started: String::new(),
+                    start_epoch: None,
                     pid: 300,
                     ppid: 1,
                     stat: "S".into(),
@@ -654,6 +659,7 @@ mod tests {
                 203,
                 Proc {
                     started: String::new(),
+                    start_epoch: None,
                     pid: 203,
                     ppid: 100,
                     stat: "Z".into(),

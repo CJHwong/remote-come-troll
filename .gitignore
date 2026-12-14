@@ -7,3 +7,6 @@ target/
 # Local session notes and browser diagnostics can contain private data.
 /.claude/handoffs/
 .playwright-cli/
+
+# Built by apps/phone/tool/build_pipe.sh; never commit a stale copy.
+/apps/phone/android/app/src/main/jniLibs/

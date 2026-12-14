@@ -28,8 +28,10 @@ struct Listeners {
 }
 impl Listeners {
     fn start(socket: TcpListener, app: Arc<App>) -> Result<Self, String> {
+        let bound = socket.local_addr().map_err(|e| e.to_string())?;
+        super::auth::set_bound_port(&app.bound_port, bound);
         let mut listeners = Self {
-            bound: socket.local_addr().map_err(|e| e.to_string())?,
+            bound,
             active: None,
             serving: JoinSet::new(),
         };
@@ -88,6 +90,17 @@ impl Listeners {
         }));
         if let Some((socket, addr)) = new_socket {
             self.bound = addr;
+            super::auth::set_bound_port(&app.bound_port, addr);
+            // The pipe forwards to one concrete loopback address. A host
+            // change (for example 127.0.0.1 to ::1) must move the target too,
+            // or every remote request stops at the old address.
+            let mut sharing = app.sharing.lock().await;
+            sharing.connect.forward_to(&addr.ip().to_string());
+            if sharing.connect.running() {
+                sharing.connect.stop().await.map_err(|e| e.message)?;
+                sharing.connect.start().await.map_err(|e| e.message)?;
+            }
+            drop(sharing);
             self.replace(socket, app.clone());
         }
         Ok(())
@@ -161,6 +174,8 @@ mod tests {
         let args = Args::parse_from(["server", "--config", file.to_str().unwrap()]);
         fs::write(&file, format!("version=1\n[server]\nport={old_port}\n")).unwrap();
         let cfg = load(&args).unwrap();
+        let trust = Arc::new(crate::auth::Trust::open(&cfg.agents.state_dir).unwrap());
+        let bound_port = std::sync::atomic::AtomicU16::new(0);
         let app = Arc::new(App {
             runtime: watch::channel(Arc::new(Runtime {
                 config: cfg.clone(),
@@ -169,8 +184,12 @@ mod tests {
             .0,
             config_error: watch::channel(String::new()).0,
             transcripts: Default::default(),
-            sharing: Mutex::new(Sharing::new(Connect::new(&cfg, false))),
+            sharing: Mutex::new(Sharing::new(Connect::new(&cfg, false, trust.clone()))),
             stop: watch::channel(false).1,
+            trust,
+            bound_port,
+            streams: Arc::new(tokio::sync::Semaphore::new(4)),
+            ticks: watch::channel(0u64).1,
         });
         let mut listeners = Listeners::start(first, app.clone()).unwrap();
         fs::write(
@@ -215,10 +234,12 @@ mod tests {
         script(&good, "#!/bin/sh\necho endpointfixture\nexec sleep 40\n");
         script(&broken, "#!/bin/sh\nexit 1\n");
         let mut cfg = Config::default();
+        cfg.agents.state_dir = root.clone();
         cfg.connect.pipe_path = good.to_string_lossy().into_owned();
         cfg.connect.pipe_identity = identity;
         cfg.connect.allow = vec!["a".repeat(64)];
-        let mut sharing = Sharing::new(Connect::new(&cfg, true));
+        let trust = Arc::new(crate::auth::Trust::open(&root).unwrap());
+        let mut sharing = Sharing::new(Connect::new(&cfg, true, trust));
         sharing.connect.start().await.unwrap();
         let mut routine = cfg.clone();
         routine.safety.max_message_bytes += 1;

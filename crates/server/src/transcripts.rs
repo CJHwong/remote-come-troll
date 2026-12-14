@@ -12,7 +12,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
     os::unix::fs::MetadataExt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -53,14 +53,58 @@ impl Source {
         file.take(end - start).read_to_end(&mut data).await?;
         Ok(data)
     }
-    async fn task_output(&self, path: &str) -> io::Result<Value> {
+    /// Read a background task's output only when the transcript's path lands
+    /// inside a trusted runtime directory. The transcript is untrusted input.
+    async fn task_output(&self, path: &str, roots: &[PathBuf]) -> io::Result<Value> {
         let (size, data) = if let Some(host) = self.remote() {
-            let path = remote_path_expr(path);
-            let out=remote(&host,&format!("size=$(wc -c < {path}) || exit 1; printf '%s\\n' \"$size\"; tail -c {OUTPUT_LIMIT} {path}")).await?;
-            let (header, data) = split_header(&out)?;
+            let mut checks = String::new();
+            for root in roots {
+                let root = remote_path_expr(&root.to_string_lossy());
+                checks.push_str(&format!("case \"$real\" in {root}/*) ok=1;; esac\n"));
+            }
+            let script = format!(
+                r#"f=$1
+d=$(dirname -- "$f") || exit 3
+b=$(basename -- "$f") || exit 3
+r=$(cd -- "$d" && pwd -P) || exit 3
+real="$r/$b"
+[ -f "$real" ] && [ ! -L "$real" ] || exit 4
+ok=0
+{checks}
+[ "$ok" = 1 ] || {{ echo outside; exit 0; }}
+size=$(wc -c < "$real") || exit 5
+printf '%s\n' "$size"
+tail -c {OUTPUT_LIMIT} "$real"
+"#
+            );
+            let out = host
+                .run(&["sh", "-c", &script, "sh", path], None, 30)
+                .await
+                .map_err(io::Error::other)?;
+            if !out.status.success() {
+                return Err(io::Error::other("remote task output is not available"));
+            }
+            if out.stdout.starts_with(b"outside") {
+                return Err(io::Error::other(
+                    "task output is outside the runtime folder",
+                ));
+            }
+            let (header, data) = split_header(&out.stdout)?;
             (header, data.to_vec())
         } else {
-            let mut file = File::open(path).await?;
+            let real = PathBuf::from(path)
+                .canonicalize()
+                .map_err(|_| io::Error::other("task output is missing"))?;
+            let root = roots
+                .iter()
+                .find(|root| real.starts_with(root))
+                .ok_or_else(|| io::Error::other("task output is outside the runtime folder"))?;
+            let relative = real
+                .strip_prefix(root)
+                .map_err(|_| io::Error::other("task output is outside the runtime folder"))?;
+            let mut file = tokio::fs::File::from_std(
+                crate::safe_file::open(root, relative).map_err(io::Error::other)?,
+            );
             let size = file.metadata().await?.len();
             file.seek(SeekFrom::Start(size.saturating_sub(OUTPUT_LIMIT)))
                 .await?;
@@ -265,11 +309,17 @@ fi"#,
 }
 
 type SharedTailer = Arc<AsyncMutex<Tailer>>;
+/// A tailer belongs to one (host, session) pair. The same identifier on two
+/// machines is two sessions, not one shared timeline.
+type Key = (String, String);
 #[derive(Default)]
 pub struct Store {
-    sessions: Mutex<HashMap<String, (Source, SharedTailer)>>,
+    sessions: Mutex<HashMap<Key, (Source, SharedTailer)>>,
 }
 impl Store {
+    fn key(s: &Session) -> Key {
+        (s.host.clone(), s.session_id.clone())
+    }
     fn tailer(&self, s: &Session) -> Option<SharedTailer> {
         if s.transcript_path.is_empty() {
             return None;
@@ -280,21 +330,22 @@ impl Store {
             host: s.host.clone(),
             ssh: s.ssh.clone(),
         };
+        let key = Self::key(s);
         let mut entries = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((old, tailer)) = entries.get(&s.session_id)
+        if let Some((old, tailer)) = entries.get(&key)
             && old == &source
         {
             return Some(tailer.clone());
         }
         let tailer = Arc::new(AsyncMutex::new(Tailer::new(source.clone(), &s.title)));
-        entries.insert(s.session_id.clone(), (source, tailer.clone()));
+        entries.insert(key, (source, tailer.clone()));
         Some(tailer)
     }
-    pub fn prune(&self, live: &HashSet<String>) {
+    pub fn prune(&self, live: &HashSet<Key>) {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|id, _| live.contains(id));
+            .retain(|key, _| live.contains(key));
     }
     pub async fn snapshot(
         &self,
@@ -322,7 +373,12 @@ impl Store {
         let _ = tailer.refresh().await;
         Some(tailer.earlier(before, limit.clamp(1, 400)).await)
     }
-    pub async fn task_output(&self, s: &Session, id: &str) -> Option<Value> {
+    pub async fn task_output(
+        &self,
+        s: &Session,
+        id: &str,
+        config: &crate::config::Config,
+    ) -> Option<Value> {
         if id.is_empty()
             || id.len() > 64
             || !id
@@ -341,7 +397,33 @@ impl Store {
         {
             return None;
         }
-        tailer.source.task_output(path.to_str()?).await.ok()
+        let roots = task_roots(config, s);
+        tailer.source.task_output(path.to_str()?, &roots).await.ok()
+    }
+}
+
+/// Background task output is readable only under the session workspace, the
+/// runtime's own profile directory, or rc-troll's attachment store. A task id
+/// and a parent named `tasks` are not authorization on their own.
+fn task_roots(config: &crate::config::Config, s: &Session) -> Vec<PathBuf> {
+    let usable = |path: &str| !path.is_empty() && path != "/" && path != "~";
+    let mut roots = Vec::new();
+    if usable(&s.cwd) {
+        roots.push(PathBuf::from(&s.cwd));
+    }
+    if usable(&s.config_dir) {
+        roots.push(PathBuf::from(&s.config_dir));
+    }
+    if s.host == "Local" {
+        roots.push(config.agents.state_dir.join("tasks"));
+        roots.push(config.agents.state_dir.join("images"));
+        roots
+            .into_iter()
+            .filter_map(|path| path.canonicalize().ok())
+            .filter(|path| path != Path::new("/"))
+            .collect()
+    } else {
+        roots
     }
 }
 
@@ -448,6 +530,64 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fresh["nextSeq"], 2);
+    }
+
+    fn background_transcript(path: &Path, task: &str, output: &Path) -> String {
+        let text = format!(
+            "{}\n{}\n",
+            json!({"type":"assistant","message":{"content":[
+                {"type":"tool_use","id":format!("call-{task}"),"name":"Bash",
+                 "input":{"command":"sleep 1","run_in_background":true}}]}}),
+            json!({"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":format!("call-{task}"),
+                 "content":format!(
+                    "Command running in background with ID: {task}. Output is being written to: {}.",
+                    output.display())}]}})
+        );
+        std::fs::write(path, &text).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn task_output_is_limited_to_trusted_runtime_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        let tasks = work.join("tasks");
+        std::fs::create_dir_all(&tasks).unwrap();
+        let allowed = tasks.join("t1.output");
+        std::fs::write(&allowed, b"hello").unwrap();
+        let transcript = dir.path().join("allowed.jsonl");
+        let transcript = background_transcript(&transcript, "t1", &allowed);
+        let session = Session {
+            session_id: "allowed".into(),
+            host: "Local".into(),
+            runtime: "claude".into(),
+            cwd: work.to_string_lossy().into_owned(),
+            transcript_path: transcript,
+            ..Default::default()
+        };
+        let mut config = crate::config::Config::default();
+        config.agents.state_dir = dir.path().join("state");
+        let store = Store::default();
+        let found = store.task_output(&session, "t1", &config).await.unwrap();
+        assert_eq!(found["text"], "hello");
+
+        // The same shape outside every trusted folder is refused.
+        let outside = dir.path().join("outside/tasks");
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("t2.output");
+        std::fs::write(&secret, b"private").unwrap();
+        let transcript = dir.path().join("outside.jsonl");
+        let transcript = background_transcript(&transcript, "t2", &secret);
+        let session = Session {
+            session_id: "outside".into(),
+            host: "Local".into(),
+            runtime: "claude".into(),
+            cwd: dir.path().join("work").to_string_lossy().into_owned(),
+            transcript_path: transcript,
+            ..Default::default()
+        };
+        assert!(store.task_output(&session, "t2", &config).await.is_none());
     }
 
     #[tokio::test]

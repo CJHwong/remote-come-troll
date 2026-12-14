@@ -331,6 +331,11 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].connection, "offline");
         assert_eq!(rows[0].pane_id, "%42");
+        // The server lookup used by terminal and file routes keeps the same
+        // offline marker; cached rows are readable but not live targets.
+        let found = discovery.find("cached", false).await.unwrap();
+        assert_eq!(found.connection, "offline");
+        assert_eq!(found.pane_id, "%42");
     }
 
     #[tokio::test]

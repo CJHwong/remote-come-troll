@@ -9,6 +9,8 @@ use tokio::{
     sync::watch,
 };
 
+use super::Devices;
+
 struct Device {
     last: Instant,
     open: usize,
@@ -20,11 +22,19 @@ pub(super) struct Log {
 }
 impl Log {
     pub(super) fn devices(&self) -> Vec<Value> {
-        let mut devices:Vec<_>=self.devices.iter().map(|(key,d)|{
-            let age=d.last.elapsed().as_secs_f64();
-            let active=d.open>0||age<30.0;
-            (active,age.round() as u64,json!({"id":key.chars().take(12).collect::<String>(),"active":active,"seen":age.round() as u64,"via":d.via}))
-        }).collect();
+        let mut devices: Vec<_> = self
+            .devices
+            .iter()
+            .map(|(key, d)| {
+                let age = d.last.elapsed().as_secs_f64();
+                let active = d.open > 0 || age < 30.0;
+                (
+                    active,
+                    age.round() as u64,
+                    json!({"id":key,"active":active,"seen":age.round() as u64,"via":d.via}),
+                )
+            })
+            .collect();
         devices.sort_by_key(|(active, seen, _)| (!*active, *seen));
         devices.into_iter().map(|(_, _, device)| device).collect()
     }
@@ -50,17 +60,38 @@ pub(super) async fn read(
     stream: impl AsyncRead + Unpin,
     log: Arc<Mutex<Log>>,
     address: watch::Sender<String>,
+    devices: Arc<Mutex<Devices>>,
 ) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if line.trim_start().starts_with('{') {
-            if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && value["kind"] == "device"
-                && let (Some(id), Some(state)) = (value["id"].as_str(), value["state"].as_str())
-            {
-                log.lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .device(id, state);
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                match value["kind"].as_str() {
+                    Some("device") => {
+                        if let (Some(id), Some(state)) =
+                            (value["id"].as_str(), value["state"].as_str())
+                        {
+                            log.lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .device(id, state);
+                        }
+                    }
+                    Some("enrolled") => {
+                        if let (Some(id), Some(token)) =
+                            (value["id"].as_str(), value["token"].as_str())
+                        {
+                            let enrolled = devices
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .enrolled(id, token);
+                            if let Err(error) = enrolled {
+                                // The token is never part of the message.
+                                tracing::warn!(peer = %&id[..id.len().min(12)], %error, "device enrollment failed");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         } else if line.starts_with("endpoint") {
             address.send_replace(line.trim().into());

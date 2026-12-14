@@ -272,7 +272,11 @@ mod tests {
     use super::*;
     #[test]
     fn panel_uses_shared_attention_and_preserves_the_route_and_receipt() {
-        let config = rc_troll_config::Config::default();
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = rc_troll_config::Config::default();
+        // Desktop::new creates the private trust store; never point a test at
+        // the literal "~" path or the real home directory.
+        config.agents.state_dir = directory.path().into();
         let mut routes = crate::Routes::new();
         routes.insert(
             "workstation".into(),

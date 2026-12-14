@@ -34,18 +34,22 @@ fn image_type(path: &Path) -> Option<&'static str> {
         },
     )
 }
+/// The roots a session may preview. The session workspace and rc-troll's own
+/// attachment store are implicit. The filesystem root is never one. An agent
+/// started in the home directory grants that directory as its workspace; add a
+/// narrower `[safety] extra_roots` entry if that is too broad.
 fn roots(c: &Config, s: &Session) -> Vec<PathBuf> {
-    let mut roots = vec![
-        PathBuf::from(&s.cwd),
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-    ];
+    let mut roots = vec![PathBuf::from(&s.cwd)];
+    roots.push(c.agents.state_dir.join("images"));
     roots.extend(c.safety.extra_roots.iter().map(PathBuf::from));
     roots
         .into_iter()
         .filter_map(|p| p.canonicalize().ok())
+        .filter(|p| p != Path::new("/"))
         .collect()
 }
-fn resolve(roots: &[PathBuf], path: &str) -> Result<(PathBuf, PathBuf)> {
+/// Return the authorized root, the canonical file and its path under the root.
+fn resolve(roots: &[PathBuf], path: &str) -> Result<(PathBuf, PathBuf, PathBuf)> {
     let mut outside = false;
     for root in roots {
         let candidate = root.join(path);
@@ -56,7 +60,7 @@ fn resolve(roots: &[PathBuf], path: &str) -> Result<(PathBuf, PathBuf)> {
             }
             if real.is_file() {
                 let rel = real.strip_prefix(root).unwrap().to_owned();
-                return Ok((real, rel));
+                return Ok((root.clone(), real, rel));
             }
         } else if candidate.is_absolute() && !candidate.starts_with(root) {
             outside = true
@@ -136,14 +140,25 @@ pub async fn exist(c: &Config, s: &Session, paths: &[String]) -> Result<Value> {
     Ok(json!({"files":files}))
 }
 
-/// Canonicalize and check a path off the async reactor.
-async fn locate(c: &Config, s: &Session, path: &str) -> Result<(PathBuf, PathBuf)> {
+/// Canonicalize, check and open a path in one blocking step, so the file that
+/// was authorized is the file the caller reads.
+async fn locate(
+    c: &Config,
+    s: &Session,
+    path: &str,
+) -> Result<(tokio::fs::File, PathBuf, PathBuf)> {
     let c = c.clone();
     let s = s.clone();
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || resolve(&roots(&c, &s), &path))
-        .await
-        .map_err(|e| ApiError::new(500, "files", format!("file lookup failed: {e}")))?
+    tokio::task::spawn_blocking(move || {
+        let (root, real, relative) = resolve(&roots(&c, &s), &path)?;
+        let file = crate::safe_file::open(&root, &relative).map_err(|_| {
+            ApiError::new(403, "outside", "the file cannot be read from this folder")
+        })?;
+        Ok((tokio::fs::File::from_std(file), real, relative))
+    })
+    .await
+    .map_err(|e| ApiError::new(500, "files", format!("file lookup failed: {e}")))?
 }
 pub async fn read(c: &Config, s: &Session, path: &str) -> Result<Value> {
     let path = clean(path);
@@ -169,7 +184,7 @@ pub async fn read(c: &Config, s: &Session, path: &str) -> Result<Value> {
         )
         .await;
     }
-    let (real, relative) = locate(c, s, path).await?;
+    let (file, real, relative) = locate(c, s, path).await?;
     let image = image_type(&real);
     let limit = if image.is_some() {
         c.safety.max_image_bytes
@@ -177,7 +192,6 @@ pub async fn read(c: &Config, s: &Session, path: &str) -> Result<Value> {
         c.safety.max_file_bytes
     };
     let err = |_| ApiError::new(400, "read", "the file could not be read");
-    let file = tokio::fs::File::open(&real).await.map_err(err)?;
     let mut bytes = vec![];
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
@@ -232,12 +246,12 @@ fn peer_request(v: &Value) -> std::io::Result<Value> {
     }
     let path = v["path"].as_str().ok_or_else(invalid)?;
     let limit = v["limit"].as_u64().ok_or_else(invalid)?;
-    let real = match resolve(&roots, path) {
-        Ok((real, _)) => real,
+    let (root, _, relative) = match resolve(&roots, path) {
+        Ok(found) => found,
         Err(e) => return Ok(json!({"error":e.code})),
     };
     let mut bytes = Vec::new();
-    std::fs::File::open(real)?
+    crate::safe_file::open(&root, &relative)?
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -254,6 +268,27 @@ pub fn remote_files() -> std::result::Result<(), String> {
     let response = peer_request(&v).map_err(|e| e.to_string())?;
     println!("{response}");
     Ok(())
+}
+
+#[test]
+fn preview_roots_are_the_session_and_private_store_not_the_source_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let mut config = Config::default();
+    config.agents.state_dir = dir.path().join("state");
+    let session = Session {
+        cwd: work.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let roots = roots(&config, &session);
+    assert!(roots.contains(&work.canonicalize().unwrap()));
+    assert!(!roots.iter().any(|root| root == Path::new("/")));
+    assert!(
+        !roots
+            .iter()
+            .any(|root| root == Path::new(env!("CARGO_MANIFEST_DIR")))
+    );
 }
 
 #[test]

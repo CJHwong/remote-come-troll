@@ -16,11 +16,16 @@ class BrowserPage extends StatefulWidget {
     required this.port,
     required this.restart,
     required this.pairingUri,
+    this.token,
   });
 
   final int port;
   final Future<void> Function() restart;
   final String pairingUri;
+
+  /// The device token exchanged once for an HttpOnly cookie. Null before a
+  /// device is enrolled; the page then shows its authorization message.
+  final String? token;
 
   @override
   State<BrowserPage> createState() => _BrowserPageState();
@@ -31,7 +36,20 @@ class _BrowserPageState extends State<BrowserPage> {
   bool _loading = true;
   String? _error;
 
-  Uri get _page => Uri.http('127.0.0.1:${widget.port}', '/', {'view': 'phone'});
+  Uri get _page {
+    final page = Uri.http('127.0.0.1:${widget.port}', '/', {'view': 'phone'});
+    final token = widget.token;
+    return token == null
+        ? page
+        : page.replace(fragment: 'token=${Uri.encodeQueryComponent(token)}');
+  }
+
+  /// Only the exact loopback origin this page serves may keep WebView
+  /// privileges. Another port on 127.0.0.1 is a different application.
+  bool _trusted(Uri uri) =>
+      uri.scheme == 'http' &&
+      uri.host == '127.0.0.1' &&
+      uri.port == widget.port;
 
   /// The page owns an empty #phone-connection-slot in its sidebar footer. This
   /// script fills it with a chevron button. A tap posts to PhoneBridge, which
@@ -109,9 +127,9 @@ class _BrowserPageState extends State<BrowserPage> {
           onNavigationRequest: (request) {
             final uri = Uri.tryParse(request.url);
             if (uri == null) return NavigationDecision.prevent;
-            if (uri.host == '127.0.0.1' || uri.host == 'localhost') {
-              return NavigationDecision.navigate;
-            }
+            if (_trusted(uri)) return NavigationDecision.navigate;
+            // External links keep working outside the privileged page. Every
+            // other scheme and every other loopback port stays blocked.
             if (uri.scheme == 'http' || uri.scheme == 'https') {
               unawaited(launchUrl(uri, mode: LaunchMode.externalApplication));
             }
@@ -153,6 +171,8 @@ class _BrowserPageState extends State<BrowserPage> {
 
   Future<void> _installConnectionTrigger() async {
     try {
+      final current = Uri.tryParse(await _controller.currentUrl() ?? '');
+      if (current == null || !_trusted(current)) return;
       await _controller.runJavaScript(_connectionTrigger);
     } catch (_) {
       // The page still works without the header control.
