@@ -172,7 +172,14 @@ mod tests {
         let occupied = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let next_port = occupied.local_addr().unwrap().port();
         let args = Args::parse_from(["server", "--config", file.to_str().unwrap()]);
-        fs::write(&file, format!("version=1\n[server]\nport={old_port}\n")).unwrap();
+        // Keep the state directory in the test root. Without this, the reload writes the
+        // owner's real connect-allow.txt from the default ~/.local/state/rc-troll.
+        let state = format!("[agents]\nstate_dir = \"{}\"\n", root.display());
+        fs::write(
+            &file,
+            format!("version=1\n{state}[server]\nport={old_port}\n"),
+        )
+        .unwrap();
         let cfg = load(&args).unwrap();
         let trust = Arc::new(crate::auth::Trust::open(&cfg.agents.state_dir).unwrap());
         let bound_port = std::sync::atomic::AtomicU16::new(0);
@@ -194,7 +201,9 @@ mod tests {
         let mut listeners = Listeners::start(first, app.clone()).unwrap();
         fs::write(
             &file,
-            format!("version=1\n[server]\nport={next_port}\n[safety]\nmax_message_bytes=59\n"),
+            format!(
+                "version=1\n{state}[server]\nport={next_port}\n[safety]\nmax_message_bytes=59\n"
+            ),
         )
         .unwrap();
         assert!(
