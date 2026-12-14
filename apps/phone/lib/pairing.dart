@@ -1,3 +1,34 @@
+import 'dart:convert';
+
+/// A device token, bound to the ticket of the computer that issued it.
+///
+/// A token from one computer must never reach another computer's pipe. The
+/// stored record names its ticket, and a record for any other ticket is ignored.
+class DeviceToken {
+  const DeviceToken._();
+
+  static String encode(String ticket, String token) =>
+      jsonEncode({'ticket': ticket, 'token': token});
+
+  /// The token issued for [ticket], or null when the record names another
+  /// computer, is malformed, or has no token.
+  static String? forTicket(String? raw, String ticket) {
+    if (raw == null || raw.isEmpty) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map) return null;
+    final token = decoded['token'];
+    if (decoded['ticket'] != ticket || token is! String || token.isEmpty) {
+      return null;
+    }
+    return token;
+  }
+}
+
 /// A saved way to reach the computer: a dumbpipe ticket and the loopback port.
 class Pairing {
   const Pairing({
