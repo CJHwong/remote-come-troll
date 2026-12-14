@@ -15,7 +15,8 @@ case "${1-}" in
         export RC_TROLL_MEMORY=$check_dir/memory.json
         export RC_TROLL_BASE_MEMORY=$check_dir/base.json
         mkdir "$check_dir/hosts"
-        trap 'tmux -S "$socket" kill-server 2>/dev/null || true; rm -f "$socket" "$RC_TROLL_MEMORY" "$check_dir/config.toml" "$check_dir/state.json" "$check_dir/.state.lock" "$check_dir/hosts/check-host-2000-01-01.jsonl" "$check_dir"/logs/*; rmdir "$check_dir/hosts" "$check_dir/logs" "$check_dir"' EXIT
+        # The server writes files this list does not name, such as owner.token. Clear the whole folder this run made.
+        trap 'tmux -S "$socket" kill-server 2>/dev/null || true; find "$check_dir" -mindepth 1 -delete; rmdir "$check_dir"' EXIT
         tmux -S "$socket" -f /dev/null new-session -d -s check -n Initial -c "$check_dir"
         pane=$(tmux -S "$socket" new-window -dP -F '#{pane_id}' -t check -n Target -c "$check_dir")
         cat > "$check_dir/config.toml" <<EOF
