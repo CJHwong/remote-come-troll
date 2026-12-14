@@ -25,10 +25,10 @@ use anyhow::{Context, Result, bail};
 use iroh::{Endpoint, SecretKey, endpoint::presets};
 use iroh_tickets::endpoint::EndpointTicket;
 use serde::Deserialize;
-use subtle::ConstantTimeEq;
-use tokio::io::AsyncReadExt;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore, oneshot};
 
 use protocol::{ALPN, HANDSHAKE, Hello, Reply, transport};
 
@@ -36,6 +36,10 @@ const MAX_CONNECTIONS: usize = 64;
 const MAX_CONCURRENT_STREAMS: usize = 128;
 const MAX_STREAMS_PER_CONNECTION: usize = 32;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the studio has to answer one enrollment request.
+const ENROLL_TIMEOUT: Duration = Duration::from_secs(5);
+/// The control protocol version. The studio refuses any other value.
+const ALLOWLIST_VERSION: &str = "3";
 
 fn secret_text() -> Result<String> {
     let text = std::env::var("IROH_SECRET").context("IROH_SECRET is not set")?;
@@ -56,22 +60,6 @@ async fn generate_ticket() -> Result<()> {
     Ok(())
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn random_token() -> Result<String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .context("cannot read the system random source")?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
 fn read_keys(path: &Path) -> HashSet<String> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return HashSet::new();
@@ -83,90 +71,217 @@ fn read_keys(path: &Path) -> HashSet<String> {
         .collect()
 }
 
+/// One studio answer to one enrollment request.
 #[derive(Deserialize)]
-struct Pairing {
-    code: String,
-    expires: u64,
+struct Answer {
+    request: u64,
+    ok: bool,
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    error: String,
 }
 
-/// Consume the studio's current code. Renaming the file is the test for
-/// single use: only one peer can move it away.
-fn take_pairing(path: &Path, code: &str) -> bool {
-    if code.is_empty() {
-        return false;
+/// The studio's control channel. Requests leave on stdout. Answers and reload
+/// pushes arrive on stdin. The pipe never decides enrollment itself.
+#[derive(Default)]
+struct Control {
+    next: AtomicU64,
+    waiting: Mutex<HashMap<u64, oneshot::Sender<Answer>>>,
+    reload: Notify,
+    admissions: Mutex<Admissions>,
+}
+
+impl Control {
+    /// Ask the studio to enroll `peer` with `code`, or, with an empty code, to
+    /// issue a token to an allowed peer. Returns the token the studio issued.
+    async fn enroll(&self, peer: &str, code: &str) -> Result<String> {
+        self.enroll_within(peer, code, ENROLL_TIMEOUT).await
     }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(pairing) = serde_json::from_str::<Pairing>(&text) else {
-        return false;
-    };
-    if pairing.expires <= now_ms()
-        || pairing.code.len() != code.len()
-        || !bool::from(pairing.code.as_bytes().ct_eq(code.as_bytes()))
-    {
-        return false;
+
+    async fn enroll_within(&self, peer: &str, code: &str, limit: Duration) -> Result<String> {
+        let request = self.next.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = oneshot::channel();
+        self.waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(request, sender);
+        log::enroll_request(request, peer, code);
+        let outcome = tokio::time::timeout(limit, receiver).await;
+        self.waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&request);
+        match outcome {
+            Ok(Ok(answer)) if answer.ok => Ok(answer.token),
+            Ok(Ok(answer)) => bail!(answer.error),
+            Ok(Err(_)) => bail!("the computer stopped answering"),
+            Err(_) => bail!("the computer did not answer in time"),
+        }
     }
-    let used = path.with_extension("used");
-    match std::fs::rename(path, used) {
-        Ok(()) => true,
-        Err(_) => false,
+
+    /// Deliver an answer to the request it names. An answer for a request that
+    /// already timed out has no waiter, so it is dropped.
+    fn answer(&self, answer: Answer) {
+        let waiter = self
+            .waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&answer.request);
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(answer);
+        }
     }
 }
 
+/// Read the studio's control lines until stdin closes. Closing means the studio
+/// is gone, so the listener must stop too.
+async fn read_control<R: tokio::io::AsyncBufRead + Unpin>(
+    mut lines: tokio::io::Lines<R>,
+    control: Arc<Control>,
+    shutdown: Arc<Notify>,
+) {
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        match value["kind"].as_str() {
+            Some("reload") => control.reload.notify_one(),
+            Some("reply") => {
+                if let Ok(answer) = serde_json::from_value::<Answer>(value) {
+                    control.answer(answer);
+                }
+            }
+            _ => {}
+        }
+    }
+    shutdown.notify_one();
+}
+
+/// What the pipe does with one greeting, before it asks the studio anything.
+#[derive(Debug, PartialEq)]
+enum Admission {
+    /// An allowed peer with a token. The studio checks the token on each HTTP
+    /// request, so the pipe needs no answer.
+    Forward,
+    /// Ask the studio. This covers a pairing code, and an allowed peer that
+    /// has lost its token.
+    Ask,
+    /// Refuse at once. The peer is unknown and sent no code.
+    Refuse,
+}
+
+fn admission(known: bool, token: &str, code: &str) -> Admission {
+    match (known, token.is_empty(), code.is_empty()) {
+        (true, false, true) => Admission::Forward,
+        (false, _, true) => Admission::Refuse,
+        _ => Admission::Ask,
+    }
+}
+
+/// Every open connection, kept so a revocation can close it. This does not
+/// report device state. Only admitted streams do, through `AdmittedStream`.
 struct Active {
-    counts: HashMap<String, usize>,
     handles: Vec<(u64, String, iroh::endpoint::Connection)>,
 }
 impl Active {
-    fn add(&mut self, id: u64, peer: &str, connection: &iroh::endpoint::Connection) -> bool {
+    fn add(&mut self, id: u64, peer: &str, connection: &iroh::endpoint::Connection) {
         self.handles.push((id, peer.to_owned(), connection.clone()));
-        let count = self.counts.entry(peer.to_owned()).or_insert(0);
-        *count += 1;
-        *count == 1
     }
-    fn remove(&mut self, id: u64) -> bool {
-        let Some(index) = self.handles.iter().position(|(handle, _, _)| *handle == id) else {
-            return false;
-        };
-        let (_, peer, _) = self.handles.remove(index);
-        let Some(count) = self.counts.get_mut(&peer) else {
-            return false;
-        };
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            self.counts.remove(&peer);
-            true
-        } else {
-            false
-        }
+    fn remove(&mut self, id: u64) {
+        self.handles.retain(|(handle, _, _)| *handle != id);
     }
     fn close_disallowed(&mut self, allowed: &HashSet<String>) {
-        let mut closed = HashSet::new();
         self.handles.retain(|(_, peer, connection)| {
             if allowed.contains(peer) {
                 true
             } else {
                 connection.close(2u32.into(), b"device revoked");
-                closed.insert(peer.clone());
                 false
             }
         });
-        for peer in closed {
-            self.counts.remove(&peer);
-            log::device(&peer, "idle");
+    }
+}
+
+/// Admitted streams per device. A device is active while one is open, so a
+/// refused peer never gets a count and never reads as connected.
+#[derive(Default)]
+struct Admissions {
+    open: HashMap<String, usize>,
+}
+impl Admissions {
+    /// Count one more open stream. Returns true for the first one.
+    fn open(&mut self, peer: &str) -> bool {
+        let count = self.open.entry(peer.to_owned()).or_insert(0);
+        *count += 1;
+        *count == 1
+    }
+    /// Count one stream closed. Returns true when it was the last one.
+    fn close(&mut self, peer: &str) -> bool {
+        match self.open.get_mut(peer) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                false
+            }
+            Some(_) => {
+                self.open.remove(peer);
+                true
+            }
+            None => false,
         }
     }
 }
 
+/// One admitted stream. The device reads active on its first open stream and
+/// idle when its last one closes.
+struct AdmittedStream {
+    control: Arc<Control>,
+    peer: String,
+}
+impl AdmittedStream {
+    fn open(control: Arc<Control>, peer: &str) -> Self {
+        let first = control
+            .admissions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .open(peer);
+        if first {
+            log::device(peer, "active");
+        }
+        Self {
+            control,
+            peer: peer.to_owned(),
+        }
+    }
+}
+impl Drop for AdmittedStream {
+    fn drop(&mut self) {
+        let last = self
+            .control
+            .admissions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .close(&self.peer);
+        if last {
+            log::device(&self.peer, "idle");
+        }
+    }
+}
+
+/// Keep the admitted set equal to the allow file. The studio pushes a reload
+/// after each change. The two-second tick is only a backstop.
 async fn watch_allowlist(
     path: PathBuf,
     allowed: Arc<Mutex<HashSet<String>>>,
     active: Arc<Mutex<Active>>,
+    control: Arc<Control>,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     loop {
-        interval.tick().await;
+        tokio::select! {
+            _ = interval.tick() => {}
+            _ = control.reload.notified() => {}
+        }
         let next = read_keys(&path);
         let changed = {
             let mut allowed = allowed.lock().unwrap_or_else(|p| p.into_inner());
@@ -193,7 +308,6 @@ async fn listen(
     identity: Option<PathBuf>,
     seeded: HashSet<String>,
     allow_file: Option<PathBuf>,
-    pair_file: Option<PathBuf>,
 ) -> Result<()> {
     let text = secret_text()?;
     let secret = SecretKey::from_str(&text).context("IROH_SECRET is not a 32 byte hex key")?;
@@ -210,20 +324,29 @@ async fn listen(
         _ => seeded,
     }));
     let active = Arc::new(Mutex::new(Active {
-        counts: HashMap::new(),
         handles: Vec::new(),
     }));
     let next_connection = Arc::new(AtomicU64::new(1));
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let streams = Arc::new(Semaphore::new(MAX_CONCURRENT_STREAMS));
+    let control = Arc::new(Control::default());
+    let shutdown = Arc::new(Notify::new());
     if let Some(path) = allow_file.clone() {
-        tokio::spawn(watch_allowlist(path, allowed.clone(), active.clone()));
+        tokio::spawn(watch_allowlist(
+            path,
+            allowed.clone(),
+            active.clone(),
+            control.clone(),
+        ));
     }
-    // The parent holds the write end of stdin. When it dies, the read sees EOF
-    // and this listener exits, so a killed server cannot leave a listener with
-    // an old identity behind.
-    let mut stdin = tokio::io::stdin();
-    let mut byte = [0u8; 1];
+    // The parent holds the write end of stdin and answers on it. When the parent
+    // dies, stdin closes and this listener exits, so a killed server cannot leave
+    // a listener with an old identity behind.
+    tokio::spawn(read_control(
+        BufReader::new(tokio::io::stdin()).lines(),
+        control.clone(),
+        shutdown.clone(),
+    ));
     let mut ticker = tokio::time::interval(Duration::from_secs(2));
     loop {
         let incoming = tokio::select! {
@@ -238,7 +361,7 @@ async fn listen(
                 }
                 continue;
             }
-            _ = stdin.read(&mut byte) => break,
+            _ = shutdown.notified() => break,
             incoming = endpoint.accept() => incoming,
             _ = tokio::signal::ctrl_c() => break,
         };
@@ -255,7 +378,7 @@ async fn listen(
         };
         let active = active.clone();
         let allowed = allowed.clone();
-        let pair_file = pair_file.clone();
+        let control = control.clone();
         let host = host.clone();
         let streams = streams.clone();
         let id = next_connection.fetch_add(1, Ordering::Relaxed);
@@ -265,26 +388,21 @@ async fn listen(
                 return;
             };
             let peer = connection.remote_id().to_string();
-            if active
+            active
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .add(id, &peer, &connection)
-            {
-                log::device(&peer, "active");
-            }
+                .add(id, &peer, &connection);
             serve_connection(
                 connection,
                 port,
                 &host,
                 peer.clone(),
                 allowed,
-                pair_file,
+                control,
                 streams,
             )
             .await;
-            if active.lock().unwrap_or_else(|p| p.into_inner()).remove(id) {
-                log::device(&peer, "idle");
-            }
+            active.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
         });
     }
     // Close every connection a revoked or departed device still holds.
@@ -305,7 +423,7 @@ async fn serve_connection(
     host: &str,
     peer: String,
     allowed: Arc<Mutex<HashSet<String>>>,
-    pair_file: Option<PathBuf>,
+    control: Arc<Control>,
     global_streams: Arc<Semaphore>,
 ) {
     let name = format!("connection from {}", &peer[..peer.len().min(10)]);
@@ -323,13 +441,13 @@ async fn serve_connection(
         let host = host.to_owned();
         let peer = peer.clone();
         let allowed = allowed.clone();
-        let pair_file = pair_file.clone();
+        let control = control.clone();
         let name = name.clone();
         tokio::spawn(async move {
             let _local = local;
             let _global = global;
             if let Err(error) =
-                forward_stream(send, recv, &peer, allowed, pair_file, port, &host).await
+                forward_stream(send, recv, &peer, allowed, control, port, &host).await
             {
                 log::line(&format!("{name} forward failed: {error:#}"));
             }
@@ -342,7 +460,7 @@ async fn forward_stream(
     mut recv: iroh::endpoint::RecvStream,
     peer: &str,
     allowed: Arc<Mutex<HashSet<String>>>,
-    pair_file: Option<PathBuf>,
+    control: Arc<Control>,
     port: u16,
     host: &str,
 ) -> Result<()> {
@@ -357,40 +475,29 @@ async fn forward_stream(
     .await
     .map_err(|_| anyhow::anyhow!("the peer did not greet in time"))??;
     let greeting: Hello = serde_json::from_slice(&greeting)?;
-    let known = allowed
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .contains(peer);
-    let enrolled = if known {
-        false
-    } else {
-        let Some(path) = pair_file.as_deref() else {
-            bail!("the peer is not enrolled");
-        };
-        if !take_pairing(path, &greeting.code) {
-            protocol::write_greeting(
-                &mut send,
-                &Reply {
-                    ok: false,
-                    error: "device not enrolled".into(),
-                    ..Reply::default()
-                },
-            )
-            .await?;
-            bail!("the peer is not enrolled and the pairing code is not valid");
+    let known = is_admitted(&allowed, peer);
+    let token = match admission(known, &greeting.token, &greeting.code) {
+        Admission::Forward => String::new(),
+        Admission::Refuse => {
+            refuse(&mut send, "device not enrolled").await?;
+            bail!("the peer is not enrolled and sent no pairing code");
         }
-        tracing_allowed(&allowed, peer);
-        true
+        Admission::Ask => match control.enroll(peer, &greeting.code).await {
+            Ok(token) => {
+                // The studio wrote the allow file before it answered, so this
+                // admission matches the file.
+                admit(&allowed, peer);
+                token
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                refuse(&mut send, &message).await?;
+                bail!("enrollment refused: {message}");
+            }
+        },
     };
-    // A configured or paired peer that has no device token yet gets one on its
-    // first connection. The server stores only its hash; the phone keeps it.
-    let token = if enrolled || greeting.token.is_empty() {
-        let token = random_token()?;
-        log::enroll(peer, &token);
-        token
-    } else {
-        String::new()
-    };
+    // Count the stream only after admission. It stays counted until this function returns.
+    let _admitted = AdmittedStream::open(control.clone(), peer);
     protocol::write_greeting(
         &mut send,
         &Reply {
@@ -408,11 +515,31 @@ async fn forward_stream(
     Ok(())
 }
 
-fn tracing_allowed(allowed: &Arc<Mutex<HashSet<String>>>, peer: &str) {
+fn is_admitted(allowed: &Mutex<HashSet<String>>, peer: &str) -> bool {
+    allowed
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(peer)
+}
+
+/// Add a peer after the studio acknowledged it. Nothing else adds a peer.
+fn admit(allowed: &Mutex<HashSet<String>>, peer: &str) {
     allowed
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .insert(peer.to_owned());
+}
+
+async fn refuse(send: &mut iroh::endpoint::SendStream, error: &str) -> Result<()> {
+    protocol::write_greeting(
+        send,
+        &Reply {
+            ok: false,
+            error: error.into(),
+            ..Reply::default()
+        },
+    )
+    .await
 }
 
 #[tokio::main]
@@ -421,7 +548,7 @@ async fn main() -> Result<()> {
     match arguments.get(1).map(String::as_str) {
         Some("generate-ticket") => generate_ticket().await,
         Some("device-allowlist-version") => {
-            println!("2");
+            println!("{ALLOWLIST_VERSION}");
             Ok(())
         }
         Some("listen") => {
@@ -437,7 +564,6 @@ async fn main() -> Result<()> {
             let host = value("--host").unwrap_or_else(|| "127.0.0.1".into());
             let identity = value("--identity").map(PathBuf::from);
             let allow_file = value("--allow-file").map(PathBuf::from);
-            let pair_file = value("--pair-file").map(PathBuf::from);
             let seeded = match value("--allow") {
                 Some(keys) => keys
                     .split(',')
@@ -446,11 +572,11 @@ async fn main() -> Result<()> {
                     .collect::<HashSet<_>>(),
                 None => HashSet::new(),
             };
-            listen(port, host, identity, seeded, allow_file, pair_file).await
+            listen(port, host, identity, seeded, allow_file).await
         }
         _ => {
             eprintln!(
-                "usage: rc-troll-pipe generate-ticket | listen --port N [--host H] [--allow-file P] [--pair-file P]"
+                "usage: rc-troll-pipe generate-ticket | listen --port N [--host H] [--allow-file P]"
             );
             std::process::exit(2);
         }
@@ -461,28 +587,179 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Start a request, wait until it is registered, then answer it.
+    async fn answer_when_waiting(control: Arc<Control>, answer: Answer) {
+        while control
+            .waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+        control.answer(answer);
+    }
+
+    #[tokio::test]
+    async fn a_studio_answer_reaches_its_own_request() {
+        let control = Arc::new(Control::default());
+        let asking = tokio::spawn({
+            let control = control.clone();
+            async move {
+                control
+                    .enroll_within("peer", "code", Duration::from_secs(5))
+                    .await
+            }
+        });
+        answer_when_waiting(
+            control.clone(),
+            Answer {
+                request: 0,
+                ok: true,
+                token: "issued".into(),
+                error: String::new(),
+            },
+        )
+        .await;
+        assert_eq!(asking.await.unwrap().unwrap(), "issued");
+        assert!(control.waiting.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_carries_the_studio_reason() {
+        let control = Arc::new(Control::default());
+        let asking = tokio::spawn({
+            let control = control.clone();
+            async move {
+                control
+                    .enroll_within("peer", "", Duration::from_secs(5))
+                    .await
+            }
+        });
+        answer_when_waiting(
+            control.clone(),
+            Answer {
+                request: 0,
+                ok: false,
+                token: String::new(),
+                error: "The pairing code is wrong or has expired.".into(),
+            },
+        )
+        .await;
+        let error = asking.await.unwrap().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The pairing code is wrong or has expired."
+        );
+    }
+
+    /// A studio that never answers must not hold the stream open. The pipe
+    /// refuses at the deadline and forgets the request.
+    #[tokio::test]
+    async fn an_unanswered_request_is_refused_at_the_deadline() {
+        let control = Control::default();
+        let error = control
+            .enroll_within("peer", "code", Duration::from_millis(20))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("did not answer in time"));
+        assert!(control.waiting.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_answer_for_an_unknown_request_is_dropped() {
+        let control = Control::default();
+        control.answer(Answer {
+            request: 77,
+            ok: true,
+            token: "stray".into(),
+            error: String::new(),
+        });
+        assert!(control.waiting.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_studio_closing_stdin_stops_the_listener() {
+        let control = Arc::new(Control::default());
+        let shutdown = Arc::new(Notify::new());
+        read_control(BufReader::new(&b""[..]).lines(), control, shutdown.clone()).await;
+        tokio::time::timeout(Duration::from_secs(1), shutdown.notified())
+            .await
+            .expect("EOF on stdin must stop the listener");
+    }
+
+    #[tokio::test]
+    async fn a_reload_line_wakes_the_allowlist_watcher() {
+        let control = Arc::new(Control::default());
+        let shutdown = Arc::new(Notify::new());
+        read_control(
+            BufReader::new(&b"{\"kind\":\"reload\"}\n"[..]).lines(),
+            control.clone(),
+            shutdown,
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(1), control.reload.notified())
+            .await
+            .expect("a reload line must reach the watcher");
+    }
+
+    /// Only an allowed device with a token skips the studio. Everything else
+    /// is decided by the studio, or refused when it has no code.
+    /// A device reads active only while an admitted stream is open. The first
+    /// open and the last close are the only transitions the log reports.
     #[test]
-    fn a_pairing_code_is_single_use_and_expires() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("pairing.json");
-        let now = now_ms();
-        std::fs::write(
-            &path,
-            serde_json::json!({"code":"a".repeat(32),"expires":now + 60_000}).to_string(),
+    fn a_device_is_active_only_while_an_admitted_stream_is_open() {
+        let mut admissions = Admissions::default();
+        assert!(
+            admissions.open("p"),
+            "the first admitted stream activates the device"
+        );
+        assert!(
+            !admissions.open("p"),
+            "a second stream is not a new transition"
+        );
+        assert!(!admissions.close("p"), "one stream is still open");
+        assert!(
+            admissions.close("p"),
+            "the last close makes the device idle"
+        );
+        assert!(
+            !admissions.close("p"),
+            "a close with nothing open reports nothing"
+        );
+        assert!(
+            admissions.open("p"),
+            "a new stream starts a new active period"
+        );
+    }
+
+    /// The server writes these reply lines, and its test asserts the same shapes.
+    /// The pipe must read them as answers, or every pairing times out.
+    #[test]
+    fn the_server_reply_lines_parse_as_pipe_answers() {
+        let granted: Answer =
+            serde_json::from_str(r#"{"kind":"reply","request":7,"ok":true,"token":"t0k"}"#)
+                .unwrap();
+        assert_eq!((granted.request, granted.ok), (7, true));
+        assert_eq!(granted.token, "t0k");
+        assert!(granted.error.is_empty());
+        let refused: Answer = serde_json::from_str(
+            r#"{"kind":"reply","request":8,"ok":false,"error":"The pairing code is wrong or has expired."}"#,
         )
         .unwrap();
-        assert!(!take_pairing(&path, &"b".repeat(32)));
-        assert!(path.exists());
-        assert!(take_pairing(&path, &"a".repeat(32)));
-        // The first use moved the file away, so the code cannot enroll again.
-        assert!(!path.exists());
-        assert!(!take_pairing(&path, &"a".repeat(32)));
-        std::fs::write(
-            &path,
-            serde_json::json!({"code":"c".repeat(32),"expires":now.saturating_sub(1)}).to_string(),
-        )
-        .unwrap();
-        assert!(!take_pairing(&path, &"c".repeat(32)));
+        assert_eq!((refused.request, refused.ok), (8, false));
+        assert!(refused.token.is_empty());
+        assert_eq!(refused.error, "The pairing code is wrong or has expired.");
+    }
+
+    #[test]
+    fn the_pipe_asks_the_studio_except_for_a_known_device_with_a_token() {
+        assert_eq!(admission(true, "t", ""), Admission::Forward);
+        assert_eq!(admission(true, "", ""), Admission::Ask);
+        assert_eq!(admission(true, "t", "c"), Admission::Ask);
+        assert_eq!(admission(false, "", "c"), Admission::Ask);
+        assert_eq!(admission(false, "t", ""), Admission::Refuse);
+        assert_eq!(admission(false, "", ""), Admission::Refuse);
     }
 
     #[test]

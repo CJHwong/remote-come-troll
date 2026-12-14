@@ -12,8 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use iroh::endpoint::Connection;
 
-/// The parent server reads stdout as a control channel. Enrollment lines carry
-/// the new device token once; the token is never written to the log file.
+/// The parent server reads stdout as a control channel. Enrollment requests carry
+/// the pairing code to the server once; neither the code nor a token is logged.
 static CONTROL: Mutex<()> = Mutex::new(());
 
 // The control lines are consumed by the `rc-troll-pipe` binary. The library
@@ -35,10 +35,11 @@ pub fn device(id: &str, state: &str) {
     control(serde_json::json!({"kind":"device","id":id,"state":state,"at":at}));
 }
 
-/// Report a new device token to the server, which stores only its hash.
+/// Ask the studio to decide one enrollment. The code goes to the studio on
+/// stdout and is never written to the log file.
 #[allow(dead_code)]
-pub fn enroll(peer: &str, token: &str) {
-    control(serde_json::json!({"kind":"enrolled","id":peer,"token":token}));
+pub fn enroll_request(request: u64, peer: &str, code: &str) {
+    control(serde_json::json!({"kind":"enroll","request":request,"peer":peer,"code":code}));
 }
 
 pub fn line(message: &str) {

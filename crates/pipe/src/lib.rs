@@ -472,7 +472,9 @@ async fn forward(tcp: tokio::net::TcpStream, studio: &Studio) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Awake, PAUSED_AFTER_MS, asker_left};
+    use super::{
+        ALPN, Awake, CancellationToken, PAUSED_AFTER_MS, TcpListener, asker_left, run, transport,
+    };
 
     #[test]
     fn a_gap_between_ticks_marks_one_pause() {
@@ -512,5 +514,178 @@ mod tests {
         assert!(!asker_left(&anyhow::Error::from(lost)));
         let timeout = std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out");
         assert!(!asker_left(&anyhow::Error::from(timeout)));
+    }
+
+    const CODE: &str = "round-trip-code";
+
+    /// The phone enrolls over real iroh streams with the real listener process. The test plays
+    /// the studio on the listener's stdio and answers its enrollment request.
+    ///
+    /// It needs n0 relay and discovery access, so it is ignored by default. Run it with
+    /// `cargo test -p rc-troll-pipe a_phone_enrolls -- --ignored` after building the package.
+    #[tokio::test]
+    #[ignore = "needs n0 relay and discovery access"]
+    async fn a_phone_enrolls_through_the_real_listener() {
+        use iroh::{Endpoint, SecretKey, endpoint::presets};
+        use iroh_tickets::endpoint::EndpointTicket;
+        use std::process::Stdio;
+        use std::str::FromStr;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let exe = std::env::current_exe().expect("the test binary has a path");
+        let listener_binary = exe
+            .parent()
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join("rc-troll-pipe"))
+            .expect("the test binary sits in a target directory");
+        let mut listener = tokio::process::Command::new(&listener_binary)
+            .args(["listen", "--port", "1", "--host", "127.0.0.1"])
+            .env("IROH_SECRET", "07".repeat(32))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("the listener binary starts");
+        let mut studio_in = listener.stdin.take().expect("piped stdin");
+        let mut studio_out = BufReader::new(listener.stdout.take().expect("piped stdout")).lines();
+        let ticket_line = studio_out
+            .next_line()
+            .await
+            .expect("the listener writes its ticket")
+            .expect("the listener prints a ticket line");
+        let ticket = EndpointTicket::from_str(&ticket_line).expect("the printed ticket parses");
+
+        let phone_key = SecretKey::from_str(&"09".repeat(32)).expect("a valid test key");
+        let phone = Endpoint::builder(presets::N0)
+            .secret_key(phone_key)
+            .alpns(vec![ALPN.to_vec()])
+            .transport_config(transport())
+            .bind()
+            .await
+            .expect("the phone endpoint binds");
+        let local = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("the local listener binds");
+        let port = local.local_addr().expect("a local address").port();
+        let stop = CancellationToken::new();
+        tokio::spawn(run(
+            ticket,
+            phone.clone(),
+            local,
+            stop.clone(),
+            None,
+            Some(CODE.to_owned()),
+        ));
+        // The WebView's first request opens the stream that starts the enrollment.
+        let _webview = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("the local listener accepts");
+
+        let token = "ab".repeat(32);
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while let Ok(Some(line)) = studio_out.next_line().await {
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                if value["kind"].as_str() != Some("enroll") {
+                    continue;
+                }
+                assert_eq!(value["code"].as_str(), Some(CODE));
+                let request = value["request"].as_u64().expect("a request number");
+                let reply = format!(
+                    "{{\"kind\":\"reply\",\"request\":{request},\"ok\":true,\"token\":\"{token}\"}}\n"
+                );
+                studio_in
+                    .write_all(reply.as_bytes())
+                    .await
+                    .expect("the listener reads the reply");
+                return true;
+            }
+            false
+        })
+        .await;
+        assert_eq!(
+            asked,
+            Ok(true),
+            "the listener never asked the studio to enroll"
+        );
+
+        let mut stored = None;
+        for _ in 0..300 {
+            let current = super::DEVICE_TOKEN
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if current.is_some() {
+                stored = current;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        stop.cancel();
+        phone.close().await;
+        assert_eq!(
+            stored.as_deref(),
+            Some(token.as_str()),
+            "the phone did not keep the token"
+        );
+    }
+
+    /// The phone side of `tests/enrollment-live-probe.py`. The probe starts a real server and
+    /// passes a pairing link from it through the environment. The test writes the token the
+    /// phone keeps, so the probe can use it on the server.
+    #[tokio::test]
+    #[ignore = "driven by tests/enrollment-live-probe.py"]
+    async fn a_phone_enrolls_from_the_environment() {
+        use iroh::{Endpoint, SecretKey, endpoint::presets};
+        use iroh_tickets::endpoint::EndpointTicket;
+        use std::str::FromStr;
+
+        let ticket_text = std::env::var("RCT_PAIR_TICKET").expect("the probe sets RCT_PAIR_TICKET");
+        let code = std::env::var("RCT_PAIR_CODE").expect("the probe sets RCT_PAIR_CODE");
+        let output = std::env::var("RCT_TOKEN_OUT").expect("the probe sets RCT_TOKEN_OUT");
+        let ticket = EndpointTicket::from_str(&ticket_text).expect("the pairing ticket parses");
+        let phone = Endpoint::builder(presets::N0)
+            .secret_key(SecretKey::from_str(&"09".repeat(32)).expect("a valid test key"))
+            .alpns(vec![ALPN.to_vec()])
+            .transport_config(transport())
+            .bind()
+            .await
+            .expect("the phone endpoint binds");
+        let local = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("the local listener binds");
+        let port = local.local_addr().expect("a local address").port();
+        let stop = CancellationToken::new();
+        tokio::spawn(run(
+            ticket,
+            phone.clone(),
+            local,
+            stop.clone(),
+            None,
+            Some(code),
+        ));
+        let _webview = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("the local listener accepts");
+
+        let token = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            loop {
+                let stored = super::DEVICE_TOKEN
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                if let Some(token) = stored {
+                    return token;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the studio did not enroll the phone in time");
+        stop.cancel();
+        phone.close().await;
+        std::fs::write(output, token).expect("the probe's token file is writable");
     }
 }
