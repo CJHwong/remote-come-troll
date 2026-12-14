@@ -1,7 +1,7 @@
 //! Terminal actions always resolve their destination on the server.
 use crate::{
     config::Config,
-    discovery::{Discovery, Session},
+    discovery::{Discovery, Lookup, Session},
     error::ApiError,
     images::{self, Attachment},
     transport::Host,
@@ -70,6 +70,22 @@ fn tmux_error(message: impl Into<String>) -> ApiError {
 }
 fn stale(message: &str) -> ApiError {
     ApiError::new(409, "stale", message)
+}
+/// Find the session on the named host. Without a host, a shared id is refused, not guessed.
+async fn lookup_session(
+    discovery: &Discovery,
+    id: &str,
+    host: Option<&str>,
+) -> Result<Session, ApiError> {
+    match discovery.lookup(id, host, false).await {
+        Lookup::Found(session) => Ok(*session),
+        Lookup::Ambiguous => Err(ApiError::new(
+            409,
+            "host",
+            "Two machines have this session. Open it from the session list again.",
+        )),
+        Lookup::Missing => Err(stale("this session is no longer live")),
+    }
 }
 /// The text reached the draft, but the final check or the Enter did not
 /// complete. Never retry this automatically.
@@ -556,10 +572,7 @@ pub async fn send(
         ));
     }
     check_parts(&parts, text, config.safety.max_message_bytes)?;
-    let session = discovery
-        .find(id, false)
-        .await
-        .ok_or_else(|| stale("this session is no longer live"))?;
+    let session = lookup_session(discovery, id, expected_host).await?;
     live(&session)?;
     if expected_host.is_some_and(|host| host != session.host) {
         return Err(stale("The selected session moved to another host."));
@@ -797,10 +810,7 @@ async fn resolve_terminal<'a>(
     id: &str,
     expected: Option<(&str, &str)>,
 ) -> Result<TerminalTarget<'a>, ApiError> {
-    let session = discovery
-        .find(id, false)
-        .await
-        .ok_or_else(|| stale("this session is no longer live"))?;
+    let session = lookup_session(discovery, id, expected.map(|(host, _)| host)).await?;
     live(&session)?;
     if expected.is_some_and(|(host, pane)| host != session.host || pane != session.pane_id) {
         return Err(stale("The selected terminal changed. Reopen Terminal."));
@@ -903,10 +913,7 @@ pub async fn screen(
     id: &str,
     expected_host: Option<&str>,
 ) -> Result<Value, ApiError> {
-    let session = discovery
-        .find(id, false)
-        .await
-        .ok_or_else(|| ApiError::new(404, "stale", "this session is no longer live"))?;
+    let session = lookup_session(discovery, id, expected_host).await?;
     live(&session)?;
     if expected_host.is_some_and(|host| !host.is_empty() && host != session.host) {
         return Err(stale("The selected session moved to another host."));

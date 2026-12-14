@@ -2,7 +2,7 @@ use crate::{
     auth::{self, Context, Role},
     config::Config,
     connect::Connect,
-    discovery::{Discovery, Session},
+    discovery::{Discovery, Lookup, Session, select_row},
     error::{ApiError, Result},
     files, images, terminal,
     transcripts::Store,
@@ -50,15 +50,13 @@ impl Sharing {
         if old.connect == next.connect {
             return Ok(());
         }
+        // The startup preference acts only at launch. A reload keeps the sharing state it found.
         let running = self.connect.running();
-        let desired = allowed
-            && if old.connect.enabled != next.connect.enabled {
-                next.connect.enabled
-            } else {
-                running
-            };
+        let desired = allowed && running;
         let mut replacement = Connect::new(next, allowed, self.connect.trust.clone());
         replacement.forward_to(&self.connect.forward_host);
+        // A key the config dropped loses access before a pipe start can fail.
+        replacement.reconcile_configured()?;
         if desired {
             replacement.preflight_start().await.map_err(|e| e.message)?;
         }
@@ -164,7 +162,7 @@ fn object(body: &Bytes) -> Result<Value> {
     Ok(v)
 }
 impl App {
-    async fn snapshot(&self, id: &str, after: i64, since: i64) -> Value {
+    async fn snapshot(&self, id: &str, host: Option<&str>, after: i64, since: i64) -> Value {
         let runtime = self.runtime.borrow().clone();
         let sessions = runtime.discovery.console_view().await;
         self.transcripts.prune(
@@ -173,10 +171,9 @@ impl App {
                 .map(|s| (s.host.clone(), s.session_id.clone()))
                 .collect(),
         );
-        let selected = if let Some(s) = sessions.iter().find(|s| s.session_id == id) {
-            self.selected(s, after, since, &runtime.config).await
-        } else {
-            Value::Null
+        let selected = match select_row(&sessions, id, host) {
+            Some(s) => self.selected(s, after, since, &runtime.config).await,
+            None => Value::Null,
         };
         let mut v = runtime.discovery.diagnostics().await;
         v["configError"] = json!(self.config_error.borrow().as_str());
@@ -218,11 +215,20 @@ impl App {
     }
 }
 impl Runtime {
-    async fn find(&self, id: &str, status: u16) -> Result<Session> {
-        self.discovery
-            .find(id, false)
-            .await
-            .ok_or_else(|| ApiError::new(status, "stale", "this session is no longer live"))
+    async fn find(&self, id: &str, host: Option<&str>, status: u16) -> Result<Session> {
+        match self.discovery.lookup(id, host, false).await {
+            Lookup::Found(session) => Ok(*session),
+            Lookup::Ambiguous => Err(ApiError::new(
+                409,
+                "host",
+                "Two machines have this session. Open it from the session list again.",
+            )),
+            Lookup::Missing => Err(ApiError::new(
+                status,
+                "stale",
+                "this session is no longer live",
+            )),
+        }
     }
 }
 async fn session_identity(Extension(context): Extension<Context>) -> Json<Value> {
@@ -236,6 +242,7 @@ async fn state(
     let mut value = a
         .snapshot(
             q.get("session").map_or("", String::as_str),
+            q.get("host").map(String::as_str),
             integer(q.get("after")),
             integer(q.get("since")),
         )
@@ -243,7 +250,12 @@ async fn state(
     value["role"] = json!(context.role);
     Json(value)
 }
-async fn events(State(a): State<Shared>, Query(q): Query<Q>, headers: HeaderMap) -> Response {
+async fn events(
+    State(a): State<Shared>,
+    Query(q): Query<Q>,
+    headers: HeaderMap,
+    credential: Option<axum::Extension<crate::auth::Credential>>,
+) -> Response {
     let id = q.get("session").cloned().unwrap_or_default();
     let (mut after, mut since) = (integer(q.get("after")), integer(q.get("since")));
     if let Some(s) = headers.get("last-event-id").and_then(|v| v.to_str().ok()) {
@@ -266,11 +278,19 @@ async fn events(State(a): State<Shared>, Query(q): Query<Q>, headers: HeaderMap)
     };
     let mut stop = a.stop.clone();
     let mut ticks = a.ticks.clone();
+    let host = q.get("host").cloned();
+    // The stream was admitted once. It keeps going only while the credential that
+    // admitted it stays current, so an expired or revoked credential ends it.
+    let credential = credential.map(|axum::Extension(credential)| credential);
+    let mut recheck = tokio::time::interval(Duration::from_secs(30));
     let stream = async_stream::stream! {
        let _permit = permit;
        let mut previous=None;
        loop{
-        let mut data=tokio::select!{_=stop.changed()=>break,v=a.snapshot(&id,after,since)=>v};
+        if !credential.as_ref().is_some_and(|credential| a.trust.still_current(credential)) {
+            break;
+        }
+        let mut data=tokio::select!{_=stop.changed()=>break,v=a.snapshot(&id,host.as_deref(),after,since)=>v};
         since=data.as_object_mut().unwrap().remove("serverTime").and_then(|v|v.as_i64()).unwrap_or(since);
         after=data["selected"]["nextSeq"].as_i64().unwrap_or(after);
         if previous.as_ref()!=Some(&data){
@@ -278,7 +298,7 @@ async fn events(State(a): State<Shared>, Query(q): Query<Q>, headers: HeaderMap)
            yield Ok::<Event,Infallible>(Event::default().event("state").id(format!("{after}:{since}")).data(data.to_string()));
            if once{break}
         }
-        tokio::select!{_=stop.changed()=>break,_=ticks.changed()=>{}}
+        tokio::select!{_=stop.changed()=>break,_=ticks.changed()=>{},_=recheck.tick()=>{}}
        }
     };
     (
@@ -306,14 +326,14 @@ async fn session_get(
                 .get("path")
                 .filter(|p| !p.is_empty())
                 .ok_or_else(|| ApiError::new(400, "path", "path is required"))?;
-            let session = runtime.find(&id, 404).await?;
+            let session = runtime.find(&id, host, 404).await?;
             scoped(&session, host)?;
             live(&session)?;
             files::read(&runtime.config, &session, p).await?
         }
         "earlier" => {
             let limit = integer(q.get("limit"));
-            let session = runtime.find(&id, 409).await?;
+            let session = runtime.find(&id, host, 409).await?;
             scoped(&session, host)?;
             a.transcripts
                 .earlier(
@@ -342,7 +362,7 @@ async fn session_get(
             {
                 return Err(ApiError::new(404, "task", "unknown task"));
             }
-            let s = runtime.find(&id, 409).await?;
+            let s = runtime.find(&id, host, 409).await?;
             scoped(&s, host)?;
             live(&s)?;
             a.transcripts
@@ -534,7 +554,7 @@ async fn session_post(
             if paths.len() > 300 || paths.iter().any(|p| p.chars().count() > 1000) {
                 return Err(ApiError::new(400, "paths", "too many or oversized paths"));
             }
-            let session = runtime.find(&id, 404).await?;
+            let session = runtime.find(&id, v["host"].as_str(), 404).await?;
             scoped(&session, v["host"].as_str())?;
             live(&session)?;
             files::exist(&runtime.config, &session, &paths).await?
@@ -608,12 +628,13 @@ async fn connect(
                 None => Err(ApiError::new(
                     404,
                     "connect",
-                    "Remote access is not running",
+                    "No pairing code is live. Choose Pair New Device.",
                 )),
             }
         }
         ("POST", "stop") => s.connect.stop().await,
         ("POST", "start") => s.connect.start().await,
+        ("POST", "pair") => s.connect.pair().await,
         ("POST", "rotate") => s.connect.rotate().await,
         ("POST", "revoke") => {
             let peer = if body.is_empty() {
@@ -726,6 +747,29 @@ pub fn router(a: Shared) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn row(session_id: &str, host: &str) -> Session {
+        Session {
+            session_id: session_id.into(),
+            host: host.into(),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn a_session_id_on_two_machines_needs_the_host() {
+        let rows = vec![row("abc", "office"), row("abc", "lab")];
+        assert!(select_row(&rows, "abc", None).is_none());
+        assert_eq!(select_row(&rows, "abc", Some("lab")).unwrap().host, "lab");
+        assert!(select_row(&rows, "abc", Some("cloud")).is_none());
+    }
+
+    #[test]
+    fn a_unique_session_id_selects_without_a_host() {
+        let rows = vec![row("abc", "office"), row("def", "lab")];
+        assert_eq!(select_row(&rows, "abc", None).unwrap().host, "office");
+        assert!(select_row(&rows, "xyz", None).is_none());
+    }
+
     #[tokio::test]
     async fn a_panicking_route_returns_json_500() {
         use tower::util::ServiceExt;
@@ -761,5 +805,75 @@ mod tests {
         h.insert("origin", "http://127.0.0.1:8788".parse().unwrap());
         h.insert("x-forwarded-for", "127.0.0.1".parse().unwrap());
         operator(&h).unwrap();
+    }
+
+    /// The real router, guard and stream. A device that is revoked while its
+    /// stream is open gets no more frames. The stream can only end through the
+    /// revocation, because no other stop signal is sent. The clock is paused,
+    /// so the 30 second recheck runs at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_revoked_device_ends_its_event_stream() {
+        use std::sync::atomic::AtomicU16;
+        use tokio::sync::{Semaphore, watch};
+        use tower::util::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = dir.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(dir.path()).unwrap());
+        let peer = "a".repeat(64);
+        let token = {
+            let mut next = trust.snapshot();
+            let token = next.grant(&peer);
+            trust.commit(next).unwrap();
+            token
+        };
+        // A dropped sender ends the stream at once, so keep both alive.
+        let (_stop_sender, stop) = watch::channel(false);
+        let (_tick_sender, ticks) = watch::channel(0u64);
+        let app = Arc::new(App {
+            runtime: watch::channel(Arc::new(Runtime {
+                config: cfg.clone(),
+                discovery: crate::Discovery::new(cfg.clone()),
+            }))
+            .0,
+            config_error: watch::channel(String::new()).0,
+            transcripts: Default::default(),
+            sharing: Mutex::new(Sharing::new(crate::connect::Connect::new(
+                &cfg,
+                false,
+                trust.clone(),
+            ))),
+            stop,
+            trust: trust.clone(),
+            bound_port: AtomicU16::new(0),
+            streams: Arc::new(Semaphore::new(4)),
+            ticks,
+        });
+        let response = router(app)
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/events?session=missing")
+                    .header("host", "127.0.0.1:8788")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let revoker = trust.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            revoker.deny(&peer).unwrap();
+        });
+        let body = tokio::time::timeout(
+            Duration::from_secs(120),
+            axum::body::to_bytes(response.into_body(), 1 << 20),
+        )
+        .await
+        .expect("the stream must end after the revocation")
+        .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("event: state"), "{text}");
     }
 }

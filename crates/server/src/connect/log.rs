@@ -5,8 +5,9 @@ use std::{
     time::Instant,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, BufReader},
-    sync::watch,
+    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
+    process::ChildStdin,
+    sync::{mpsc, watch},
 };
 
 use super::Devices;
@@ -56,11 +57,14 @@ impl Log {
     }
 }
 
+/// Read one pipe output stream. Enrollment requests are answered on the pipe's
+/// stdin through `replies`, and the server alone decides them.
 pub(super) async fn read(
     stream: impl AsyncRead + Unpin,
     log: Arc<Mutex<Log>>,
     address: watch::Sender<String>,
     devices: Arc<Mutex<Devices>>,
+    replies: mpsc::UnboundedSender<String>,
 ) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -76,18 +80,10 @@ pub(super) async fn read(
                                 .device(id, state);
                         }
                     }
-                    Some("enrolled") => {
-                        if let (Some(id), Some(token)) =
-                            (value["id"].as_str(), value["token"].as_str())
-                        {
-                            let enrolled = devices
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .enrolled(id, token);
-                            if let Err(error) = enrolled {
-                                // The token is never part of the message.
-                                tracing::warn!(peer = %&id[..id.len().min(12)], %error, "device enrollment failed");
-                            }
+                    Some("enroll") => {
+                        if let Some((request, peer, code)) = enroll_fields(&value) {
+                            let reply = enroll_reply(&devices, request, peer, code);
+                            let _ = replies.send(reply);
                         }
                     }
                     _ => {}
@@ -95,6 +91,46 @@ pub(super) async fn read(
             }
         } else if line.starts_with("endpoint") {
             address.send_replace(line.trim().into());
+        }
+    }
+}
+
+/// The fields of one enrollment request line from the pipe. The code may be
+/// empty for an allowed peer that lost its token.
+fn enroll_fields(value: &Value) -> Option<(u64, &str, &str)> {
+    let request = value["request"].as_u64()?;
+    let peer = value["peer"].as_str()?;
+    Some((request, peer, value["code"].as_str().unwrap_or_default()))
+}
+
+/// Decide one enrollment and format the answer for the pipe. The code is never
+/// logged or echoed back.
+fn enroll_reply(devices: &Mutex<Devices>, request: u64, peer: &str, code: &str) -> String {
+    let mut devices = devices.lock().unwrap_or_else(|p| p.into_inner());
+    match devices.enroll(peer, code) {
+        Ok(token) => json!({"kind":"reply","request":request,"ok":true,"token":token}).to_string(),
+        Err(message) => {
+            devices
+                .trust
+                .audit("unknown", "device.enroll", "deny", &message);
+            let shown = peer.get(..peer.len().min(12)).unwrap_or(peer);
+            tracing::warn!(peer = %shown, reason = %message, "device enrollment refused");
+            json!({"kind":"reply","request":request,"ok":false,"error":message}).to_string()
+        }
+    }
+}
+
+/// Write the server's answers and reload pushes to the pipe's stdin, one line
+/// each. The pipe exits when this stdin closes, so the task holds it for as
+/// long as the server sends anything.
+pub(super) async fn write_replies(
+    mut input: ChildStdin,
+    mut lines: mpsc::UnboundedReceiver<String>,
+) {
+    while let Some(line) = lines.recv().await {
+        let framed = format!("{line}\n");
+        if input.write_all(framed.as_bytes()).await.is_err() || input.flush().await.is_err() {
+            break;
         }
     }
 }
@@ -107,4 +143,65 @@ fn device_states_update_one_row() {
     assert!(log.devices()[0]["active"].as_bool().unwrap());
     log.device(&id, "idle");
     assert_eq!(log.devices().len(), 1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{auth::Trust, config::Config, connect::Connect};
+
+    /// The pipe writes the request line, and the server reads it with `enroll_fields`.
+    /// The pipe's tests parse the same reply strings, so a key rename breaks both sides.
+    #[test]
+    fn enrollment_lines_keep_the_pipe_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = dir.path().into();
+        let trust = Arc::new(Trust::open(dir.path()).unwrap());
+        let connect = Connect::new(&config, true, trust);
+        let peer = "b".repeat(64);
+        let code = {
+            let mut devices = connect.devices.lock().unwrap();
+            devices.issue_pairing();
+            devices.pairing.as_ref().unwrap().code.clone()
+        };
+        let request_line = json!({"kind":"enroll","request":7,"peer":peer,"code":code}).to_string();
+        let request: Value = serde_json::from_str(&request_line).unwrap();
+        let (number, read_peer, read_code) = enroll_fields(&request).unwrap();
+        assert_eq!(
+            (number, read_peer, read_code),
+            (7, peer.as_str(), code.as_str())
+        );
+
+        let granted: Value = serde_json::from_str(&enroll_reply(
+            &connect.devices,
+            number,
+            read_peer,
+            read_code,
+        ))
+        .unwrap();
+        assert_eq!(granted["kind"], "reply");
+        assert_eq!(granted["request"], 7);
+        assert_eq!(granted["ok"], true);
+        assert!(
+            granted["token"]
+                .as_str()
+                .is_some_and(|token| token.len() == 64)
+        );
+        assert!(granted.get("error").is_none());
+
+        // The code is spent, so the same request now gets the refusal line.
+        assert_eq!(
+            enroll_reply(&connect.devices, 8, &peer, &code),
+            r#"{"kind":"reply","request":8,"ok":false,"error":"The pairing code is wrong or has expired."}"#
+        );
+    }
+
+    #[test]
+    fn a_request_line_without_a_peer_is_ignored() {
+        let no_peer: Value = serde_json::from_str(r#"{"kind":"enroll","request":1}"#).unwrap();
+        assert!(enroll_fields(&no_peer).is_none());
+        let no_request: Value = serde_json::from_str(r#"{"kind":"enroll","peer":"x"}"#).unwrap();
+        assert!(enroll_fields(&no_request).is_none());
+    }
 }

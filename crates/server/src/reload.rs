@@ -222,6 +222,89 @@ mod tests {
         fs::write(path, source).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
+    /// `Share When Server Starts` acts only at launch. Changing it must not start or stop a share.
+    #[tokio::test]
+    async fn a_startup_preference_does_not_change_the_running_share() {
+        let root = std::env::temp_dir().join(format!("rct-startup-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let identity = root.join("identity");
+        fs::write(&identity, "a".repeat(64)).unwrap();
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
+        let pipe = root.join("pipe");
+        script(
+            &pipe,
+            "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho endpointfixture\nexec sleep 40\n",
+        );
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = root.clone();
+        cfg.connect.pipe_path = pipe.to_string_lossy().into_owned();
+        cfg.connect.pipe_identity = identity;
+        cfg.connect.allow = vec!["a".repeat(64)];
+        let trust = Arc::new(crate::auth::Trust::open(&root).unwrap());
+        let mut sharing = Sharing::new(Connect::new(&cfg, true, trust));
+
+        let mut on = cfg.clone();
+        on.connect.enabled = true;
+        sharing.reconfigure(&cfg, &on, true).await.unwrap();
+        assert!(
+            !sharing.connect.running(),
+            "turning the preference on started a share"
+        );
+
+        sharing.connect.start().await.unwrap();
+        let mut off = on.clone();
+        off.connect.enabled = false;
+        sharing.reconfigure(&on, &off, true).await.unwrap();
+        assert!(
+            sharing.connect.running(),
+            "turning the preference off stopped a share"
+        );
+        sharing.connect.stop().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A key the config drops loses access even when the pipe cannot restart.
+    /// The denial and the allowlist rewrite run before the pipe start.
+    #[tokio::test]
+    async fn a_dropped_key_is_denied_even_when_the_pipe_cannot_restart() {
+        let root = std::env::temp_dir().join(format!("rct-dropped-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let identity = root.join("identity");
+        fs::write(&identity, "a".repeat(64)).unwrap();
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
+        let good = root.join("pipe");
+        let broken = root.join("broken");
+        script(
+            &good,
+            "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho endpointfixture\nexec sleep 40\n",
+        );
+        script(&broken, "#!/bin/sh\nexit 1\n");
+        let peer = "d".repeat(64);
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = root.clone();
+        cfg.connect.pipe_path = good.to_string_lossy().into_owned();
+        cfg.connect.pipe_identity = identity;
+        cfg.connect.allow = vec![peer.clone()];
+        let trust = Arc::new(crate::auth::Trust::open(&root).unwrap());
+        let mut sharing = Sharing::new(Connect::new(&cfg, true, trust.clone()));
+        // Startup records the configured keys before the share starts.
+        sharing.connect.reconcile_configured().unwrap();
+        sharing.connect.start().await.unwrap();
+        let mut enrolled = trust.snapshot();
+        enrolled.grant(&peer);
+        trust.commit(enrolled).unwrap();
+
+        let mut dropped = cfg.clone();
+        dropped.connect.allow.clear();
+        dropped.connect.pipe_path = broken.to_string_lossy().into_owned();
+        assert!(sharing.reconfigure(&cfg, &dropped, true).await.is_err());
+        assert!(trust.revoked_peers().contains(&peer));
+        let allowed = fs::read_to_string(root.join("connect-allow.txt")).unwrap();
+        assert!(!allowed.contains(&peer), "{allowed}");
+        sharing.connect.stop().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn share_changes_preserve_manual_mode_and_recover_when_replacement_exits() {
         let root = std::env::temp_dir().join(format!("rct-sharing-{:016x}", rand::random::<u64>()));
@@ -231,7 +314,11 @@ mod tests {
         fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
         let good = root.join("pipe");
         let broken = root.join("broken");
-        script(&good, "#!/bin/sh\necho endpointfixture\nexec sleep 40\n");
+        // The server checks the pipe version before it starts the listener.
+        script(
+            &good,
+            "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho endpointfixture\nexec sleep 40\n",
+        );
         script(&broken, "#!/bin/sh\nexit 1\n");
         let mut cfg = Config::default();
         cfg.agents.state_dir = root.clone();

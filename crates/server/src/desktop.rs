@@ -26,6 +26,8 @@ pub enum PhoneAction {
     Start,
     Stop,
     Rotate,
+    /// Issue a new single-use pairing code. The same as `POST /api/connect/pair`.
+    Pair,
 }
 pub struct Listener {
     app: Arc<web::App>,
@@ -111,6 +113,7 @@ impl Desktop {
         self.reconfigure(config.clone());
         let mut connect = Connect::new(&config, true, self.trust.clone());
         connect.forward_to(&address.ip().to_string());
+        connect.reconcile_configured()?;
         if config.connect.enabled
             && let Err(e) = self.executor.block_on(connect.start())
         {
@@ -171,10 +174,24 @@ impl Desktop {
                 PhoneAction::Start => pipe.start().await,
                 PhoneAction::Stop => pipe.stop().await,
                 PhoneAction::Rotate => pipe.rotate().await,
+                PhoneAction::Pair => pipe.pair().await,
             }
             .map_err(|e| e.message)
         })
     }
+
+    /// Revoke one device, or every device when `peer` is `None`. The same as `POST /api/connect/revoke`.
+    pub fn revoke_devices(
+        &self,
+        listener: &Listener,
+        peer: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        self.executor.block_on(async {
+            let mut sharing = listener.app.sharing.lock().await;
+            sharing.connect.revoke(peer).await.map_err(|e| e.message)
+        })
+    }
+
     pub fn stop(&self, listener: Listener) -> Result<(), String> {
         let _ = listener.shutdown.send(());
         self.executor
