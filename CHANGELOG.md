@@ -6,6 +6,32 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+This release changes the phone pairing protocol. Update the Mac app and the
+phone app together. Existing pairings must scan a new code once.
+
+### Added
+
+- The HTTP API now requires an owner or device credential on every sensitive route, including event streams. Browser sessions use an HttpOnly, SameSite=Strict cookie exchanged from a one-time launch code.
+- Phone pairing uses a random, single-use, ten minute code. Enrollment binds the authenticated Iroh peer to a device token. Devices can be revoked individually or all at once, and revocation closes their live connections.
+- The server records an audit trail of authentication, administration, enrollment, revocation and delivery outcomes without payloads.
+- The phone WebView is restricted to the exact application origin, with debugging and backup disabled.
+
+### Changed
+
+- Breaking: the pipe protocol and ALPN changed. An older phone cannot connect to the new server, and an older server cannot serve the new phone.
+- An empty `connect.allow` list now denies every peer. Previously it accepted every peer.
+- The state directory is tightened to `0700`. New private files hold the owner token, device hashes, the revocation list, the effective allowlist and the audit log.
+- File previews no longer include `/tmp` or the source checkout by default. Add `[safety] extra_roots` for paths outside the session workspace.
+- Terminal targets are checked against host, pane, agent PID and process start time. Offline rows cannot drive live operations. A permission prompt that appears during delivery leaves the message in the draft and returns an unconfirmed result.
+
+### Fixed
+
+- Identical queued messages retain their order and are not collapsed.
+- A malformed or oversized transcript record cannot grow memory without bound.
+- Multiple event streams share one wake clock instead of each running a timer.
+
 ## [0.1.7] - 2026-12-13
 
 ### Fixed
