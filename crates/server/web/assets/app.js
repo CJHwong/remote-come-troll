@@ -449,7 +449,7 @@ const sideState = $("#side-state");
 const sendError = $("#send-error");
 const composerState = $("#composer-state");
 const attachments = attachmentDrafts({
-  input: composerEl, session: () => ui.selectedId, update: renderComposer,
+  input: composerEl, session: () => selectionKey(), update: renderComposer,
   edited: draftEdited, error: showSendError, formatBytes,
 });
 if (new URLSearchParams(location.search).get("view") === "phone") {
@@ -752,7 +752,7 @@ function finishChatUpdate(session, fingerprints, turnCount) {
   applyCachedFileChecks();
   scheduleFileChecks();
   syncMessageRail();
-  if (session.id === ui.selectedId) finishSessionLoading();
+  if (sameSelection(session)) finishSessionLoading();
   if (ui.anchorUser) {
     alignAnchoredUser();
     ui.scrollBottom = false;
@@ -892,7 +892,7 @@ function syncPendingTurn(session) {
   } else if (!existing) {
     chatInner.insertAdjacentHTML("beforeend", pendingTurnHtml(ui.pending));
   }
-  if (session.id === ui.selectedId) finishSessionLoading();
+  if (sameSelection(session)) finishSessionLoading();
   syncMessageRail();
   updateMessageRail();
   updateJumpUser();
@@ -935,7 +935,7 @@ function renderChat() {
       patchToolStates();
       patched = true;
     }
-    if (session.id === ui.selectedId) finishSessionLoading();
+    if (sameSelection(session)) finishSessionLoading();
     if (ui.anchorUser) {
       alignAnchoredUser();
     } else if (ui.scrollBottom) {
@@ -1001,7 +1001,7 @@ function renderChat() {
   ui.renderedTurnCount = turns.length;
   applyCachedFileChecks();
   scheduleFileChecks();
-  if (session.id === ui.selectedId) finishSessionLoading();
+  if (sameSelection(session)) finishSessionLoading();
   if (ui.anchorUser) {
     alignAnchoredUser();
     ui.scrollBottom = false;
@@ -1330,16 +1330,17 @@ function renderThreads() {
     ]),
   ]);
   if (signature === ui.sessionsSignature) {
-    if (ui.selectedThreadId !== ui.selectedId) {
+    if (ui.selectedThreadId !== selectionKey()) {
       for (const button of threadsEl.querySelectorAll(".thread[data-session]")) {
-        button.setAttribute("aria-current", String(button.dataset.session === ui.selectedId));
+        const rowKey = sessionKey(button.dataset.session, button.dataset.host);
+        button.setAttribute("aria-current", String(rowKey === selectionKey()));
       }
-      ui.selectedThreadId = ui.selectedId;
+      ui.selectedThreadId = selectionKey();
     }
     return;
   }
   ui.sessionsSignature = signature;
-  ui.selectedThreadId = ui.selectedId;
+  ui.selectedThreadId = selectionKey();
 
   const expanded = new Set(Array.from(threadsEl.querySelectorAll(".host-offline[open]"), (item) => item.dataset.host));
   threadsEl.replaceChildren();
@@ -1374,6 +1375,7 @@ function renderThreads() {
       const button = el("button", "thread");
       button.type = "button";
       button.dataset.session = session.id;
+      button.dataset.host = session.host || "";
       const description = offline ? "Saved session. Machine offline" : stateLabel(session);
       button.classList.toggle("cached", offline);
       button.title = [session.title || "(untitled)", description, offline ? "" : session.statusDetail].filter(Boolean).join(". ");
@@ -1381,7 +1383,7 @@ function renderThreads() {
         "aria-label",
         `${session.title || "(untitled)"}. ${runtimeLabel(session.runtime)}. ${description}.`,
       );
-      button.setAttribute("aria-current", String(session.id === ui.selectedId));
+      button.setAttribute("aria-current", String(sameSelection(session)));
       button.addEventListener("click", () => selectSession(session.id, session.host));
 
       const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
@@ -1416,17 +1418,17 @@ function renderThreads() {
 function renderHeader() {
   const selected = state.selected;
   const listed = ui.selectedId
-    ? state.sessions.find((item) => item.id === ui.selectedId)
+    ? state.sessions.find((item) => sameSelection(item))
     : null;
   const session = ui.selectedId
-    ? selected && selected.id === ui.selectedId
+    ? sameSelection(selected)
       ? selected
       : listed
     : null;
   const unavailable = hostOffline(session);
-  workingIndicator.hidden = unavailable || !(selected && selected.id === ui.selectedId && dotState(selected) === "working");
+  workingIndicator.hidden = unavailable || !(sameSelection(selected) && dotState(selected) === "working");
   const screenButton = $("#screen-btn");
-  const needsInput = !unavailable && session?.id === ui.selectedId && needsTerminalInput(session);
+  const needsInput = !unavailable && sameSelection(session) && needsTerminalInput(session);
   toolsToggle.disabled = !session || unavailable;
   if (toolsToggle.disabled && toolsPopover.matches(":popover-open")) toolsPopover.hidePopover();
   screenButton.classList.toggle("prompt-action", needsInput);
@@ -1468,11 +1470,11 @@ function renderHeader() {
 
 function renderComposer() {
   const session = state.selected;
-  const selected = Boolean(session && session.id === ui.selectedId);
+  const selected = sameSelection(session);
   const unavailable = selected && hostOffline(session);
   const prompt = selected && !unavailable && needsTerminalInput(session);
   composerEl.disabled = !selected || unavailable || prompt || terminalOffline;
-  composerEl.readOnly = Boolean(ui.sending && ui.sending === ui.selectedId);
+  composerEl.readOnly = Boolean(ui.sending && ui.sending === selectionKey());
   if (unavailable) composerEl.placeholder = `${session.host} is offline. This session is read-only.`;
   else if (!session) composerEl.placeholder = "Choose a session to write.";
   else if (terminalOffline) composerEl.placeholder = "Reconnecting...";
@@ -1647,6 +1649,10 @@ function sessionKey(id, host) {
 function sameSelection(row) {
   return Boolean(row) && row.id === ui.selectedId && (row.host || "") === ui.selectedHost;
 }
+// Per-session console state keys on the host too. One id can exist on two machines.
+function selectionKey() {
+  return sessionKey(ui.selectedId, ui.selectedHost);
+}
 // True when the loaded transcript belongs to the selected session on its host.
 function messagesReady(sessionId) {
   return Boolean(sessionId) && ui.messagesSessionId === sessionKey(sessionId, ui.selectedHost);
@@ -1700,7 +1706,7 @@ function apply(data) {
   }
   state.discoveryError = data.discoveryError || "";
   state.remoteErrors = data.remoteErrors || {};
-  if (panelRoute && hostOffline(state.sessions.find((s) => s.id === ui.selectedId))) closePanel(false);
+  if (panelRoute && hostOffline(state.sessions.find((s) => sameSelection(s)))) closePanel(false);
   if (terminalView) verifyTerminalTarget(terminalView);
   state.remoteLoading = Array.isArray(data.remoteLoading) ? data.remoteLoading : [];
   state.serverTime = data.serverTime || Date.now();
@@ -1758,7 +1764,7 @@ function apply(data) {
     const now = Date.now();
     const paths = messageFilePaths(ui.messages)
       .filter((path) => {
-        const cached = ui.fileChecks.get(`${sessionId}:${path}`);
+        const cached = ui.fileChecks.get(`${selectionKey()}:${path}`);
         return !cached || now - cached.at >= FILE_CHECK_TTL_MS;
       })
       .slice(0, 300);
@@ -1907,11 +1913,13 @@ function setPollState(offline) {
 }
 
 function switchComposer(sessionId, host = "") {
-  if (ui.selectedId && composerEl.value) ui.drafts.set(ui.selectedId, composerEl.value);
+  // Save the draft before the host changes, so it stays with its own session.
+  if (ui.selectedId && composerEl.value) ui.drafts.set(selectionKey(), composerEl.value);
   ui.selectedId = sessionId;
   ui.selectedHost = sessionId ? host || "" : "";
-  composerEl.value = ui.drafts.get(sessionId) || "";
-  ui.drafts.delete(sessionId);
+  const draftKey = sessionId ? selectionKey() : "";
+  composerEl.value = ui.drafts.get(draftKey) || "";
+  ui.drafts.delete(draftKey);
   hideSendError();
   resizeComposer();
 }
@@ -1994,12 +2002,13 @@ async function sendMessage() {
   const session = state.selected;
   const count = attachments.count();
   if (hostOffline(session) || composerEl.disabled || (!text.trim() && !count)
-      || attachments.busy() || !session || session.id !== ui.selectedId || ui.sending) return;
+      || attachments.busy() || !sameSelection(session) || ui.sending) return;
   const sessionId = session.id;
+  const draftKey = sessionKey(session.id, session.host);
   const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
-  ui.sending = sessionId;
+  ui.sending = draftKey;
   hideSendError();
   const images = attachments.pendingImages();
   const pastes = count - images.length;
@@ -2023,9 +2032,9 @@ async function sendMessage() {
     if (data.ok !== true) {
       throw new Error("Delivery unconfirmed. Check the session before retrying.");
     }
-    ui.drafts.delete(sessionId);
-    if (count) attachments.clear(sessionId);
-    if (ui.selectedId === sessionId) {
+    ui.drafts.delete(draftKey);
+    if (count) attachments.clear(draftKey);
+    if (selectionKey() === draftKey) {
       composerEl.value = "";
       resizeComposer();
       toast(data.queued === true ? "Queued" : "Sent to pane", "sent");
@@ -2035,7 +2044,7 @@ async function sendMessage() {
     const message = controller.signal.aborted || error instanceof TypeError
       ? "Delivery unconfirmed. Check the session before retrying."
       : error.message || "The message was not sent.";
-    if (ui.selectedId !== sessionId) {
+    if (selectionKey() !== draftKey) {
       toast(message, "negative");
       return;
     }
@@ -2127,14 +2136,14 @@ function writePanelHistory() {
 }
 
 function showPanel(route, trigger, fromHistory = false) {
-  if (!ui.selectedId || hostOffline(state.sessions.find((s) => s.id === ui.selectedId))) return;
+  if (!ui.selectedId || hostOffline(state.sessions.find((s) => sameSelection(s)))) return;
   const previous = panelRoute;
   const tab = route.view === "preview" ? "files" : route.view;
   if (trigger instanceof HTMLElement && !filePanel.contains(trigger)) panelOpener = trigger;
   if (!previous && !panelOpener) panelOpener = toolButtons[tab];
   if (previous?.view === "terminal" && tab !== "terminal") stopTerminal();
   if (previous?.view === "files") listPosition = fileIndex.scrollTop;
-  panelRoute = { ...route, sessionId: ui.selectedId };
+  panelRoute = { ...route, sessionId: ui.selectedId, host: ui.selectedHost };
   if (!fromHistory) writePanelHistory();
   closeMenu();
   if (!previous) setPanelVisible(true);
@@ -2239,7 +2248,7 @@ function onPanelPop(event) {
     return;
   }
   const route = event.state?.rctPanel;
-  if (route && route.sessionId === ui.selectedId) showPanel(route, null, true);
+  if (route && route.sessionId === ui.selectedId && (route.host || "") === ui.selectedHost) showPanel(route, null, true);
   else if (panelRoute?.fromList) showPanel({ view: "files" });
   else hidePanel();
 }
@@ -2460,7 +2469,7 @@ function copyTerminalScreen() {
 function startTerminal() {
   stopTerminal();
   if (!ui.selectedId) return;
-  const target = state.sessions.find((session) => session.id === ui.selectedId);
+  const target = state.sessions.find((session) => sameSelection(session));
   if (!target) {
     screenText.textContent = "This session is no longer available.";
     screenWarning.hidden = screenKeys.hidden = true;
@@ -2491,7 +2500,8 @@ function stopTerminal() {
 }
 
 function terminalVisible(view) {
-  return view && view === terminalView && view.target.id === ui.selectedId && !document.hidden;
+  return view && view === terminalView && view.target.id === ui.selectedId
+    && (view.target.host || "") === ui.selectedHost && !document.hidden;
 }
 
 function canTypeIn(view) {
@@ -3047,7 +3057,7 @@ function applyCachedFileChecks() {
   if (!ui.selectedId) return;
   const now = Date.now();
   for (const link of chatInner.querySelectorAll(".file-link[data-path]")) {
-    const cached = ui.fileChecks.get(`${ui.selectedId}:${link.dataset.path}`);
+    const cached = ui.fileChecks.get(`${selectionKey()}:${link.dataset.path}`);
     if (cached && now - cached.at < FILE_CHECK_TTL_MS) {
       applyFileCheck(link, cached.exists);
     }
@@ -3103,7 +3113,7 @@ function sessionFilePaths() {
   ))];
 }
 
-async function fetchFileExistence(sessionId, paths) {
+async function fetchFileExistence(sessionId, paths, host = sessionHost(sessionId)) {
   if (ui.fileCheckAvailable === false || !paths.length) return null;
   try {
     const response = await fetch(
@@ -3111,7 +3121,7 @@ async function fetchFileExistence(sessionId, paths) {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paths, host: sessionHost(sessionId) }),
+        body: JSON.stringify({ paths, host }),
       },
     );
     if (!response.ok) {
@@ -3123,7 +3133,7 @@ async function fetchFileExistence(sessionId, paths) {
     const stamp = Date.now();
     ui.fileCheckAvailable = true;
     for (const path of paths) {
-      ui.fileChecks.set(`${sessionId}:${path}`, {
+      ui.fileChecks.set(`${sessionKey(sessionId, host)}:${path}`, {
         exists: Boolean(files[path]),
         at: stamp,
       });
@@ -3144,11 +3154,12 @@ async function verifyFileLinks() {
   }
   if (!ui.selectedId || ui.fileCheckInFlight) return;
   const sessionId = ui.selectedId;
+  const startedKey = selectionKey();
   const pending = new Map();
   const now = Date.now();
   for (const link of chatInner.querySelectorAll(".file-link[data-path]")) {
     const path = link.dataset.path;
-    const cached = ui.fileChecks.get(`${sessionId}:${path}`);
+    const cached = ui.fileChecks.get(`${startedKey}:${path}`);
     if (cached && now - cached.at < FILE_CHECK_TTL_MS) {
       applyFileCheck(link, cached.exists);
     } else if (!pending.has(path)) {
@@ -3166,7 +3177,7 @@ async function verifyFileLinks() {
       unpendFileLinks();
       return;
     }
-    if (ui.selectedId !== sessionId) return;
+    if (selectionKey() !== startedKey) return;
     for (const [path, links] of pending) {
       const exists = Boolean(files[path]);
       for (const link of links) {
@@ -3293,10 +3304,10 @@ function renderFiles() {
     return;
   }
   const paths = sessionFilePaths();
-  const known = paths.filter((path) => ui.fileChecks.get(`${sessionId}:${path}`)?.exists);
+  const known = paths.filter((path) => ui.fileChecks.get(`${selectionKey()}:${path}`)?.exists);
   const now = Date.now();
   const unchecked = paths.filter((path) => {
-    const checked = ui.fileChecks.get(`${sessionId}:${path}`);
+    const checked = ui.fileChecks.get(`${selectionKey()}:${path}`);
     return !checked || now - checked.at >= FILE_CHECK_TTL_MS;
   });
   let empty = "No files in this session.";
@@ -3318,12 +3329,13 @@ function renderFiles() {
     rows.find((row) => row.dataset.path === focusedPath)?.focus({ preventScroll: true });
     fileListSignature = signature;
   }
-  if (!unchecked.length || ui.fileCheckAvailable === false || checkingListSession === sessionId) return;
-  checkingListSession = sessionId;
+  const listKey = selectionKey();
+  if (!unchecked.length || ui.fileCheckAvailable === false || checkingListSession === listKey) return;
+  checkingListSession = listKey;
   fetchFileExistence(sessionId, unchecked.slice(0, 300)).finally(() => {
-    if (checkingListSession !== sessionId) return;
+    if (checkingListSession !== listKey) return;
     checkingListSession = null;
-    if (ui.selectedId === sessionId && !filesList.closest("[hidden]")) renderFiles();
+    if (selectionKey() === listKey && !filesList.closest("[hidden]")) renderFiles();
   });
 }
 
@@ -3340,6 +3352,7 @@ const BADGE_LIMIT = 99;
 let badgeFileKey = "";
 let badgeFiles = [];
 let badgeFilesSession = null;
+let badgeFilesHost = "";
 let badgeCheckInFlight = false;
 
 function paintBadge(badge, count) {
@@ -3351,18 +3364,19 @@ function paintBadge(badge, count) {
 
 // The badge shows the files the panel lists, so it checks existence the same
 // way. Checks run in the background and the cache serves both views.
-function checkBadgeFiles(sessionId, paths) {
+function checkBadgeFiles(sessionId, host, paths) {
   if (badgeCheckInFlight || ui.fileCheckAvailable === false || !paths.length) return;
   const now = Date.now();
+  const key = sessionKey(sessionId, host);
   const unchecked = paths.filter((path) => {
-    const checked = ui.fileChecks.get(`${sessionId}:${path}`);
+    const checked = ui.fileChecks.get(`${key}:${path}`);
     return !checked || now - checked.at >= FILE_CHECK_TTL_MS;
   });
   if (!unchecked.length) return;
   badgeCheckInFlight = true;
-  fetchFileExistence(sessionId, unchecked.slice(0, 300)).then(() => {
+  fetchFileExistence(sessionId, unchecked.slice(0, 300), host).then(() => {
     badgeCheckInFlight = false;
-    if (ui.selectedId === sessionId) scheduleRender();
+    if (selectionKey() === key) scheduleRender();
   });
 }
 
@@ -3384,11 +3398,12 @@ function updateToolBadges() {
     if (key !== badgeFileKey) {
       badgeFileKey = key;
       badgeFilesSession = ui.selectedId;
+      badgeFilesHost = ui.selectedHost;
       badgeFiles = sessionFilePaths();
     }
     files = badgeFiles.filter((path) =>
-      ui.fileChecks.get(`${badgeFilesSession}:${path}`)?.exists).length;
-    checkBadgeFiles(badgeFilesSession, badgeFiles);
+      ui.fileChecks.get(`${sessionKey(badgeFilesSession, badgeFilesHost)}:${path}`)?.exists).length;
+    checkBadgeFiles(badgeFilesSession, badgeFilesHost, badgeFiles);
   } else {
     badgeFileKey = "";
     badgeFiles = [];
@@ -3410,7 +3425,7 @@ function updateToolBadges() {
 function renderTasks() {
   const tools = messagesReady(ui.selectedId) ? ui.messages.filter(isRunningTask).reverse() : [];
   const signature = JSON.stringify([ui.selectedId, tools.map(({ seq, ts, tool }) => {
-    const key = `${ui.selectedId}:${tool.taskId}`;
+    const key = `${selectionKey()}:${tool.taskId}`;
     return [seq, ts, tool, ui.taskOpen.has(key), ui.taskLoading.has(key)];
   })]);
   if (signature === taskListSignature) return;
@@ -3495,7 +3510,8 @@ async function toggleTaskOutput(message) {
   const taskId = message.tool?.taskId;
   if (!taskId || !ui.selectedId) return;
   const sessionId = ui.selectedId;
-  const key = `${sessionId}:${taskId}`;
+  const selection = selectionKey();
+  const key = `${selection}:${taskId}`;
   if (ui.taskOpen.has(key)) {
     ui.taskOpen.delete(key);
     renderTasks();
@@ -3525,7 +3541,7 @@ async function toggleTaskOutput(message) {
     });
   } finally {
     ui.taskLoading.delete(key);
-    if (ui.selectedId === sessionId) renderTasks();
+    if (selectionKey() === selection) renderTasks();
   }
 }
 
