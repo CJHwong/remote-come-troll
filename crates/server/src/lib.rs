@@ -64,23 +64,28 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
     let (stop, stopping) = watch::channel(false);
     let mut connect = connect::Connect::new(&config, !args.no_connect, trust.clone());
     connect.forward_to(&address.ip().to_string());
+    connect.reconcile_configured()?;
     if config.connect.enabled && !args.no_connect {
         match connect.start().await {
-            Ok(v) => {
-                if args.qr
-                    && let Some(uri) = v["pairUri"].as_str()
-                    && let Ok(code) = qrcode::QrCode::new(uri)
-                {
-                    println!(
-                        "{}",
-                        code.render::<char>()
-                            .dark_color('█')
-                            .light_color(' ')
-                            .module_dimensions(2, 1)
-                            .build()
-                    )
+            // The QR flag asks for a code explicitly, so issue one now.
+            Ok(_) if args.qr => match connect.pair().await {
+                Ok(v) => {
+                    if let Some(uri) = v["pairUri"].as_str()
+                        && let Ok(code) = qrcode::QrCode::new(uri)
+                    {
+                        println!(
+                            "{}",
+                            code.render::<char>()
+                                .dark_color('█')
+                                .light_color(' ')
+                                .module_dimensions(2, 1)
+                                .build()
+                        )
+                    }
                 }
-            }
+                Err(e) => tracing::warn!(error = %e.message, "pairing code was not issued"),
+            },
+            Ok(_) => {}
             Err(e) => tracing::warn!(error = %e.message, "remote access did not start"),
         }
     }

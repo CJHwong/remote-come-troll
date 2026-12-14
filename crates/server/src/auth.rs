@@ -49,6 +49,20 @@ pub enum Role {
     Device,
 }
 
+/// The credential a request was admitted with. A long-lived response keeps it,
+/// so the response can end when the credential stops being current.
+#[derive(Clone, Debug)]
+pub(crate) enum Credential {
+    Session(String),
+    Token(String),
+}
+
+/// Why a bootstrap token was refused. A throttled refusal is a 429, not a 401.
+pub(crate) enum BootstrapRefusal {
+    Invalid,
+    Throttled,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Context {
     pub role: Role,
@@ -59,6 +73,182 @@ pub(crate) struct Context {
 struct DeviceRecord {
     peer: String,
     token_hash: String,
+}
+
+const LEDGER_FILE: &str = "trust.json";
+const LEDGER_VERSION: u32 = 1;
+
+/// The file form of `trust.json`: one document, written atomically.
+#[derive(Deserialize, Serialize)]
+struct LedgerFile {
+    version: u32,
+    devices: Vec<DeviceRecord>,
+    revoked: Vec<String>,
+    /// The configured keys at the last reconcile. An older file has none, so
+    /// the first reconcile records the config and revokes nothing.
+    #[serde(default)]
+    configured: Vec<String>,
+}
+
+/// Every trust decision. It lives in one file so one atomic write covers
+/// enrollment and revocation together.
+#[derive(Clone, Default)]
+pub(crate) struct Ledger {
+    /// Enrolled peer key to token hash. One phone gets one token.
+    devices: HashMap<String, String>,
+    /// Peers that stay denied until a pairing code clears them.
+    revoked: HashSet<String>,
+    /// The configured keys at the last reconcile, in comparable form.
+    configured: Vec<String>,
+}
+
+impl Ledger {
+    /// Load `trust.json`. A missing file starts empty, or migrates the two files
+    /// that earlier releases wrote. Corrupt data is an error, never an empty list.
+    fn load(state_dir: &Path) -> Result<Self, String> {
+        let path = state_dir.join(LEDGER_FILE);
+        match private_file(&path) {
+            Ok(text) => {
+                let file: LedgerFile =
+                    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+                Self::from_file(file).map_err(|e| format!("{}: {e}", path.display()))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::migrate(state_dir),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    fn migrate(state_dir: &Path) -> Result<Self, String> {
+        let devices_path = state_dir.join("devices.json");
+        let revoked_path = state_dir.join("revoked.json");
+        let devices = read_legacy(&devices_path)?;
+        let revoked = read_legacy(&revoked_path)?;
+        if devices.is_none() && revoked.is_none() {
+            return Ok(Self::default());
+        }
+        let devices: Vec<DeviceRecord> = match devices {
+            Some(text) => serde_json::from_str(&text)
+                .map_err(|e| format!("{}: {e}", devices_path.display()))?,
+            None => Vec::new(),
+        };
+        let revoked: Vec<String> = match revoked {
+            Some(text) => serde_json::from_str(&text)
+                .map_err(|e| format!("{}: {e}", revoked_path.display()))?,
+            None => Vec::new(),
+        };
+        let ledger = Self::from_file(LedgerFile {
+            version: LEDGER_VERSION,
+            devices,
+            revoked,
+            configured: Vec::new(),
+        })?;
+        ledger.save(state_dir)?;
+        // The new file is durable, so the old pair can no longer disagree with it.
+        let _ = fs::remove_file(devices_path);
+        let _ = fs::remove_file(revoked_path);
+        Ok(ledger)
+    }
+
+    fn from_file(file: LedgerFile) -> Result<Self, String> {
+        if file.version != LEDGER_VERSION {
+            return Err(format!("unsupported trust data version {}", file.version));
+        }
+        let mut ledger = Self::default();
+        for peer in file.revoked {
+            if !valid_key(&peer) {
+                return Err("a revoked device key is malformed".into());
+            }
+            ledger.revoked.insert(peer);
+        }
+        for key in file.configured {
+            let key = comparable_key(&key)
+                .ok_or_else(|| "a configured device key is malformed".to_owned())?;
+            ledger.configured.push(key);
+        }
+        for record in file.devices {
+            if !valid_key(&record.peer) || !valid_key(&record.token_hash) {
+                return Err("a device record is malformed".into());
+            }
+            // A denial is authoritative: a revoked device stays out even when
+            // an older devices list still names it.
+            if !ledger.revoked.contains(&record.peer) {
+                ledger.devices.insert(record.peer, record.token_hash);
+            }
+        }
+        Ok(ledger)
+    }
+
+    fn save(&self, state_dir: &Path) -> Result<(), String> {
+        let mut devices: Vec<DeviceRecord> = self
+            .devices
+            .iter()
+            .map(|(peer, token_hash)| DeviceRecord {
+                peer: peer.clone(),
+                token_hash: token_hash.clone(),
+            })
+            .collect();
+        devices.sort_by(|left, right| left.peer.cmp(&right.peer));
+        let mut revoked: Vec<String> = self.revoked.iter().cloned().collect();
+        revoked.sort();
+        let file = LedgerFile {
+            version: LEDGER_VERSION,
+            devices,
+            revoked,
+            configured: self.configured.clone(),
+        };
+        let data = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+        atomic_write(&state_dir.join(LEDGER_FILE), &data).map_err(|e| e.to_string())
+    }
+
+    /// Give `peer` a fresh token and clear its revocation. The caller has
+    /// already decided that the peer may enroll. Returns the token.
+    pub(crate) fn grant(&mut self, peer: &str) -> String {
+        let token = random_hex(32);
+        self.devices.insert(peer.into(), hash(&token));
+        self.revoked.remove(peer);
+        token
+    }
+
+    /// The devices that hold a token and are not revoked.
+    pub(crate) fn enrolled(&self) -> Vec<String> {
+        self.devices.keys().cloned().collect()
+    }
+
+    pub(crate) fn revoked(&self) -> HashSet<String> {
+        self.revoked.clone()
+    }
+
+    /// Record the configured keys. A key the config dropped since the last
+    /// record is revoked when a pairing enrolled it. A key that was never
+    /// enrolled is not revoked, so adding it back to the config still works.
+    fn reconcile_configured(&mut self, configured: &[String]) -> Vec<String> {
+        let mut current: Vec<String> = configured
+            .iter()
+            .filter_map(|key| comparable_key(key))
+            .collect();
+        current.sort();
+        current.dedup();
+        let dropped: Vec<String> = self
+            .configured
+            .iter()
+            .filter(|key| !current.contains(key) && self.devices.contains_key(*key))
+            .cloned()
+            .collect();
+        for key in &dropped {
+            self.devices.remove(key);
+            self.revoked.insert(key.clone());
+        }
+        self.configured = current;
+        dropped
+    }
+}
+
+fn read_legacy(path: &Path) -> Result<Option<String>, String> {
+    match private_file(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 struct Session {
@@ -80,9 +270,9 @@ pub struct Trust {
     /// `ps` is not the long-lived owner token.
     bootstrap: Mutex<HashMap<String, Instant>>,
     sessions: Mutex<HashMap<String, Session>>,
-    /// Enrolled peer key to token hash. One phone gets one token.
-    devices: Mutex<HashMap<String, String>>,
-    revoked: Mutex<HashSet<String>>,
+    /// Enrolled devices and revocations. A grant is saved before it counts.
+    /// A denial counts at once, so a failed save still denies.
+    ledger: Mutex<Ledger>,
     state_dir: PathBuf,
     audit: Mutex<Audit>,
     attempts: Mutex<Attempts>,
@@ -115,12 +305,22 @@ fn hash(token: &str) -> String {
     format!("{:x}", digest.finalize())
 }
 
-fn same(left: &str, right: &str) -> bool {
+pub(crate) fn same(left: &str, right: &str) -> bool {
     left.len() == right.len() && left.as_bytes().ct_eq(right.as_bytes()).into()
 }
 
-fn valid_key(value: &str) -> bool {
+pub(crate) fn valid_key(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The form that configured keys are compared in: lower-case hex, without the
+/// `nodekey:` prefix. A value that does not parse can never match a device.
+pub(crate) fn comparable_key(value: &str) -> Option<String> {
+    let key = value
+        .strip_prefix("nodekey:")
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    valid_key(&key).then_some(key)
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {
@@ -202,27 +402,7 @@ impl Trust {
             }
             Err(e) => return Err(format!("{}: {e}", owner_path.display())),
         };
-        let mut devices = HashMap::new();
-        match private_file(&state_dir.join("devices.json")) {
-            Ok(text) => {
-                for record in serde_json::from_str::<Vec<DeviceRecord>>(&text).unwrap_or_default() {
-                    if valid_key(&record.peer) && valid_key(&record.token_hash) {
-                        devices.insert(record.peer, record.token_hash);
-                    }
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", state_dir.join("devices.json").display())),
-        }
-        let revoked = match private_file(&state_dir.join("revoked.json")) {
-            Ok(text) => serde_json::from_str::<Vec<String>>(&text)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|peer| valid_key(peer))
-                .collect(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => HashSet::new(),
-            Err(e) => return Err(format!("{}: {e}", state_dir.join("revoked.json").display())),
-        };
+        let ledger = Ledger::load(state_dir)?;
         let audit_path = state_dir.join("logs").join("audit.log");
         if let Some(parent) = audit_path.parent() {
             private_dir(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -238,8 +418,7 @@ impl Trust {
             owner,
             bootstrap: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
-            devices: Mutex::new(devices),
-            revoked: Mutex::new(revoked),
+            ledger: Mutex::new(ledger),
             state_dir: state_dir.to_owned(),
             audit: Mutex::new(Audit {
                 file,
@@ -271,7 +450,24 @@ impl Trust {
         code
     }
 
-    fn throttled(&self) -> bool {
+    /// Admit a bootstrap token. A valid token is never throttled, so a flood of
+    /// wrong guesses cannot lock out the owner or an enrolled phone.
+    pub(crate) fn admit_bootstrap(
+        &self,
+        token: Option<&str>,
+    ) -> std::result::Result<(Role, Option<String>), BootstrapRefusal> {
+        if let Some(admitted) = token.and_then(|token| self.authenticate(token)) {
+            return Ok(admitted);
+        }
+        if self.record_failed_bootstrap() {
+            Err(BootstrapRefusal::Throttled)
+        } else {
+            Err(BootstrapRefusal::Invalid)
+        }
+    }
+
+    /// Count one failed bootstrap. True when this window already has too many.
+    fn record_failed_bootstrap(&self) -> bool {
         let mut attempts = self.attempts.lock().unwrap_or_else(|p| p.into_inner());
         if attempts.window.elapsed() >= BOOTSTRAP_WINDOW {
             attempts.window = Instant::now();
@@ -279,6 +475,30 @@ impl Trust {
         }
         attempts.count += 1;
         attempts.count > BOOTSTRAP_ATTEMPTS
+    }
+
+    /// True while the credential still grants access. A session ends at its
+    /// expiry or when its device is revoked. A device token ends at revocation.
+    pub(crate) fn still_current(&self, credential: &Credential) -> bool {
+        match credential {
+            Credential::Session(id) => self.role_for(id).is_some(),
+            Credential::Token(token) => self.holds(token),
+        }
+    }
+
+    /// Owner or enrolled-device check only. Unlike `authenticate`, it never
+    /// consumes a one-time bootstrap code.
+    fn holds(&self, token: &str) -> bool {
+        if same(token, &self.owner) {
+            return true;
+        }
+        let digest = hash(token);
+        self.ledger
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .devices
+            .values()
+            .any(|known| same(known, &digest))
     }
 
     /// Return the role and, for a device, the peer key that owns the token.
@@ -300,9 +520,10 @@ impl Trust {
             }
         }
         let digest = hash(token);
-        self.devices
+        self.ledger
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .devices
             .iter()
             .find_map(|(peer, known)| {
                 same(known, &digest).then(|| (Role::Device, Some(peer.clone())))
@@ -335,75 +556,35 @@ impl Trust {
         None
     }
 
-    /// Record a device token reported by the pipe. One peer has one token; a
-    /// later enrollment replaces the earlier one.
-    pub fn enroll_device(&self, peer: &str, token: &str) -> std::result::Result<(), String> {
-        if !valid_key(peer) || !valid_key(token) {
-            return Err("invalid enrollment record".into());
-        }
-        let digest = hash(token);
-        self.devices
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(peer.into(), digest);
-        self.revoked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(peer);
-        self.save_devices()?;
-        self.save_revoked()?;
-        self.audit("owner", "device.enroll", "allow", peer);
-        Ok(())
-    }
-
-    fn save_devices(&self) -> std::result::Result<(), String> {
-        let records: Vec<DeviceRecord> = self
-            .devices
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .map(|(peer, token_hash)| DeviceRecord {
-                peer: peer.clone(),
-                token_hash: token_hash.clone(),
-            })
-            .collect();
-        let data = serde_json::to_vec(&records).map_err(|e| e.to_string())?;
-        atomic_write(&self.state_dir.join("devices.json"), &data).map_err(|e| e.to_string())
-    }
-
-    fn save_revoked(&self) -> std::result::Result<(), String> {
-        let peers: Vec<String> = self
-            .revoked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .cloned()
-            .collect();
-        let data = serde_json::to_vec(&peers).map_err(|e| e.to_string())?;
-        atomic_write(&self.state_dir.join("revoked.json"), &data).map_err(|e| e.to_string())
-    }
-
-    pub fn enrolled_peers(&self) -> Vec<String> {
-        self.devices
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .keys()
-            .filter(|peer| {
-                !self
-                    .revoked
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .contains(*peer)
-            })
-            .cloned()
-            .collect()
-    }
-
-    pub fn revoked_peers(&self) -> HashSet<String> {
-        self.revoked
+    /// The decisions as they stand, for an undo after a later step fails.
+    pub(crate) fn snapshot(&self) -> Ledger {
+        self.ledger
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// Replace the decisions. The new state is saved before it counts, so a
+    /// failed save leaves the old state in force.
+    pub(crate) fn commit(&self, next: Ledger) -> std::result::Result<(), String> {
+        let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+        next.save(&self.state_dir)?;
+        *ledger = next;
+        Ok(())
+    }
+
+    pub fn enrolled_peers(&self) -> Vec<String> {
+        self.ledger
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .enrolled()
+    }
+
+    pub fn revoked_peers(&self) -> HashSet<String> {
+        self.ledger
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .revoked()
     }
 
     fn drop_sessions(&self, peer: &str) {
@@ -413,30 +594,49 @@ impl Trust {
             .retain(|_, session| session.peer.as_deref() != Some(peer));
     }
 
-    /// Revoke one enrolled device. Its token, its sessions and its place in the
-    /// pipe allowlist all disappear in the same call.
-    pub fn revoke_peer(&self, peer: &str) -> std::result::Result<bool, String> {
+    /// Deny `peer` at once. The denial counts before the save, so a failed save
+    /// still denies for this run. The error tells the owner to retry the save.
+    /// Returns whether the peer held a device token.
+    pub(crate) fn deny(&self, peer: &str) -> std::result::Result<bool, String> {
         if !valid_key(peer) {
             return Err("invalid device key".into());
         }
-        let removed = self
-            .devices
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(peer)
-            .is_some();
-        self.revoked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(peer.into());
+        let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+        let held = ledger.devices.remove(peer).is_some();
+        ledger.revoked.insert(peer.into());
         self.drop_sessions(peer);
-        self.save_devices()?;
-        self.save_revoked()?;
+        let saved = ledger.save(&self.state_dir);
+        drop(ledger);
         self.audit("owner", "device.revoke", "allow", peer);
-        Ok(removed)
+        saved.map(|()| held)
     }
 
-    fn audit(&self, role: &str, operation: &str, decision: &str, detail: &str) {
+    /// Record the configured keys and deny each enrolled key the config dropped.
+    /// Returns the denied keys. The denial counts before the save, as in `deny`.
+    pub(crate) fn reconcile_configured(
+        &self,
+        configured: &[String],
+    ) -> std::result::Result<Vec<String>, String> {
+        let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+        let before = ledger.configured.clone();
+        let dropped = ledger.reconcile_configured(configured);
+        for peer in &dropped {
+            self.drop_sessions(peer);
+        }
+        let changed = !dropped.is_empty() || before != ledger.configured;
+        let saved = if changed {
+            ledger.save(&self.state_dir)
+        } else {
+            Ok(())
+        };
+        drop(ledger);
+        for peer in &dropped {
+            self.audit("owner", "device.revoke", "allow", peer);
+        }
+        saved.map(|()| dropped)
+    }
+
+    pub(crate) fn audit(&self, role: &str, operation: &str, decision: &str, detail: &str) {
         let mut audit = self.audit.lock().unwrap_or_else(|p| p.into_inner());
         if audit.bytes > AUDIT_LIMIT {
             let rotated = audit.path.with_extension("log.1");
@@ -613,24 +813,26 @@ pub(crate) async fn bootstrap(
     if request_policy(&headers, &Method::POST, true).is_err() {
         return forbidden("The request is not allowed.");
     }
-    if a.trust.throttled() {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::CONTENT_TYPE, "application/json")],
-            Body::from(json!({"error":"Too many attempts. Wait a minute."}).to_string()),
-        )
-            .into_response();
-    }
     let token = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
         .and_then(|value| value["token"].as_str().map(str::to_owned));
-    let Some((role, peer)) = token
-        .as_deref()
-        .and_then(|token| a.trust.authenticate(token))
-    else {
-        a.trust
-            .audit("unknown", "auth.bootstrap", "deny", "invalid token");
-        return unauthorized("This page is not authorized.");
+    let (role, peer) = match a.trust.admit_bootstrap(token.as_deref()) {
+        Ok(admitted) => admitted,
+        Err(BootstrapRefusal::Throttled) => {
+            a.trust
+                .audit("unknown", "auth.bootstrap", "deny", "throttled");
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::CONTENT_TYPE, "application/json")],
+                Body::from(json!({"error":"Too many attempts. Wait a minute."}).to_string()),
+            )
+                .into_response();
+        }
+        Err(BootstrapRefusal::Invalid) => {
+            a.trust
+                .audit("unknown", "auth.bootstrap", "deny", "invalid token");
+            return unauthorized("This page is not authorized.");
+        }
     };
     let id = a.trust.session(role, peer);
     let mut response = axum::Json(json!({"role": role})).into_response();
@@ -671,14 +873,20 @@ pub(crate) async fn guard(
         a.trust.audit("unknown", "request.policy", "deny", reason);
         return forbidden("The request is not allowed.");
     }
-    let role = cookie(&headers)
-        .and_then(|id| a.trust.role_for(id))
+    let admitted = cookie(&headers)
+        .and_then(|id| {
+            a.trust
+                .role_for(id)
+                .map(|role| (role, Credential::Session(id.to_owned())))
+        })
         .or_else(|| {
-            bearer(&headers)
-                .and_then(|token| a.trust.authenticate(token))
-                .map(|(role, _)| role)
+            bearer(&headers).and_then(|token| {
+                a.trust
+                    .authenticate(token)
+                    .map(|(role, _)| (role, Credential::Token(token.to_owned())))
+            })
         });
-    let Some(role) = role else {
+    let Some((role, credential)) = admitted else {
         a.trust.audit("unknown", "request.auth", "deny", &path);
         return unauthorized("Sign in from the app that started this server.");
     };
@@ -699,6 +907,7 @@ pub(crate) async fn guard(
     request
         .extensions_mut()
         .insert(Context { role, request_id });
+    request.extensions_mut().insert(credential);
     // SSE is long-lived by design. Every other authenticated route gets a
     // deadline so a slow or half-open request cannot pin a handler forever.
     if path == "/api/events" {
@@ -742,12 +951,24 @@ mod tests {
         assert!(Trust::open(dir.path()).is_err());
     }
 
+    /// Grant a token the way the server does: save first, then count it.
+    fn grant(trust: &Trust, peer: &str) -> String {
+        let mut next = trust.snapshot();
+        let token = next.grant(peer);
+        trust.commit(next).unwrap();
+        token
+    }
+
+    fn write_private(path: &Path, data: &str) {
+        fs::write(path, data).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     #[test]
     fn an_enrolled_device_token_survives_a_restart_and_revocation_removes_it() {
         let (dir, trust) = trust();
         let peer = "a".repeat(64);
-        let token = "b".repeat(64);
-        trust.enroll_device(&peer, &token).unwrap();
+        let token = grant(&trust, &peer);
         assert_eq!(
             trust.authenticate(&token),
             Some((Role::Device, Some(peer.clone())))
@@ -759,7 +980,7 @@ mod tests {
             trust.authenticate(&token),
             Some((Role::Device, Some(peer.clone())))
         );
-        assert!(trust.revoke_peer(&peer).unwrap());
+        assert!(trust.deny(&peer).unwrap());
         assert_eq!(trust.authenticate(&token), None);
         assert!(trust.revoked_peers().contains(&peer));
         drop(trust);
@@ -768,28 +989,238 @@ mod tests {
         assert!(trust.enrolled_peers().is_empty());
     }
 
+    /// The deny record is authoritative. A device that is also revoked stays
+    /// denied after a restart, even when the file still lists its token.
+    #[test]
+    fn a_peer_on_the_revocation_list_stays_denied_after_restart() {
+        let (dir, trust) = trust();
+        let peer = "a".repeat(64);
+        let token = "b".repeat(64);
+        drop(trust);
+        let file = json!({
+            "version": 1,
+            "devices": [{"peer": peer, "token_hash": hash(&token)}],
+            "revoked": [peer],
+        });
+        write_private(&dir.path().join("trust.json"), &file.to_string());
+        let trust = Trust::open(dir.path()).unwrap();
+        assert_eq!(trust.authenticate(&token), None);
+    }
+
+    /// A key the config drops is denied when a pairing enrolled it. The denial
+    /// survives a restart, so an edit made while the server was down still counts.
+    #[test]
+    fn a_key_the_config_drops_is_revoked_after_a_restart() {
+        let (dir, trust) = trust();
+        let peer = "a".repeat(64);
+        assert!(
+            trust
+                .reconcile_configured(std::slice::from_ref(&peer))
+                .unwrap()
+                .is_empty()
+        );
+        let token = grant(&trust, &peer);
+        drop(trust);
+        let trust = Trust::open(dir.path()).unwrap();
+        assert_eq!(trust.reconcile_configured(&[]).unwrap(), vec![peer.clone()]);
+        assert!(trust.revoked_peers().contains(&peer));
+        assert!(!trust.enrolled_peers().contains(&peer));
+        assert_eq!(trust.authenticate(&token), None);
+        drop(trust);
+        assert!(
+            Trust::open(dir.path())
+                .unwrap()
+                .revoked_peers()
+                .contains(&peer)
+        );
+    }
+
+    /// A configured key that changes spelling is still the same key. The
+    /// `nodekey:` prefix and upper-case hex must not revoke an enrolled device.
+    #[test]
+    fn a_respelled_configured_key_is_not_a_removal() {
+        let (_dir, trust) = trust();
+        let peer = "a".repeat(64);
+        trust
+            .reconcile_configured(&[format!("nodekey:{}", peer.to_uppercase())])
+            .unwrap();
+        grant(&trust, &peer);
+        assert!(
+            trust
+                .reconcile_configured(std::slice::from_ref(&peer))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(trust.enrolled_peers().contains(&peer));
+    }
+
+    /// A key that was never enrolled is not revoked when the config drops it,
+    /// so putting it back into the config still works.
+    #[test]
+    fn a_configured_key_that_was_never_enrolled_is_not_revoked() {
+        let (_dir, trust) = trust();
+        let peer = "a".repeat(64);
+        trust
+            .reconcile_configured(std::slice::from_ref(&peer))
+            .unwrap();
+        assert!(trust.reconcile_configured(&[]).unwrap().is_empty());
+        assert!(!trust.revoked_peers().contains(&peer));
+    }
+
+    /// Before the first record, nothing says which keys were removed. A device
+    /// enrolled by pairing is not touched by a config edit.
+    #[test]
+    fn a_paired_device_survives_an_empty_config_before_any_record() {
+        let (_dir, trust) = trust();
+        let peer = "a".repeat(64);
+        grant(&trust, &peer);
+        assert!(trust.reconcile_configured(&[]).unwrap().is_empty());
+        assert!(trust.enrolled_peers().contains(&peer));
+    }
+
+    /// A malformed configured record is corrupt trust data, so startup stops.
+    #[test]
+    fn a_malformed_configured_record_stops_startup() {
+        let (dir, trust) = trust();
+        drop(trust);
+        let file = json!({
+            "version": 1,
+            "devices": [],
+            "revoked": [],
+            "configured": ["not-a-key"],
+        });
+        write_private(&dir.path().join("trust.json"), &file.to_string());
+        assert!(Trust::open(dir.path()).is_err());
+    }
+
+    /// Corrupt trust data stops startup. It must not become an empty list,
+    /// which would readmit revoked configured keys.
+    #[test]
+    fn corrupt_trust_data_stops_startup() {
+        let (dir, trust) = trust();
+        drop(trust);
+        write_private(&dir.path().join("trust.json"), "not json");
+        assert!(Trust::open(dir.path()).is_err());
+        fs::remove_file(dir.path().join("trust.json")).unwrap();
+        write_private(&dir.path().join("revoked.json"), "not json");
+        assert!(Trust::open(dir.path()).is_err());
+    }
+
+    /// Legacy files migrate once into trust.json. Their denials survive.
+    #[test]
+    fn legacy_trust_files_migrate_once_and_keep_their_denials() {
+        let (dir, trust) = trust();
+        drop(trust);
+        let kept = "a".repeat(64);
+        let revoked = "c".repeat(64);
+        let token = "b".repeat(64);
+        let devices = json!([{"peer": kept, "token_hash": hash(&token)}]);
+        write_private(&dir.path().join("devices.json"), &devices.to_string());
+        write_private(
+            &dir.path().join("revoked.json"),
+            &json!([revoked]).to_string(),
+        );
+        let trust = Trust::open(dir.path()).unwrap();
+        assert_eq!(
+            trust.authenticate(&token),
+            Some((Role::Device, Some(kept.clone())))
+        );
+        assert!(trust.revoked_peers().contains(&revoked));
+        assert!(!dir.path().join("devices.json").exists());
+        assert!(!dir.path().join("revoked.json").exists());
+        drop(trust);
+        let trust = Trust::open(dir.path()).unwrap();
+        assert_eq!(trust.enrolled_peers(), vec![kept]);
+    }
+
     #[test]
     fn revoking_one_device_keeps_the_other() {
         let (_dir, trust) = trust();
         let first = "a".repeat(64);
         let second = "c".repeat(64);
-        trust.enroll_device(&first, &"b".repeat(64)).unwrap();
-        trust.enroll_device(&second, &"d".repeat(64)).unwrap();
-        trust.revoke_peer(&first).unwrap();
+        grant(&trust, &first);
+        grant(&trust, &second);
+        trust.deny(&first).unwrap();
         assert_eq!(trust.enrolled_peers(), vec![second.clone()]);
-        trust.revoke_peer(&second).unwrap();
+        trust.deny(&second).unwrap();
         assert!(trust.enrolled_peers().is_empty());
     }
 
     #[test]
-    fn re_enrolling_a_revoked_peer_clears_its_revocation() {
+    fn a_fresh_grant_clears_an_earlier_revocation() {
         let (_dir, trust) = trust();
         let peer = "a".repeat(64);
-        trust.enroll_device(&peer, &"b".repeat(64)).unwrap();
-        trust.revoke_peer(&peer).unwrap();
-        trust.enroll_device(&peer, &"e".repeat(64)).unwrap();
+        grant(&trust, &peer);
+        trust.deny(&peer).unwrap();
+        let token = grant(&trust, &peer);
         assert!(!trust.revoked_peers().contains(&peer));
-        assert!(trust.authenticate(&"e".repeat(64)).is_some());
+        assert!(trust.authenticate(&token).is_some());
+    }
+
+    /// A failed save must not enroll. The old decisions stay in force.
+    #[test]
+    fn a_failed_grant_save_leaves_the_device_unenrolled() {
+        let (dir, trust) = trust();
+        let peer = "a".repeat(64);
+        fs::create_dir(dir.path().join("trust.json")).unwrap();
+        let mut next = trust.snapshot();
+        let token = next.grant(&peer);
+        assert!(trust.commit(next).is_err());
+        assert_eq!(trust.authenticate(&token), None);
+        assert!(trust.enrolled_peers().is_empty());
+    }
+
+    /// A failed save must still deny for this run, and the error must reach
+    /// the owner so the revocation can be retried.
+    #[test]
+    fn a_failed_revocation_save_still_denies_and_reports_the_error() {
+        let (dir, trust) = trust();
+        let peer = "a".repeat(64);
+        let token = grant(&trust, &peer);
+        fs::remove_file(dir.path().join("trust.json")).unwrap();
+        fs::create_dir(dir.path().join("trust.json")).unwrap();
+        assert!(trust.deny(&peer).is_err());
+        assert_eq!(trust.authenticate(&token), None);
+    }
+
+    #[test]
+    fn a_valid_bootstrap_token_is_never_throttled() {
+        let (_dir, trust) = trust();
+        for _ in 0..(BOOTSTRAP_ATTEMPTS + 5) {
+            let _ = trust.admit_bootstrap(Some("wrong"));
+        }
+        assert!(matches!(
+            trust.admit_bootstrap(Some("wrong")),
+            Err(BootstrapRefusal::Throttled)
+        ));
+        let owner = trust.owner_fragment().to_owned();
+        assert!(matches!(
+            trust.admit_bootstrap(Some(&owner)),
+            Ok((Role::Owner, None))
+        ));
+    }
+
+    #[test]
+    fn a_revoked_device_token_stops_being_current() {
+        let (_dir, trust) = trust();
+        let peer = "a".repeat(64);
+        let token = grant(&trust, &peer);
+        assert!(trust.still_current(&Credential::Token(token.clone())));
+        trust.deny(&peer).unwrap();
+        assert!(!trust.still_current(&Credential::Token(token)));
+    }
+
+    /// An open event stream ends with its device's session, so a revoked phone
+    /// stops receiving data even while its HTTP connection is still open.
+    #[test]
+    fn a_revoked_device_session_stops_being_current() {
+        let (_dir, trust) = trust();
+        let peer = "a".repeat(64);
+        grant(&trust, &peer);
+        let id = trust.session(Role::Device, Some(peer.clone()));
+        assert!(trust.still_current(&Credential::Session(id.clone())));
+        trust.deny(&peer).unwrap();
+        assert!(!trust.still_current(&Credential::Session(id)));
     }
 
     #[test]
@@ -880,6 +1311,7 @@ mod tests {
             "/api/state",
             "/api/sessions/x/messages",
             "/api/connect/start",
+            "/api/connect/pair",
         ] {
             assert!(!public(path), "{path}");
         }

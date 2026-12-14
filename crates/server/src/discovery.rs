@@ -32,6 +32,25 @@ use tokio::sync::{Mutex, watch};
 
 pub use rc_troll_session::LiveRow as Session;
 
+/// The outcome of looking up one session id, optionally on one host.
+pub enum Lookup {
+    Found(Box<Session>),
+    Missing,
+    /// Two machines have this id, and the caller named no host (rule 12).
+    Ambiguous,
+}
+
+/// The one row for `id` on `host`. An empty host counts as no host. Without a host, an id
+/// that two machines share selects nothing, so an operation never guesses a machine.
+pub fn select_row<'a>(rows: &'a [Session], id: &str, host: Option<&str>) -> Option<&'a Session> {
+    let host = host.filter(|h| !h.is_empty());
+    let mut matching = rows
+        .iter()
+        .filter(|s| s.session_id == id && host.is_none_or(|h| s.host == h));
+    let first = matching.next()?;
+    matching.next().is_none().then_some(first)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     All,
@@ -185,14 +204,20 @@ impl Discovery {
         self.board.mark(action)
     }
 
-    /// Find the row the panel shows. `console_view` applies the same merge and
-    /// connection status the panel uses, so an operation cannot bind to a row
-    /// the user is not looking at, and a cached offline row stays marked.
-    pub async fn find(&self, id: &str, force: bool) -> Option<Session> {
-        self.view_for(force, Scope::Tmux)
-            .await
-            .into_iter()
-            .find(|s| s.session_id == id)
+    /// Find the row the panel shows, on `host` when one is named. The view applies the same
+    /// merge and connection status the panel uses, so an operation cannot bind to a row the
+    /// user is not looking at, and a cached offline row stays marked.
+    pub async fn lookup(&self, id: &str, host: Option<&str>, force: bool) -> Lookup {
+        let rows = self.view_for(force, Scope::Tmux).await;
+        if let Some(row) = select_row(&rows, id, host) {
+            return Lookup::Found(Box::new(row.clone()));
+        }
+        let shared = rows.iter().filter(|s| s.session_id == id).count() > 1;
+        if shared && host.is_none_or(str::is_empty) {
+            Lookup::Ambiguous
+        } else {
+            Lookup::Missing
+        }
     }
     async fn local_rows(&self, force: bool) -> Vec<Session> {
         let mut local = self.local.lock().await;

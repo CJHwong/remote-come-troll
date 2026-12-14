@@ -333,7 +333,10 @@ mod tests {
         assert_eq!(rows[0].pane_id, "%42");
         // The server lookup used by terminal and file routes keeps the same
         // offline marker; cached rows are readable but not live targets.
-        let found = discovery.find("cached", false).await.unwrap();
+        let crate::discovery::Lookup::Found(found) = discovery.lookup("cached", None, false).await
+        else {
+            panic!("the cached row is not listed");
+        };
         assert_eq!(found.connection, "offline");
         assert_eq!(found.pane_id, "%42");
     }
@@ -397,7 +400,10 @@ mod tests {
         assert!(!row.needs_input);
         writeln!(log, "{}", record(107, "SessionEnd")).unwrap();
         assert!(view().await.unwrap().is_empty());
-        assert!(discovery.find("abc", false).await.is_none());
+        assert!(matches!(
+            discovery.lookup("abc", None, false).await,
+            crate::discovery::Lookup::Missing
+        ));
         let state = remote.state.lock().unwrap();
         assert_eq!(state.next, Some(next));
         assert!(!state.running);
