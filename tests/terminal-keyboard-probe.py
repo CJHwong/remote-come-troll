@@ -98,6 +98,16 @@ def exercise_browser(root, origin, token, capture):
         )
         result = browser(root, session, "run-code", f"--filename={offline}")
         print(result.split("### Ran")[0].strip())
+        same_id = root / "same-id.js"
+        same_id.write_text(
+            Path(__file__)
+            .with_name("same-id-browser.js")
+            .read_text()
+            .replace("ORIGIN", origin)
+            .replace("TOKEN", token)
+        )
+        result = browser(root, session, "run-code", f"--filename={same_id}")
+        print(result.split("### Ran")[0].strip())
         for mobile in (False, True):
             offset = capture.stat().st_size
             script.write_text(
