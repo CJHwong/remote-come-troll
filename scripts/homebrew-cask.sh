@@ -45,6 +45,7 @@ cask "remote-come-troll" do
 
   zap trash: [
     "~/.config/rc-troll",
+    "~/.config/remote-come-troll",
     "~/.local/state/rc-troll",
     "~/.local/state/rc-troll-tmux",
   ]
