@@ -87,12 +87,12 @@ impl Devices {
     /// The keys that `ledger` allows: configured keys and enrolled devices, minus revoked ones.
     fn allowed_under(&self, ledger: &Ledger) -> HashSet<String> {
         let revoked = ledger.revoked();
-        // A configured key revoked under another spelling is still revoked.
-        // The written text stays as the owner wrote it; only the filter normalizes.
+        // The pipe matches lower-case hex only. A configured key in another spelling
+        // is written in that form, so the pipe and this view agree on it.
         self.configured
             .iter()
-            .filter(|key| !comparable_key(key).is_some_and(|key| revoked.contains(&key)))
-            .cloned()
+            .filter_map(|key| comparable_key(key))
+            .filter(|key| !revoked.contains(key))
             .chain(ledger.enrolled())
             .filter(|key| !revoked.contains(key))
             .collect()
@@ -867,6 +867,25 @@ mod tests {
         assert!(!trust.revoked_peers().contains(&peer));
 
         assert_eq!(trust.reconcile_configured(&[]).unwrap(), vec![peer.clone()]);
+    }
+
+    /// The pipe matches lower-case hex only. A configured key in another spelling
+    /// is written in lower case, so the pipe admits the key the owner configured.
+    #[test]
+    fn a_configured_key_in_another_spelling_is_written_in_lower_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = "f".repeat(64);
+        let mut config = Config::default();
+        config.agents.state_dir = dir.path().into();
+        config.connect.allow = vec![format!("nodekey:{}", peer.to_uppercase())];
+        let trust = Arc::new(Trust::open(dir.path()).unwrap());
+        let connect = Connect::new(&config, true, trust.clone());
+        let allowed = connect
+            .devices
+            .lock()
+            .unwrap()
+            .allowed_under(&trust.snapshot());
+        assert_eq!(allowed, HashSet::from([peer.clone()]));
     }
 
     /// A key revoked under one spelling stays out of the allowlist under
