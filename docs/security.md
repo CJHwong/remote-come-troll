@@ -101,11 +101,16 @@ the server reports the error and the denial holds for this run. Retry the
 revocation so that it survives a restart.
 
 Removing a key from `[connect] allow` revokes that key when a pairing enrolled
-it. The server saves the configured keys in `trust.json`. At each start and at
-each config reload that changes `[connect]`, it compares the new list with the
-saved one. An enrolled key that left the list is denied, and its open
-connections close. The denial stays after a restart. Putting the key back into
-the config does not restore access. The phone must pair again with a new code.
+it. The server saves the configured keys in `trust.json`. At each start, and at
+each config reload whose `[connect] allow` differs from the keys the server runs,
+it compares the new list with the saved one. An enrolled key that left the list
+is denied, and its open connections close. The denial stays after a restart.
+Putting the key back into the config does not restore access. The phone must
+pair again with a new code.
+
+A blank config file, zero length or only whitespace, is not an edit. It changes
+nothing: the running settings, the saved list and the allowlist stay as they
+were. To remove every key, write `allow = []` in the file.
 
 A key that was never enrolled is not revoked, so adding it back still works. A
 device that only a pairing enrolled is not affected by config edits. An edit made

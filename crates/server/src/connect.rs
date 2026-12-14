@@ -1,7 +1,7 @@
 mod log;
 
 use crate::{
-    auth::{Ledger, Trust, same, valid_key},
+    auth::{Ledger, Trust, comparable_key, same, valid_key},
     config::Config,
     error::{ApiError, Result},
 };
@@ -48,6 +48,9 @@ pub struct Connect {
     log: Arc<Mutex<Log>>,
     /// Writes to the pipe's stdin: enrollment answers and reload pushes.
     replies: Option<mpsc::UnboundedSender<String>>,
+    /// False when the config came from a missing or empty file. Such a load
+    /// never revokes a key, so the saved list of configured keys stays put.
+    reconcile: bool,
 }
 
 /// The effective allowlist is derived, never guessed: configured keys minus
@@ -71,12 +74,24 @@ impl Devices {
     fn allowed(&self) -> HashSet<String> {
         self.allowed_under(&self.trust.snapshot())
     }
+    /// True when the running settings name exactly these keys, compared in comparable form.
+    fn runs_keys(&self, keys: &[String]) -> bool {
+        let running: HashSet<String> = self
+            .configured
+            .iter()
+            .filter_map(|key| comparable_key(key))
+            .collect();
+        let wanted: HashSet<String> = keys.iter().filter_map(|key| comparable_key(key)).collect();
+        running == wanted
+    }
     /// The keys that `ledger` allows: configured keys and enrolled devices, minus revoked ones.
     fn allowed_under(&self, ledger: &Ledger) -> HashSet<String> {
         let revoked = ledger.revoked();
+        // A configured key revoked under another spelling is still revoked.
+        // The written text stays as the owner wrote it; only the filter normalizes.
         self.configured
             .iter()
-            .filter(|key| !revoked.contains(*key))
+            .filter(|key| !comparable_key(key).is_some_and(|key| revoked.contains(&key)))
             .cloned()
             .chain(ledger.enrolled())
             .filter(|key| !revoked.contains(key))
@@ -161,7 +176,11 @@ impl Devices {
             Some(peer) => self.trust.deny(peer).map(usize::from),
             None => {
                 self.pairing = None;
-                let mut peers: HashSet<String> = self.configured.iter().cloned().collect();
+                let mut peers: HashSet<String> = self
+                    .configured
+                    .iter()
+                    .filter_map(|key| comparable_key(key))
+                    .collect();
                 peers.extend(self.trust.enrolled_peers());
                 let mut first_error = None;
                 for peer in &peers {
@@ -303,6 +322,7 @@ impl Connect {
             error: String::new(),
             log: Arc::default(),
             replies: None,
+            reconcile: !config.blank_source,
         }
     }
 
@@ -695,10 +715,20 @@ impl Connect {
         }
     }
 
+    /// True when the running settings name exactly these keys.
+    pub(crate) fn runs_keys(&self, keys: &[String]) -> bool {
+        self.devices
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .runs_keys(keys)
+    }
     /// Deny each enrolled device that this config dropped, then rewrite the
     /// allowlist the pipe reads. It runs before any restart, so a dropped key
     /// loses access even when the pipe fails to start. Returns the denied count.
     pub(crate) fn reconcile_configured(&self) -> std::result::Result<usize, String> {
+        if !self.reconcile {
+            return Ok(0);
+        }
         let outcome = self.trust.reconcile_configured(&self.configured);
         // Only a denial changes the allowlist. A start with no denial leaves the
         // file alone. A failed save still rewrites it, because the denial holds in memory.
@@ -806,6 +836,59 @@ mod tests {
             0
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), "sentinel\n");
+    }
+
+    /// A blank config never revokes a key and never moves the saved list. After
+    /// a blank load, a real removal still revokes the enrolled key.
+    #[test]
+    fn a_blank_config_never_revokes_and_keeps_the_saved_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = "c".repeat(64);
+        let mut config = Config::default();
+        config.agents.state_dir = dir.path().into();
+        config.connect.allow = vec![peer.clone()];
+        let trust = Arc::new(Trust::open(dir.path()).unwrap());
+        Connect::new(&config, true, trust.clone())
+            .reconcile_configured()
+            .unwrap();
+        let mut next = trust.snapshot();
+        next.grant(&peer);
+        trust.commit(next).unwrap();
+
+        let mut blank = Config::default();
+        blank.agents.state_dir = dir.path().into();
+        blank.blank_source = true;
+        assert_eq!(
+            Connect::new(&blank, true, trust.clone())
+                .reconcile_configured()
+                .unwrap(),
+            0
+        );
+        assert!(!trust.revoked_peers().contains(&peer));
+
+        assert_eq!(trust.reconcile_configured(&[]).unwrap(), vec![peer.clone()]);
+    }
+
+    /// A key revoked under one spelling stays out of the allowlist under
+    /// another spelling. The stored text keeps the owner's spelling.
+    #[test]
+    fn a_revoked_key_stays_out_under_another_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = "d".repeat(64);
+        let mut config = Config::default();
+        config.agents.state_dir = dir.path().into();
+        config.connect.allow = vec![format!("nodekey:{}", peer.to_uppercase())];
+        let trust = Arc::new(Trust::open(dir.path()).unwrap());
+        trust.deny(&peer).unwrap();
+        let connect = Connect::new(&config, true, trust.clone());
+        let ledger = trust.snapshot();
+        let allowed = connect.devices.lock().unwrap().allowed_under(&ledger);
+        assert!(
+            allowed
+                .iter()
+                .all(|key| comparable_key(key).as_deref() != Some(peer.as_str())),
+            "{allowed:?}"
+        );
     }
 
     fn connect(root: &Path) -> Connect {
