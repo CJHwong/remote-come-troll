@@ -502,23 +502,39 @@ impl Trust {
     }
 
     /// Return the role and, for a device, the peer key that owns the token.
+    /// A launch code is taken only by `admit_bootstrap`, never as a bearer token.
     fn authenticate(&self, token: &str) -> Option<(Role, Option<String>)> {
         if same(token, &self.owner) {
             return Some((Role::Owner, None));
         }
-        {
-            let mut bootstrap = self.bootstrap.lock().unwrap_or_else(|p| p.into_inner());
-            let code = bootstrap.keys().find(|code| same(code, token)).cloned();
-            if let Some(code) = code {
-                let expired = bootstrap
-                    .get(&code)
-                    .is_none_or(|expires| *expires <= Instant::now());
-                bootstrap.remove(&code);
-                if !expired {
-                    return Some((Role::Owner, None));
-                }
-            }
+        if self.take_launch_code(token) {
+            return Some((Role::Owner, None));
         }
+        self.device_for(token)
+    }
+
+    /// Owner or enrolled-device token only. A launch code is refused here.
+    fn bearer_identity(&self, token: &str) -> Option<(Role, Option<String>)> {
+        if same(token, &self.owner) {
+            return Some((Role::Owner, None));
+        }
+        self.device_for(token)
+    }
+
+    /// Consume the launch code when it matches. True only for an unexpired code.
+    fn take_launch_code(&self, token: &str) -> bool {
+        let mut bootstrap = self.bootstrap.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(code) = bootstrap.keys().find(|code| same(code, token)).cloned() else {
+            return false;
+        };
+        let expired = bootstrap
+            .get(&code)
+            .is_none_or(|expires| *expires <= Instant::now());
+        bootstrap.remove(&code);
+        !expired
+    }
+
+    fn device_for(&self, token: &str) -> Option<(Role, Option<String>)> {
         let digest = hash(token);
         self.ledger
             .lock()
@@ -882,7 +898,7 @@ pub(crate) async fn guard(
         .or_else(|| {
             bearer(&headers).and_then(|token| {
                 a.trust
-                    .authenticate(token)
+                    .bearer_identity(token)
                     .map(|(role, _)| (role, Credential::Token(token.to_owned())))
             })
         });
@@ -1256,6 +1272,20 @@ mod tests {
             .unwrap()
             .insert(expired.clone(), Instant::now() - Duration::from_secs(1));
         assert_eq!(trust.authenticate(&expired), None);
+    }
+
+    /// A launch code opens a session only at login. A request that presents
+    /// it as a bearer token is refused and does not use it up.
+    #[test]
+    fn a_launch_code_is_refused_as_a_bearer_token_and_still_opens_at_login() {
+        let (_dir, trust) = trust();
+        let code = trust.mint_bootstrap();
+        assert_eq!(trust.bearer_identity(&code), None);
+        assert!(matches!(
+            trust.admit_bootstrap(Some(&code)),
+            Ok((Role::Owner, None))
+        ));
+        assert!(trust.admit_bootstrap(Some(&code)).is_err());
     }
 
     #[test]
