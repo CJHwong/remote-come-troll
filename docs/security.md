@@ -26,10 +26,13 @@ The server creates these files under `~/.local/state/rc-troll/`:
 | File | Mode | Purpose |
 | --- | --- | --- |
 | `owner.token` | 0600 | The desktop owner's 32 byte token |
-| `devices.json` | 0600 | One token hash per enrolled device key |
-| `revoked.json` | 0600 | Device keys that must stay denied |
-| `connect-allow.txt` | 0600 | The effective pipe allowlist |
-| `pairing.json` | 0600 | The current single-use pairing code and expiry |
+| `trust.json` | 0600 | One token hash per enrolled device key, and the revoked device keys. Written atomically as one file |
+| `connect-allow.txt` | 0600 | The effective pipe allowlist, derived from `trust.json` and `[connect] allow` |
+
+The single-use pairing code is not stored. It exists only in server memory.
+Earlier releases wrote `devices.json`, `revoked.json` and `pairing.json`. The
+first start after an upgrade migrates the first two into `trust.json` and
+removes them. It also removes `pairing.json`.
 | `logs/audit.log` | 0600 | The security audit trail |
 
 The native app mints a single-use owner code and opens the panel with that code
@@ -48,27 +51,67 @@ authorizes nobody. A configured key is trusted only because the owner wrote it
 in `[connect] allow`.
 
 Browser sessions live in memory and expire after twelve hours. Restarting the
-server ends them. Open the panel again from the app, or scan the current code
-again on the phone. The long-lived owner and device tokens are not affected.
+server ends them. Open the panel again from the app. A new pairing code needs
+Pair New Device in the panel. The long-lived owner and device tokens are not
+affected.
+
+An open event stream (`/api/events`) keeps the credential that admitted it. It
+re-checks that credential at least every 30 seconds and when the server state
+changes. It ends when the session expires, or when the device is revoked.
+EventSource then retries and receives 401. The web page does not yet
+re-authenticate on its own; the phone app must reconnect. This is a known
+limitation.
 
 ## Pairing and revocation
 
-Pairing separates reachability from authorization.
+Pairing separates reachability from authorization. The server decides every
+authorization. The pipe only carries the requests.
 
 1. The endpoint ticket in the QR code says how to reach the machine. It is not
    an authorization credential.
-2. The pairing code is a random single-use value with a ten minute expiry.
-3. The pipe accepts an unknown peer only when it presents the current code.
-   The pipe moves `pairing.json` away in the same step, so a second peer cannot
-   use the code.
-4. The pipe issues a random device token, prints it once to the server, and
-   sends it to the phone. The phone stores it in secure storage.
-5. The server adds the peer to the allowlist file. The pipe rereads that file
-   every two seconds.
+2. The pairing code is a random single-use value with a ten minute expiry. The
+   server keeps it in memory, and a new code replaces the old one. The owner
+   creates each code with **Pair New Device** or **Make a new code**. Turning on
+   remote access, reading the status, and loading the QR image never create one.
+   The panel shows the QR only while the code is live.
+3. A phone that presents a code sends it to the pipe. The pipe asks the server.
+   The server checks the code and consumes it only after the grant and the
+   allowlist both save.
+4. The server issues a random device token, stores only its hash, and returns
+   the token through the pipe. The pipe sends it to the phone, which stores it in
+   secure storage. The server writes the allowlist before it saves the grant. A
+   failed allowlist write commits nothing. A failed grant save writes the
+   allowlist again without the peer. The code stays usable for a retry in both
+   cases. If that second rewrite also fails, the allowlist file can list a peer
+   that the trust file does not hold. A restart rewrites the allowlist from the
+   trust file, so the peer is removed then. This is a known limit.
+5. The pipe admits a peer only after the server answers. It rereads the
+   allowlist file when the server pushes a reload.
 
-Revoking a device removes its token, drops its server sessions, and rewrites
-the allowlist. The pipe closes that peer's open connections on its next poll.
-A revoked phone must pair again with a fresh code.
+A peer that is allowed but has lost its token may ask for a new token with no
+code. A revoked peer may not. Only a valid pairing code clears a revocation.
+
+Revoking a device denies it first. The server removes the token, drops its
+sessions, rewrites the allowlist, and pushes a reload to the pipe. When the
+allowlist write succeeds, the pipe closes that peer's open connections at once.
+If the write fails, the pipe keeps the old file until a later write succeeds. The
+server still rejects the revoked token on every request. A revoked phone must pair again
+with a fresh code. "Revoke all" also clears the pending code. If the save fails,
+the server reports the error and the denial holds for this run. Retry the
+revocation so that it survives a restart.
+
+Removing a key from `[connect] allow` revokes that key when a pairing enrolled
+it. The server saves the configured keys in `trust.json`. At each start and at
+each config reload that changes `[connect]`, it compares the new list with the
+saved one. An enrolled key that left the list is denied, and its open
+connections close. The denial stays after a restart. Putting the key back into
+the config does not restore access. The phone must pair again with a new code.
+
+A key that was never enrolled is not revoked, so adding it back still works. A
+device that only a pairing enrolled is not affected by config edits. An edit made
+while the server is down applies at the next start. Before this change, the
+server kept no list. A key removed before the first start of this version is
+not revoked.
 
 Rotating the host identity replaces the Iroh endpoint key and the ticket.
 Enrolled device keys stay enrolled; they need the new ticket.
@@ -174,6 +217,11 @@ There is no exactly-once guarantee. tmux and SSH do not offer one.
 
 ## Migration
 
+The server and its bundled pipe use control protocol version 3. The server
+checks `device-allowlist-version` before it starts a listener, and refuses a pipe
+that reports another version. Install the app and its pipe together. The phone's
+wire protocol did not change in this step.
+
 This release changes the pipe protocol. The phone app and the server must both
 update. An old phone cannot connect to the new pipe; that is intentional.
 
@@ -184,7 +232,9 @@ previously it accepted every peer.
 The state directory is tightened to 0700 when the server starts. Existing
 files keep their contents. Delete `owner.token` to issue a new owner token.
 
-A phone that was paired with an older release must scan a new code once.
+A phone that enrolled with an older release keeps its saved pairing. It gets a
+new device token on its next connection, with no scan. A saved pairing whose
+code never enrolled needs a new code from **Pair New Device**.
 
 ## Limits of this verification
 
@@ -196,3 +246,19 @@ this repository. A debug APK was installed on a Samsung SM-F9560 (Android API
 37). Pairing, device token bootstrap, and console rendering were verified on
 that device. Per-device revocation after a live connection and WebView escape
 were not exercised on the device.
+
+Known limits of the trust changes:
+
+- A revocation whose trust save fails denies the device for the current run
+  only. A restart can restore the device until the owner retries the revocation.
+  The owner receives the error.
+- If the allowlist write fails during a revocation, the pipe keeps the older
+  list until a later write succeeds. The server still rejects the revoked token
+  on every request.
+- Deleting `trust.json` resets the revocations of configured keys. Only the
+  owner account can delete it. The old `revoked.json` behaved the same way.
+- The phone saves one pairing, so it remembers one computer. Tokens for other
+  computers are not kept, and the phone must scan again to switch.
+- A pairing code exists only after the owner chooses **Pair New Device** or
+  **Make a new code**. It expires after ten minutes and does not change on each
+  poll. The server does not make a new code by itself.
