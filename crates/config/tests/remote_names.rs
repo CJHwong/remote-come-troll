@@ -47,3 +47,14 @@ fn the_editor_saves_again_after_the_owner_renames_the_entry() {
     editor.save(Edit::RefuseOnPrompt(false)).unwrap();
     assert_eq!(Config::load(Some(&path)).unwrap().remote.len(), 2);
 }
+
+#[test]
+fn removing_a_name_defined_twice_is_refused_and_the_file_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, TWO_ENTRIES);
+    let before = fs::read_to_string(&path).unwrap();
+    let mut editor = Editor::open(Some(&path)).unwrap();
+    let error = editor.save(Edit::Remove("office")).unwrap_err();
+    assert!(error.contains("\"office\""), "{error}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+}

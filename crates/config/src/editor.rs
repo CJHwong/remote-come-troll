@@ -102,6 +102,12 @@ impl Editor {
                     .push(name);
             }
             Edit::Remove(name) => {
+                // One name can match two entries. Removing them both would pick for the owner.
+                if self.config.remote.iter().filter(|r| r.name == name).count() > 1 {
+                    return Err(format!(
+                        "The remote name \"{name}\" is defined more than once. Edit the file in a text editor."
+                    ));
+                }
                 if let Some(list) = doc.get_mut("remotes").and_then(Item::as_array_mut) {
                     list.retain(|v| v.as_str() != Some(name));
                 }
