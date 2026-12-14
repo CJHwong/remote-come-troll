@@ -1,6 +1,10 @@
 use rc_troll_config::ConfigWatcher;
 use std::{fs, sync::mpsc, time::Duration};
 
+// FSEvents can deliver a change several seconds late when the machine is busy.
+// The test checks order and content, so it only needs a wider bound than 5 s.
+const DELIVERY_LIMIT: Duration = Duration::from_secs(30);
+
 #[test]
 fn follows_first_creation_atomic_replacement_deletion_and_recreation() {
     let root = tempfile::tempdir().unwrap();
@@ -15,10 +19,7 @@ fn follows_first_creation_atomic_replacement_deletion_and_recreation() {
     .unwrap();
     let expect = |text: Option<&str>| {
         assert_eq!(
-            receive
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .as_deref(),
+            receive.recv_timeout(DELIVERY_LIMIT).unwrap().as_deref(),
             text
         )
     };
@@ -60,7 +61,7 @@ fn observes_edits_through_a_symlink_and_retargeted_link() {
     .unwrap();
     fs::write(&file, "written").unwrap();
     assert_eq!(
-        rx.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(),
+        rx.recv_timeout(DELIVERY_LIMIT).unwrap().as_deref(),
         Some("written")
     );
     let other = target.path().join("other");
@@ -69,12 +70,12 @@ fn observes_edits_through_a_symlink_and_retargeted_link() {
     std::os::unix::fs::symlink(&other, &replacement).unwrap();
     fs::rename(replacement, &link).unwrap();
     assert_eq!(
-        rx.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(),
+        rx.recv_timeout(DELIVERY_LIMIT).unwrap().as_deref(),
         Some("other")
     );
     fs::write(other, "updated").unwrap();
     assert_eq!(
-        rx.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(),
+        rx.recv_timeout(DELIVERY_LIMIT).unwrap().as_deref(),
         Some("updated")
     );
 }
