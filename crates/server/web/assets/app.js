@@ -3353,7 +3353,9 @@ let badgeFileKey = "";
 let badgeFiles = [];
 let badgeFilesSession = null;
 let badgeFilesHost = "";
-let badgeCheckInFlight = false;
+// One in-flight badge check per session. A check for one session must not stop
+// the check for another session, or the second session waits for the next render.
+const badgeCheckInFlight = new Set();
 
 function paintBadge(badge, count) {
   badge.hidden = count < 1;
@@ -3365,17 +3367,17 @@ function paintBadge(badge, count) {
 // The badge shows the files the panel lists, so it checks existence the same
 // way. Checks run in the background and the cache serves both views.
 function checkBadgeFiles(sessionId, host, paths) {
-  if (badgeCheckInFlight || ui.fileCheckAvailable === false || !paths.length) return;
-  const now = Date.now();
   const key = sessionKey(sessionId, host);
+  if (badgeCheckInFlight.has(key) || ui.fileCheckAvailable === false || !paths.length) return;
+  const now = Date.now();
   const unchecked = paths.filter((path) => {
     const checked = ui.fileChecks.get(`${key}:${path}`);
     return !checked || now - checked.at >= FILE_CHECK_TTL_MS;
   });
   if (!unchecked.length) return;
-  badgeCheckInFlight = true;
+  badgeCheckInFlight.add(key);
   fetchFileExistence(sessionId, unchecked.slice(0, 300), host).then(() => {
-    badgeCheckInFlight = false;
+    badgeCheckInFlight.delete(key);
     if (selectionKey() === key) scheduleRender();
   });
 }
