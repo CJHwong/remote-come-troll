@@ -41,6 +41,8 @@ const state = {
 
 const ui = {
   selectedId: null,
+  // The machine of the selected session. One session id can exist on two machines.
+  selectedHost: "",
   messages: [],
   after: 0,
   since: 0,
@@ -1380,7 +1382,7 @@ function renderThreads() {
         `${session.title || "(untitled)"}. ${runtimeLabel(session.runtime)}. ${description}.`,
       );
       button.setAttribute("aria-current", String(session.id === ui.selectedId));
-      button.addEventListener("click", () => selectSession(session.id));
+      button.addEventListener("click", () => selectSession(session.id, session.host));
 
       const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
       dot.setAttribute("aria-hidden", "true");
@@ -1544,6 +1546,7 @@ function settleEarlierAnchor(anchor, tries = 0) {
 // A session id can repeat on two machines. Every read carries the host the
 // panel is showing so the server can refuse an ambiguous target.
 function sessionHost(sessionId) {
+  if (sessionId === ui.selectedId) return ui.selectedHost;
   return state.selected?.id === sessionId ? state.selected.host || "" : "";
 }
 function hostQuery(sessionId) {
@@ -1562,6 +1565,7 @@ async function loadEarlier() {
   if (!ui.selectedId || !ui.hasEarlier || ui.earlierLoading) return;
   ui.anchorUser = false;
   const sessionId = ui.selectedId;
+  const started = sessionKey(sessionId, ui.selectedHost);
   const before = ui.earliest;
   ui.earlierLoading = true;
   renderHistoryMore();
@@ -1571,7 +1575,7 @@ async function loadEarlier() {
       { cache: "no-store" },
     );
     const data = await response.json().catch(() => ({}));
-    if (ui.selectedId !== sessionId || ui.messagesSessionId !== sessionId || ui.earliest !== before) return;
+    if (sessionKey(ui.selectedId, ui.selectedHost) !== started || ui.messagesSessionId !== started || ui.earliest !== before) return;
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     const messages = Array.isArray(data.messages) ? data.messages : [];
     if (messages.length) {
@@ -1636,14 +1640,31 @@ function pickSession() {
   return live[0] || state.sessions[0] || null;
 }
 
+// One session id can exist on two machines, so transcript state keys on the pair.
+function sessionKey(id, host) {
+  return `${host || ""}\n${id}`;
+}
+function sameSelection(row) {
+  return Boolean(row) && row.id === ui.selectedId && (row.host || "") === ui.selectedHost;
+}
+// True when the loaded transcript belongs to the selected session on its host.
+function messagesReady(sessionId) {
+  return Boolean(sessionId) && ui.messagesSessionId === sessionKey(sessionId, ui.selectedHost);
+}
 function rememberSelection() {
-  if (ui.selectedId) storage.set("rct.selected", ui.selectedId);
-  else storage.remove("rct.selected");
+  if (ui.selectedId) {
+    storage.set("rct.selected", ui.selectedId);
+    storage.set("rct.selectedHost", ui.selectedHost);
+  } else {
+    storage.remove("rct.selected");
+    storage.remove("rct.selectedHost");
+  }
 }
 
 function applyMessages(selected) {
-  const fresh = selected.id !== ui.messagesSessionId;
-  if (fresh) ui.messagesSessionId = selected.id;
+  const key = sessionKey(selected.id, selected.host);
+  const fresh = key !== ui.messagesSessionId;
+  if (fresh) ui.messagesSessionId = key;
   if (fresh || selected.reset) {
     ui.messages = [];
     ui.scrollBottom = true;
@@ -1687,7 +1708,7 @@ function apply(data) {
   if (!ui.selectedId) {
     const preferred = pickSession();
     if (preferred) {
-      switchComposer(preferred.id);
+      switchComposer(preferred.id, preferred.host);
       ui.after = 0;
       ui.since = 0;
       ui.scrollBottom = true;
@@ -1696,17 +1717,22 @@ function apply(data) {
     }
   }
 
-  if (data.selected && data.selected.id !== ui.selectedId) {
+  // A restored id has no host yet. The server answers only for one unambiguous row, so take its host.
+  if (data.selected && ui.selectedId === data.selected.id && !ui.selectedHost) {
+    ui.selectedHost = data.selected.host || "";
+    rememberSelection();
+  }
+  if (data.selected && !sameSelection(data.selected)) {
     return;
   }
 
   let sessionChanged = false;
-  if (data.selected && data.selected.id === ui.selectedId) {
-    sessionChanged = data.selected.id !== ui.messagesSessionId;
+  if (data.selected && sameSelection(data.selected)) {
+    sessionChanged = sessionKey(data.selected.id, data.selected.host) !== ui.messagesSessionId;
     state.selected = data.selected;
     applyMessages(data.selected);
   } else if (!data.selected && ui.selectedId) {
-    const still = state.sessions.find((session) => session.id === ui.selectedId);
+    const still = state.sessions.find(sameSelection);
     if (!still) {
       switchComposer(null);
       ui.after = 0;
@@ -1755,6 +1781,7 @@ function apply(data) {
 async function fetchState() {
   const params = new URLSearchParams();
   if (ui.selectedId) params.set("session", ui.selectedId);
+  if (ui.selectedHost) params.set("host", ui.selectedHost);
   params.set("after", String(ui.after));
   params.set("since", String(ui.since));
   const controller = new AbortController();
@@ -1764,10 +1791,35 @@ async function fetchState() {
       cache: "no-store",
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw httpError(response.status);
     return await response.json();
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function httpError(status) {
+  const error = new Error(`HTTP ${status}`);
+  error.status = status;
+  return error;
+}
+
+/// A 401 means the session or device token is gone. Retrying cannot fix that, so the
+/// console stops and asks the owner to open the panel again.
+function endSession() {
+  sessionEnded = true;
+  clearTimeout(ui.pollTimer);
+  stopEvents();
+  unauthorized(SESSION_ENDED_MESSAGE);
+}
+
+async function checkSession() {
+  if (sessionEnded) return;
+  try {
+    const response = await fetch("/api/session", { cache: "no-store" });
+    if (response.status === 401) endSession();
+  } catch {
+    // Being offline is not an ended session. The poll loop keeps retrying.
   }
 }
 
@@ -1781,7 +1833,7 @@ function nextDelay() {
 
 function schedule(delay) {
   clearTimeout(ui.pollTimer);
-  if (document.hidden) return;
+  if (document.hidden || sessionEnded) return;
   ui.pollTimer = setTimeout(poll, typeof delay === "number" ? delay : nextDelay());
 }
 
@@ -1793,7 +1845,11 @@ async function poll() {
     ui.failures = 0;
     setPollState(false);
     apply(data);
-  } catch {
+  } catch (error) {
+    if (error.status === 401) {
+      endSession();
+      return;
+    }
     ui.failures = Math.min(ui.failures + 1, 5);
     setPollState(true);
   } finally {
@@ -1811,12 +1867,14 @@ function stopEvents() {
 
 function startEvents() {
   stopEvents();
+  if (sessionEnded) return;
   if (!("EventSource" in window)) {
     schedule(0);
     return;
   }
   const params = new URLSearchParams();
   if (ui.selectedId) params.set("session", ui.selectedId);
+  if (ui.selectedHost) params.set("host", ui.selectedHost);
   params.set("after", String(ui.after));
   params.set("since", String(ui.since));
   const source = new EventSource(`/api/events?${params.toString()}`);
@@ -1830,7 +1888,10 @@ function startEvents() {
       /* ignore a malformed frame */
     }
   });
-  source.addEventListener("error", () => setPollState(true));
+  source.addEventListener("error", () => {
+    setPollState(true);
+    void checkSession();
+  });
 }
 
 function setPollState(offline) {
@@ -1845,25 +1906,26 @@ function setPollState(offline) {
   renderComposer();
 }
 
-function switchComposer(sessionId) {
+function switchComposer(sessionId, host = "") {
   if (ui.selectedId && composerEl.value) ui.drafts.set(ui.selectedId, composerEl.value);
   ui.selectedId = sessionId;
+  ui.selectedHost = sessionId ? host || "" : "";
   composerEl.value = ui.drafts.get(sessionId) || "";
   ui.drafts.delete(sessionId);
   hideSendError();
   resizeComposer();
 }
 
-function selectSession(id) {
+function selectSession(id, host = "") {
   if (!id) return;
-  if (ui.selectedId === id) {
+  if (ui.selectedId === id && ui.selectedHost === host) {
     closeMenu();
     return;
   }
   // Let the drawer finish closing before the new transcript renders. The two
   // on the same frame drop frames on a phone. The drawer takes 240 ms.
   const deferEvents = drawerLayout.matches && ui.sidebarOpen;
-  switchComposer(id);
+  switchComposer(id, host);
   ui.after = 0;
   ui.since = 0;
   clearPending();
@@ -2620,9 +2682,17 @@ function section(label) {
   return node;
 }
 
+// Labels for the server's device states. Only an open admitted stream is "connected".
+const DEVICE_STATE_LABELS = {
+  connected: "Connected",
+  paired: "Paired, not connected",
+  seen: "Seen, not paired",
+  revoked: "Revoked",
+};
+
 function deviceRow(device) {
   const row = el("div", "device");
-  const dot = el("span", `device-dot${device.active ? " active" : ""}`);
+  const dot = el("span", `device-dot${device.state === "connected" ? " active" : ""}`);
   dot.setAttribute("aria-hidden", "true");
   row.appendChild(dot);
   const id = String(device.id || "");
@@ -2630,14 +2700,19 @@ function deviceRow(device) {
   const seen = device.seen < 60
     ? `${device.seen}s`
     : `${Math.round(device.seen / 60)}m`;
-  const state = device.active ? "active" : `seen ${seen} ago`;
-  row.appendChild(el("span", "device-meta", device.via ? `${device.via} / ${state}` : state));
+  const label = DEVICE_STATE_LABELS[device.state] || "Unknown";
+  const lastSeen = device.state === "connected" || !device.seen ? "" : `, last seen ${seen} ago`;
+  const state = `${label}${lastSeen}`;
+  row.appendChild(el("span", "device-meta", state));
   row.title = [device.via, device.port ? `port ${device.port}` : "", id, state]
     .filter(Boolean)
     .join(" / ");
   if (device.enrolled) {
     const revoke = actionButton("Revoke", "btn-danger");
-    revoke.addEventListener("click", () => connectAction("revoke", revoke, { peer: id }));
+    revoke.addEventListener("click", () => {
+      if (!window.confirm("Revoke this device? It loses access until it pairs again with a new code.")) return;
+      connectAction("revoke", revoke, { peer: id });
+    });
     row.appendChild(revoke);
   }
   return row;
@@ -2647,12 +2722,12 @@ function renderConnectDevices(devices) {
   const host = $("#connect-devices");
   if (!host) return;
   const rows = Array.isArray(devices) ? devices : [];
-  const active = rows.filter((device) => device.active).length;
+  const connected = rows.filter((device) => device.state === "connected").length;
   const summary = el("p", "device-summary");
   summary.id = "connect-device-summary";
   summary.textContent = rows.length
-    ? `${active} connected, ${rows.length} seen`
-    : "No device has connected yet.";
+    ? `${connected} connected, ${rows.length} listed`
+    : "No device is paired yet.";
   const list = el("div", "device-list");
   for (const device of rows) list.appendChild(deviceRow(device));
   host.replaceChildren(summary, ...(rows.length ? [list] : []));
@@ -2700,7 +2775,9 @@ async function connectAction(action, button, payload = {}) {
     renderConnect();
     if (action !== "stop" && !data.running) throw new Error(data.error || "Remote access did not start.");
     toast(
-      action === "rotate"
+      action === "pair"
+        ? "New pairing code is ready."
+        : action === "rotate"
         ? "New address issued."
         : action === "revoke"
           ? "Device access revoked."
@@ -2741,12 +2818,63 @@ function renderStoppedConnect() {
   connectBody.appendChild(actions);
 }
 
+/// The time left on a live code, from the server's own expiry.
+function pairCountdownText(expires) {
+  const remaining = Math.ceil((expires - Date.now()) / 1000);
+  if (remaining <= 0) return "The code expired. Make a new code to pair again.";
+  const minutes = Math.floor(remaining / 60);
+  const seconds = String(remaining % 60).padStart(2, "0");
+  return `Expires in ${minutes}:${seconds}`;
+}
+
+function tickPairCountdown() {
+  for (const node of document.querySelectorAll(".pair-countdown")) {
+    node.textContent = pairCountdownText(Number(node.dataset.expires));
+  }
+}
+
+/// The enrollment QR exists only while a code is live. An expired code never
+/// leaves its image on the page.
+function pairingPanel(data, previousQr) {
+  const wrap = el("div", "pairing");
+  const actions = el("div", "actions");
+  if (data.pairState === "live" && data.pairUri) {
+    wrap.appendChild(el("p", "dialog-note", "Scan this code with the phone. The code works once."));
+    wrap.appendChild(connectQr(previousQr, "/api/connect/qr.svg", data.pairUri, "Pair a new phone"));
+    const countdown = el("p", "dialog-note pair-countdown", pairCountdownText(data.pairExpires));
+    countdown.dataset.expires = String(data.pairExpires);
+    wrap.appendChild(countdown);
+    const replace = actionButton("Make a new code");
+    replace.addEventListener("click", () => connectAction("pair", replace));
+    actions.appendChild(replace);
+  } else {
+    const minutes = Math.round((data.pairTtlSeconds || 0) / 60);
+    const text = data.pairState === "expired"
+      ? "The pairing code expired. Pair New Device makes a new one."
+      : `No pairing code is live. Pair New Device makes a code that works once and expires after ${minutes} minutes.`;
+    wrap.appendChild(el("p", "dialog-note", text));
+    const pair = actionButton("Pair New Device", "btn-primary");
+    pair.addEventListener("click", () => connectAction("pair", pair));
+    actions.appendChild(pair);
+  }
+  wrap.appendChild(actions);
+  return wrap;
+}
+
 function renderConnect() {
   if (!ui.connectOpen) return;
   const data = state.connect;
-  // The pairing code is single use, so a new code must refresh the QR image
-  // even when the endpoint ticket has not changed.
-  const view = JSON.stringify([data?.enabled, data?.running, data?.error, data?.address, data?.pairUri]);
+  // A new code must refresh the QR image even when the endpoint ticket has not changed.
+  const view = JSON.stringify([
+    data?.enabled,
+    data?.running,
+    data?.error,
+    data?.address,
+    data?.pairUri,
+    data?.pairState,
+    // The "Revoke all devices" button depends on this flag. Device rows refresh on their own.
+    (data?.devices || []).some((device) => device.enrolled),
+  ]);
   if (ui.connectView === view) return;
   ui.connectView = view;
   const previousQr = connectBody.querySelector(".qr-card img");
@@ -2770,8 +2898,8 @@ function renderConnect() {
     return;
   }
 
-  connectBody.appendChild(el("p", "dialog-note", "Remote access is on. Scan the code to connect a phone."));
-  connectBody.appendChild(connectQr(previousQr, "/api/connect/qr.svg", data.pairUri || data.address || "running", "Reconnect a paired phone"));
+  connectBody.appendChild(el("p", "dialog-note", "Remote access is on. Pair a phone with a new code."));
+  connectBody.appendChild(pairingPanel(data, previousQr));
   const devices = el("div", "connect-devices");
   devices.id = "connect-devices";
   connectBody.appendChild(devices);
@@ -2788,7 +2916,10 @@ function renderConnect() {
   actions.append(rotate, stop);
   if ((data.devices || []).some((device) => device.enrolled)) {
     const revoke = actionButton("Revoke all devices", "btn-danger");
-    revoke.addEventListener("click", () => connectAction("revoke", revoke, {}));
+    revoke.addEventListener("click", () => {
+      if (!window.confirm("Revoke every device? All of them lose access until each pairs again with a new code.")) return;
+      connectAction("revoke", revoke, {});
+    });
     actions.appendChild(revoke);
   }
   connectBody.appendChild(actions);
@@ -2820,6 +2951,7 @@ function startConnectPolling() {
       ui.connectTimer = null;
       return;
     }
+    tickPairCountdown();
     refreshConnect();
   }, 2000);
 }
@@ -3064,6 +3196,10 @@ async function readPanelFile(target, targetLine) {
     );
     const data = await response.json().catch(() => ({}));
     if (request !== ui.fileRequest) return;
+    if (response.status === 401) {
+      endSession();
+      return;
+    }
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     fileTitle.textContent = `${data.relative || data.path}${targetLine ? `:${targetLine}` : ""}`;
     if (data.kind === "image" && data.dataUrl) {
@@ -3085,8 +3221,16 @@ async function readPanelFile(target, targetLine) {
     fileText.parentElement.hidden = false;
     fileMeta.textContent = target;
     fileText.className = "file-error";
-    fileText.textContent = error.message || "Could not read the file.";
+    fileText.textContent = fileErrorText(error);
   }
+}
+
+/// A failed fetch means the server did not answer. Its own messages pass through unchanged.
+function fileErrorText(error) {
+  if (error instanceof TypeError) {
+    return "The server did not answer. Open the file again when the connection returns.";
+  }
+  return error.message || "Could not read the file.";
 }
 
 function textNodeAt(root, offset) {
@@ -3143,7 +3287,7 @@ let checkingListSession = null;
 
 function renderFiles() {
   const sessionId = ui.selectedId;
-  if (!sessionId || ui.messagesSessionId !== sessionId) {
+  if (!sessionId || !messagesReady(sessionId)) {
     filesList.replaceChildren(el("p", "files-empty", "No files in this session."));
     fileListSignature = "";
     return;
@@ -3225,7 +3369,7 @@ function checkBadgeFiles(sessionId, paths) {
 // The counts show without opening a panel. On a phone the two buttons are
 // hidden and the tools popover is the only path, so it carries the same counts.
 function updateToolBadges() {
-  const live = Boolean(ui.selectedId && ui.messagesSessionId === ui.selectedId);
+  const live = Boolean(ui.selectedId && messagesReady(ui.selectedId));
   let running = 0;
   let textLength = 0;
   if (live) {
@@ -3239,7 +3383,7 @@ function updateToolBadges() {
     const key = `${ui.messagesSessionId}:${ui.messages.length}:${textLength}`;
     if (key !== badgeFileKey) {
       badgeFileKey = key;
-      badgeFilesSession = ui.messagesSessionId;
+      badgeFilesSession = ui.selectedId;
       badgeFiles = sessionFilePaths();
     }
     files = badgeFiles.filter((path) =>
@@ -3264,7 +3408,7 @@ function updateToolBadges() {
 }
 
 function renderTasks() {
-  const tools = ui.messagesSessionId === ui.selectedId ? ui.messages.filter(isRunningTask).reverse() : [];
+  const tools = messagesReady(ui.selectedId) ? ui.messages.filter(isRunningTask).reverse() : [];
   const signature = JSON.stringify([ui.selectedId, tools.map(({ seq, ts, tool }) => {
     const key = `${ui.selectedId}:${tool.taskId}`;
     return [seq, ts, tool, ui.taskOpen.has(key), ui.taskLoading.has(key)];
@@ -3431,7 +3575,10 @@ function closeMenu() {
 
 function bind() {
   const remembered = storage.get("rct.selected");
-  if (remembered) ui.selectedId = remembered;
+  if (remembered) {
+    ui.selectedId = remembered;
+    ui.selectedHost = storage.get("rct.selectedHost") || "";
+  }
 
   threadsEl.addEventListener("scroll", updateThreadScroll, { passive: true });
   composerEl.addEventListener("input", () => {
@@ -3661,6 +3808,10 @@ function bind() {
 
 // The app opens this page with the token in the fragment. A fragment never
 // reaches the server or a referrer, and it is removed before the first paint.
+const SESSION_ENDED_MESSAGE =
+  "This session has ended. Its access was revoked or it expired. Open the panel from the app to continue.";
+let sessionEnded = false;
+
 function unauthorized(message) {
   const box = document.createElement("main");
   box.style.cssText =
