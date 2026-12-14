@@ -96,8 +96,9 @@ sessions, rewrites the allowlist, and pushes a reload to the pipe. When the
 allowlist write succeeds, the pipe closes that peer's open connections at once.
 If the write fails, the pipe keeps the old file until a later write succeeds. The
 server still rejects the revoked token on every request. A revoked phone must pair again
-with a fresh code. "Revoke all" also clears the pending code. If the save fails,
-the server reports the error and the denial holds for this run. Retry the
+with a fresh code. "Revoke all" also clears the pending code. It also denies each
+configured key, and that key returns only through a new pairing, not a config reload.
+If the save fails, the server reports the error and the denial holds for this run. Retry the
 revocation so that it survives a restart.
 
 Removing a key from `[connect] allow` revokes that key when a pairing enrolled
