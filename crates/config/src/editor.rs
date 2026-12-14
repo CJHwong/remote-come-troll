@@ -19,6 +19,8 @@ pub enum Edit<'a> {
         refuse: bool,
     },
     ShareOnStart(bool),
+    /// Only the prompt protection key changes. Other safety fields stay as they are.
+    RefuseOnPrompt(bool),
 }
 pub struct Editor {
     path: PathBuf,
@@ -46,6 +48,10 @@ fn put(doc: &mut DocumentMut, section: &str, key: &str, mut update: Item) -> Res
     Ok(())
 }
 impl Editor {
+    /// The configuration file this editor reads and writes.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
     pub fn open(path: Option<&Path>) -> Result<Self, String> {
         let file = match path {
             Some(p) => p.to_owned(),
@@ -122,10 +128,12 @@ impl Editor {
                 put(&mut doc, "safety", "refuse_on_prompt", value(refuse))?;
             }
             Edit::ShareOnStart(on) => put(&mut doc, "connect", "enabled", value(on))?,
+            Edit::RefuseOnPrompt(on) => put(&mut doc, "safety", "refuse_on_prompt", value(on))?,
         }
         let text = doc.to_string();
-        let next =
-            compact::decode(migration::parse_document(&text, &self.path)?)?.resolve(None, &[])?;
+        let decoded = compact::decode(migration::parse_document(&text, &self.path)?)?;
+        check_unique_remote_names(&decoded, &self.path)?;
+        let next = decoded.resolve(None, &[])?;
         if next.server.port != self.config.server.port {
             std::net::TcpListener::bind((next.server.host.as_str(), next.server.port))
                 .map_err(|_| "That port is unavailable. Choose another port.")?;
@@ -171,6 +179,30 @@ mod tests {
         }
         ed.save(Edit::Remove("office")).unwrap();
         assert_eq!(Config::load(Some(&path)).unwrap().remote.len(), 1);
+    }
+    #[test]
+    fn refuse_on_prompt_changes_only_its_own_key() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        fs::write(
+            &path,
+            "# keep me\n[safety]\nmax_message_bytes = 4096 # bytes\nrefuse_on_prompt = true\n",
+        )
+        .unwrap();
+        let mut ed = Editor::open(Some(&path)).unwrap();
+        assert!(ed.config.safety.refuse_on_prompt);
+        ed.save(Edit::RefuseOnPrompt(false)).unwrap();
+        assert!(!ed.config.safety.refuse_on_prompt);
+        let text = read(&path).unwrap();
+        for part in [
+            "# keep me",
+            "max_message_bytes = 4096 # bytes",
+            "refuse_on_prompt = false",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+        // Editor::open resolves symlinks, so compare with the resolved path.
+        assert_eq!(ed.path(), path.canonicalize().unwrap().as_path());
     }
     #[test]
     fn invalid_stale_and_busy_edits_leave_original_intact() {

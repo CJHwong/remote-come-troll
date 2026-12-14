@@ -177,6 +177,12 @@ name = "office"
 tab = "Work terminal"
 ```
 
+A `[[remote]]` name may appear only once. An alias in `remotes` with one matching
+`[[remote]]` entry is an override, not a duplicate. Two entries with one name stop
+the server and the menu bar app at startup. A running server keeps its settings
+and logs the error. The error names the file and the name. Edit the file in a text
+editor: rename or remove one entry, then save.
+
 Route overrides support these fields:
 
 | Field | What it does |
