@@ -666,9 +666,23 @@ mod tests {
             None,
             Some(code),
         ));
-        let _webview = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .expect("the local listener accepts");
+        // The app's webview dials again after a failed forward. The probe does the same,
+        // so one lookup that misses in the first seconds does not end the enrollment.
+        let dialer = {
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                let mut attempts = 0_u32;
+                let mut open = Vec::new();
+                while !stop.is_cancelled() {
+                    attempts += 1;
+                    if let Ok(stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                        open.push(stream);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+                (attempts, open.len())
+            })
+        };
 
         let token = tokio::time::timeout(std::time::Duration::from_secs(90), async {
             loop {
@@ -685,6 +699,8 @@ mod tests {
         .await
         .expect("the studio did not enroll the phone in time");
         stop.cancel();
+        let (attempts, accepted) = dialer.await.expect("the dialer ends");
+        eprintln!("phone dials {attempts}, accepted {accepted}");
         phone.close().await;
         std::fs::write(output, token).expect("the probe's token file is writable");
     }
