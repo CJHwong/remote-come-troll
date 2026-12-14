@@ -145,6 +145,7 @@ impl Migration {
             ));
             import_routes(&mut config, legacy, &mut conflicts);
         }
+        super::check_unique_remote_names(&config, &dest.path)?;
         let resolved = config.clone().resolve(None, &[])?;
         changes.push(format!(
             "Remote identity: {}",

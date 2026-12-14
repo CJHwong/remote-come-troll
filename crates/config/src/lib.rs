@@ -15,6 +15,24 @@ fn version() -> u32 {
     1
 }
 
+/// Refuse a configuration in which one remote name is defined twice. A name
+/// selects one route, so a repeated name has no single meaning. The error
+/// names the file and the name. The editor still opens such a file so the
+/// owner can fix it, but it refuses to save the duplicate again.
+pub(crate) fn check_unique_remote_names(config: &Config, path: &Path) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for remote in &config.remote {
+        if !seen.insert(remote.name.as_str()) {
+            return Err(format!(
+                "{}: the remote name \"{}\" is defined more than once. Rename or remove one of the [[remote]] entries.",
+                path.display(),
+                remote.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A route is keyed by the machine name in the event filename. Commands are argv arrays.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -257,8 +275,12 @@ impl Config {
             None => default_path()?,
         };
         let config: Self = match fs::read_to_string(&path) {
-            Ok(text) => compact::decode(migration::parse_document(&text, &path)?)
-                .map_err(|e| format!("{}: {e}", path.display()))?,
+            Ok(text) => {
+                let config = compact::decode(migration::parse_document(&text, &path)?)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                check_unique_remote_names(&config, &path)?;
+                config
+            }
             Err(e) if !explicit && e.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
@@ -299,7 +321,8 @@ impl Config {
             .retain(|p| seen.insert(p.clone()));
         c.agents.codex_home = expand(&c.agents.codex_home)?;
         c.agents.state_dir = expand(&c.agents.state_dir)?;
-        let mut names = HashSet::new();
+        // A repeated remote name is refused by check_unique_remote_names, which the
+        // editor does not run on open. Here the name check would block the fix.
         for r in &c.remote {
             if [
                 &r.name,
@@ -314,7 +337,6 @@ impl Config {
             .iter()
             .any(|s| s.trim().is_empty())
                 || r.ssh.starts_with('-')
-                || !names.insert(&r.name)
             {
                 return Err("invalid remote name, target or executable".into());
             }
