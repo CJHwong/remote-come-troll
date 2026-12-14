@@ -50,6 +50,10 @@ pub struct Route {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// True when the file was missing or empty, so the defaults stand in for it.
+    /// A load like that must not count as a removal of any configured key.
+    #[serde(skip)]
+    pub blank_source: bool,
     #[serde(default = "version")]
     pub version: u32,
     #[serde(default)]
@@ -207,6 +211,7 @@ fn expand(path: &Path) -> Result<PathBuf, String> {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            blank_source: false,
             version: version(),
             routes: BTreeMap::new(),
             server: ServerConfig::default(),
@@ -276,12 +281,19 @@ impl Config {
         };
         let config: Self = match fs::read_to_string(&path) {
             Ok(text) => {
+                let blank = text.trim().is_empty();
                 let config = compact::decode(migration::parse_document(&text, &path)?)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
                 check_unique_remote_names(&config, &path)?;
-                config
+                Self {
+                    blank_source: blank,
+                    ..config
+                }
             }
-            Err(e) if !explicit && e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(e) if !explicit && e.kind() == io::ErrorKind::NotFound => Self {
+                blank_source: true,
+                ..Self::default()
+            },
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         config.resolve(port, profile_dirs)
