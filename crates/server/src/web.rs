@@ -47,7 +47,12 @@ impl Sharing {
         next: &Config,
         allowed: bool,
     ) -> std::result::Result<(), String> {
-        if old.connect == next.connect {
+        // A blank file is not an edit. It keeps the running settings and the saved list.
+        if next.blank_source {
+            return Ok(());
+        }
+        // `old` can be a blank load too, so the keys this server runs decide whether the allow list changed.
+        if old.connect == next.connect && self.connect.runs_keys(&next.connect.allow) {
             return Ok(());
         }
         // The startup preference acts only at launch. A reload keeps the sharing state it found.

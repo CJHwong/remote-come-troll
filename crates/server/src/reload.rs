@@ -264,6 +264,54 @@ mod tests {
     }
 
     /// A key the config drops loses access even when the pipe cannot restart.
+    /// A blank reload changes nothing. A later explicit empty list, with the same
+    /// settings, revokes the key the server still runs.
+    #[tokio::test]
+    async fn a_blank_reload_changes_nothing_and_a_later_empty_list_revokes() {
+        let root = std::env::temp_dir().join(format!("rct-blank-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let identity = root.join("identity");
+        fs::write(&identity, "a".repeat(64)).unwrap();
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
+        let good = root.join("pipe");
+        let broken = root.join("broken");
+        script(
+            &good,
+            "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho endpointfixture\nexec sleep 40\n",
+        );
+        script(&broken, "#!/bin/sh\nexit 1\n");
+        let peer = "e".repeat(64);
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = root.clone();
+        cfg.connect.pipe_path = good.to_string_lossy().into_owned();
+        cfg.connect.pipe_identity = identity;
+        cfg.connect.allow = vec![peer.clone()];
+        let trust = Arc::new(crate::auth::Trust::open(&root).unwrap());
+        let mut sharing = Sharing::new(Connect::new(&cfg, true, trust.clone()));
+        sharing.connect.reconcile_configured().unwrap();
+        sharing.connect.start().await.unwrap();
+        let mut enrolled = trust.snapshot();
+        enrolled.grant(&peer);
+        trust.commit(enrolled).unwrap();
+
+        // The blank file names the same device but must not apply any setting from it.
+        let mut blank = cfg.clone();
+        blank.connect.allow.clear();
+        blank.connect.pipe_path = broken.to_string_lossy().into_owned();
+        blank.blank_source = true;
+        sharing.reconfigure(&cfg, &blank, true).await.unwrap();
+        assert!(!trust.revoked_peers().contains(&peer));
+        assert!(sharing.connect.runs_keys(std::slice::from_ref(&peer)));
+
+        // The owner then writes an explicit empty list. Its settings equal the blank file's.
+        let mut empty = blank.clone();
+        empty.blank_source = false;
+        assert!(sharing.reconfigure(&blank, &empty, true).await.is_err());
+        assert!(trust.revoked_peers().contains(&peer));
+        let allowed = fs::read_to_string(root.join("connect-allow.txt")).unwrap();
+        assert!(!allowed.contains(&peer), "{allowed}");
+    }
+
     /// The denial and the allowlist rewrite run before the pipe start.
     #[tokio::test]
     async fn a_dropped_key_is_denied_even_when_the_pipe_cannot_restart() {
