@@ -19,7 +19,7 @@ revocation end to end and WebView escape were not exercised on the device.
 | ID | Severity | Verification | Root cause | Resolution | Tests | Remaining limitation | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | SEC-01 | Critical | Confirmed | No authentication existed on any `/api/` route | Added `auth.rs`: owner token in a 0600 file, device tokens, HttpOnly SameSite=Strict session cookies, bearer support, SSE cookie auth, owner/device roles | `auth.rs` unit tests; browser probes authenticate through the real server | Sessions are in memory and end on restart | Fixed and verified |
-| SEC-02 | Critical | Confirmed | Empty `--allow` accepted every peer; the ticket doubled as authorization | Pipe denies an empty allowlist; pairing code is random, single-use, ten minute expiry; pipe renames the code file on use; enrollment issues a device token; allowlist file is authoritative; revocation closes connections | `take_pairing`, empty allow file, connect allowlist/revocation, trust enrollment tests | End-to-end phone pairing not run on a device | Fixed, awaiting Android device verification |
+| SEC-02 | Critical | Confirmed | Empty `--allow` accepted every peer; the ticket doubled as authorization | Pipe denies an empty allowlist; pairing code is random, single-use, ten minute expiry; the server keeps the code in memory and consumes it only after the grant and the allowlist save; the pipe asks the server for every enrollment and admits no peer on its own; the server issues the device token; allowlist file is authoritative; revocation denies before it saves and closes connections | `a_pairing_code_enrolls_one_device_once`, `a_failed_allowlist_write_rolls_back_the_grant_and_keeps_the_code`, `concurrent_enrollments_consume_one_code_once`, `a_revoked_device_is_not_readmitted_without_a_pairing_code`, the pipe `admission` and `the_studio_closing_stdin_stops_the_listener` tests | End-to-end phone pairing not run on a device | Fixed, awaiting Android device verification |
 | SEC-03 | High | Confirmed | The phone's loopback listener forwarded any local caller to the Mac API | The Mac API now requires a device token; a phone local app that borrows the tunnel gets 401 on every sensitive route; the token lives in Android secure storage | Server auth tests; Dart transport tests; probe of unrelated 200 response | A local app can still reach public page assets and `/api/health` | Fixed, awaiting Android device verification |
 | SEC-04 | High | Confirmed | Sensitive POSTs had no origin/content-type policy; an IP check was used for pairing | Global policy: loopback Host, same-origin Origin, Fetch Metadata, duplicate-header rejection, forwarded-header rejection, JSON or multipart content type; CSP and frame/cache headers retained; no CORS response | `request_policy` tests; real browser probes | No explicit HTTP request timeout for non-SSE routes | Fixed and verified |
 | SEC-05 | High | Confirmed | Admin routes were reachable by any loopback caller; source address was treated as trust | `/api/connect/*` requires the owner role; the source-address check was removed; the native menu uses the in-process controller | `operator` test; auth role tests | None for the current product scope | Fixed and verified |
@@ -31,7 +31,7 @@ revocation end to end and WebView escape were not exercised on the device.
 | SEC-11 | High | Confirmed | WebView navigation allowed any `127.0.0.1` port; debugging and backup were not disabled | Exact scheme/host/port navigation, bridge only on that origin, external HTTP(S) opened outside, WebView debugging off, backup and device transfer excluded | Dart analysis and tests | Not exercised on a device | Fixed, awaiting Android device verification |
 | SEC-12 | Medium | Partly confirmed | Pastes, keys and images were validated; a plain agent message was not | Plain messages reject control characters except newline, carriage return and tab; the existing paste/key/image rules stay | Existing paste/key tests plus the message rule | Intentional terminal keys remain available through the terminal UI | Fixed and verified |
 | SEC-13 | Medium | Confirmed | No security trail existed | Added `logs/audit.log` (0600, 8 MiB rotation) recording auth, request policy, admin, enrollment, revocation and delivery outcomes without payloads | Audit privacy/content test | No external log shipping | Fixed and verified |
-| SEC-14 | Medium | Confirmed in parts | Tokens, device state and the state directory were not uniformly private; the owner token was briefly in `open` argv | State dir 0700; owner/device/allow/pairing/audit files 0600 and atomic; one-time launch code replaces the long-lived token in the panel URL | Owner-token permission/stability, audit permission, enrollment persistence tests | Same-UID processes remain inside the trust boundary | Fixed and verified |
+| SEC-14 | Medium | Confirmed in parts | Tokens, device state and the state directory were not uniformly private; the owner token was briefly in `open` argv | State dir 0700; owner, trust, allow and audit files 0600 and atomic; the pairing code is memory only; one-time launch code replaces the long-lived token in the panel URL | Owner-token permission/stability, audit permission, enrollment persistence tests | Same-UID processes remain inside the trust boundary | Fixed and verified |
 | CR-01 | High | Confirmed | `find` searched unmerged rows; transcript tailers keyed by id alone; reads had no host scope | `find` uses the displayed console rows; tailers key on `(host, id)`; reads carry the shown host and fail closed on mismatch | Existing merge test; offline `find` test | The wire id is still the runtime id, not a host-prefixed id | Fixed and verified |
 | CR-02 | Medium | Confirmed | Offline rows could be used as live targets | `live()` rejects offline rows for terminal, file, task and existence operations; cached transcripts still read | Offline `find` test; existing offline transcript test | None for the current flows | Fixed and verified |
 | CR-03 | Medium | Confirmed | The pipe always forwarded to `127.0.0.1` | The server passes the actually bound address; a rebind restarts the pipe on the new address | Code review; reload test uses loopback | No live IPv6 run in this environment | Fixed, IPv6 not live-tested |
@@ -95,6 +95,9 @@ Not executed:
 
 - Per-device revocation after a live device connection, WebView navigation to
   an external origin, and a long Android suspension test.
+- The per-computer token binding and the no-code re-mint on a phone. No Android
+  device was attached for this change. The Dart unit tests cover the binding
+  rule, and the Rust tests cover the server path.
 - Release signing, notarization and APK verification: the repository
   environment does not hold the Apple or Android signing credentials.
 - Linux runtime tests for the new file walk and pipe caps.
@@ -106,7 +109,12 @@ Not executed:
   old phone cannot reach the new listener.
 - An existing `[connect] allow` list still works and receives a device token on
   the first connection. An empty list now denies every peer.
-- Existing pairings must scan a new code once. Saved device tokens persist.
+- A phone enrolled before this change keeps its saved pairing. Its earlier
+  token was not bound to a computer, so the app drops it. The first connection
+  then asks the server for a new token with no code. A saved pairing whose code
+  never enrolled needs a new scan, because the old code is gone.
+- Device tokens are bound to the ticket of the computer that issued them. A
+  token for one computer is never sent to another.
 - The state directory is tightened to 0700. Delete `owner.token` to rotate the
   owner token.
 - The panel no longer opens without a credential. Use the app, or

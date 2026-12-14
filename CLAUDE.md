@@ -27,6 +27,8 @@ changing the code. Keep that split.
 | `rc-troll setup --component claude --apply` | Install the bundled marketplace plugin. Repeat for `codex` and review its hooks in the client. Avoid legacy settings-hook installs. |
 | `rc-troll setup --remote HOST` | Inspect the remote installation over SSH. |
 | `python3 tests/live-probe.py` | Launch both clients in a disposable home. Review the Codex hooks in the interactive prompt. |
+| `python3 tests/connect-panel-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Connect panel in Playwright, and the pairing code rules over HTTP, on an isolated server and pipe. |
+| `python3 tests/enrollment-live-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Enroll a phone through the real server and pipe over iroh, then revoke it while its console is open. Needs n0 relay access. |
 | `python3 tests/close-probe.py [claude\|codex]` | What a closed session reports, under a real pty. |
 | `python3 scripts/demo-events.py /tmp/demo` | A synthetic events tree covering every state, plus a second machine. |
 
@@ -72,9 +74,13 @@ The x64 Linux job also runs the two browser probes with Chrome and `@playwright/
    source address. Administrative routes require the owner role; a device token
    gets 403. The model is in `crates/server/src/auth.rs` and `docs/security.md`.
 10. **An empty allowlist denies every peer.** A pairing code is random, single
-    use, and expires. The pipe moves `pairing.json` away on use, and the server
-    writes `connect-allow.txt` as the authoritative list. Never fall back to
-    accepting every peer when the list is empty or missing.
+    use, and expires. It lives only in the server's memory. The owner issues each
+    code with `POST /api/connect/pair`. Starting, status polls, and QR loads never
+    issue one. The pipe never admits
+    a peer on its own: it asks the server for each enrollment and admits the peer
+    only after the answer. The server writes `connect-allow.txt` as the
+    authoritative list. Never fall back to accepting every peer when the list is
+    empty or missing.
 11. **Open previews through `safe_file::open`.** It walks one component per
     `openat` with `O_NOFOLLOW` and requires a regular file. Do not replace it
     with `canonicalize` followed by `File::open`. Task output paths come from
@@ -83,6 +89,11 @@ The x64 Linux job also runs the two browser probes with Chrome and `@playwright/
     exist on two machines. Transcript tailers, revocations, and terminal
     targets are scoped by host. Reads carry the host the panel shows, and the
     server fails closed when the row is ambiguous or its host is offline.
+13. **The server owns trust decisions.** Enrollment, revocation and pairing-code
+    consumption happen in `crates/server` under one lock, and `trust.json` is
+    written atomically. A revocation denies before it saves. Corrupt trust data stops
+    startup and never becomes an empty list. Do not add a code path that writes
+    `trust.json` or `connect-allow.txt` from the pipe.
 
 ## Linting
 

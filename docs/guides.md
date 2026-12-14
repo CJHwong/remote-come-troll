@@ -139,7 +139,7 @@ SSH navigation selects the pane on the remote machine. If tmux has a custom inst
 
 On desktop, click the terminal output to type. On Android, tap **Keyboard**. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.
 
-For Android access, choose **Connect Phone…** and [pair the phone](../apps/phone/README.md#pair-and-verify). **Stop Server** leaves menu tracking active. The app remembers the server setting for each configuration.
+For Android access, choose **Connect Phone…**, then **Pair New Device**, and [pair the phone](../apps/phone/README.md#pair-and-verify). The code works once and expires after ten minutes. Starting the server or reopening the panel does not make a new code. **Stop Server** leaves menu tracking active. The app remembers the server setting for each configuration.
 
 For a [standalone server](../crates/server/README.md), run `rc-troll serve` with the menu app closed. Only one process can write the [session checkpoint](how-it-works.md#checkpoint-and-recovery) for a state directory.
 
