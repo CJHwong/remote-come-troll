@@ -1081,6 +1081,42 @@ mod tests {
         assert!(devices.trust.enrolled_peers().is_empty());
     }
 
+    /// A revoke-all whose save fails denies in memory and empties the allowlist,
+    /// while trust.json still lists the device. A restart reads that file again,
+    /// so the device is admitted again. This pins the current order: deny first,
+    /// then save. Changing it is a decision about how durable a revocation must be.
+    #[test]
+    fn a_failed_revoke_save_denies_now_and_the_device_returns_on_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let peer = "d".repeat(64);
+        {
+            let connect = connect(dir.path());
+            let mut devices = connect.devices.lock().unwrap();
+            let code = issue_code(&mut devices);
+            devices.enroll(&peer, &code).unwrap();
+        }
+        let running = connect(dir.path());
+        let saved = fs::read(dir.path().join("trust.json")).unwrap();
+        fs::remove_file(dir.path().join("trust.json")).unwrap();
+        fs::create_dir(dir.path().join("trust.json")).unwrap();
+        assert!(running.devices.lock().unwrap().revoke(None).is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("connect-allow.txt")).unwrap(),
+            ""
+        );
+        assert!(!running.devices.lock().unwrap().allowed().contains(&peer));
+        fs::remove_dir(dir.path().join("trust.json")).unwrap();
+        fs::write(dir.path().join("trust.json"), &saved).unwrap();
+        fs::set_permissions(
+            dir.path().join("trust.json"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let restarted = connect(dir.path());
+        assert!(restarted.devices.lock().unwrap().allowed().contains(&peer));
+    }
+
     /// Eight racing enrollments with one code: exactly one may win.
     #[test]
     fn concurrent_enrollments_consume_one_code_once() {
