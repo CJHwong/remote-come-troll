@@ -9,6 +9,14 @@ pub(super) struct Layout<'a> {
     m: MainThreadMarker,
 }
 const WIDTH: f64 = 530.;
+/// The top edge of the phone card, just below the Web Server card.
+const PHONE_CARD_TOP: f64 = 208.;
+/// The bottom edge of the QR code, which sits at y 251 and is 184 pt tall.
+const PHONE_QR_BOTTOM: f64 = 435.;
+/// Sets the phone card to run from its top edge down to `end`, with a small margin.
+fn size_phone_card(card: &NSBox, end: f64) {
+    card.setFrame(rect(0., PHONE_CARD_TOP, WIDTH, end - PHONE_CARD_TOP + 8.));
+}
 fn title(page: Page) -> &'static str {
     match page {
         General => "General",
@@ -215,7 +223,7 @@ impl<'a> Layout<'a> {
         f.setFrame(rect(x, y, width, h));
         self.v.addSubview(&f);
     }
-    fn box_at(&self, frame: NSRect, color: &NSColor, radius: f64) {
+    fn box_at(&self, frame: NSRect, color: &NSColor, radius: f64) -> Retained<NSBox> {
         let b = NSBox::initWithFrame(NSBox::alloc(self.m), frame);
         b.setBoxType(NSBoxType::Custom);
         b.setTitlePosition(NSTitlePosition::NoTitle);
@@ -224,6 +232,7 @@ impl<'a> Layout<'a> {
         b.setBorderWidth(0.5);
         b.setCornerRadius(radius);
         self.v.addSubview(&b);
+        b
     }
     fn group(&self, y: f64, rows: usize) {
         self.box_at(
@@ -977,10 +986,13 @@ impl<'a> Layout<'a> {
         self.button("Open Logs", 403., 357., 118., Action::Logs);
         // Rotating removes the pipe identity file, so the address changes. Phones need a new code.
         self.group(406., 1);
-        self.row(
-            406.,
-            "Endpoint Identity",
+        self.label("Endpoint Identity", 14., 419., 360., 13., true);
+        self.note(
             "Changes the address and disconnects clients. Phones scan a new code. Use only if a key may be exposed.",
+            14.,
+            440.,
+            360.,
+            30.,
         );
         let owned = self
             .c
@@ -991,7 +1003,7 @@ impl<'a> Layout<'a> {
             .is_some_and(|snapshot| snapshot.status == server::Status::Owned);
         self.button(
             "Rotate Address…",
-            388.,
+            380.,
             423.,
             140.,
             Action::Server(server::Action::Phone(PhoneAction::Rotate)),
@@ -1060,7 +1072,12 @@ impl<'a> Layout<'a> {
             ed.config.connect.enabled,
             Action::ShareAtLaunch,
         );
-        self.label("Phone access", 0., 225., 250., 14., true);
+        let card = self.box_at(
+            rect(0., PHONE_CARD_TOP, WIDTH, 0.),
+            &NSColor::controlBackgroundColor(),
+            12.,
+        );
+        self.label("Phone access", 14., 225., 250., 14., true);
         let phone = self.w.phone.borrow();
         let active = phone["running"] == true;
         if !owned {
@@ -1070,11 +1087,12 @@ impl<'a> Layout<'a> {
                 } else {
                     "Start this app’s server to pair your phone."
                 },
-                1.,
+                14.,
                 256.,
-                507.,
+                502.,
                 55.,
             );
+            size_phone_card(&card, 330.);
             return 330.;
         }
         let a = if active {
@@ -1088,8 +1106,8 @@ impl<'a> Layout<'a> {
             } else {
                 "Start Sharing"
             },
-            387.,
-            215.,
+            380.,
+            220.,
             140.,
             Action::Server(S::Phone(a)),
         );
@@ -1105,26 +1123,16 @@ impl<'a> Layout<'a> {
         // The device list shows whenever the web server runs, even with remote access off.
         let devices = phone["devices"].as_array().map_or(&[][..], Vec::as_slice);
         self.label(
-            &format!(
-                "{} connected of {} devices",
+            &state::count_line(
                 state::connected_count(devices),
-                devices.len()
+                state::enrolled_count(devices),
             ),
-            198.,
+            212.,
             252.,
-            204.,
-            14.,
+            176.,
+            13.,
             true,
         );
-        if state::any_enrolled(devices) {
-            self.button(
-                "Revoke all devices",
-                404.,
-                246.,
-                124.,
-                Action::Server(S::Revoke(None)),
-            );
-        }
         let note = if active {
             let ttl = phone["pairTtlSeconds"].as_u64().unwrap_or_default();
             state::pair_message(pair, remaining, ttl)
@@ -1135,42 +1143,61 @@ impl<'a> Layout<'a> {
                 .unwrap_or("Start sharing to show a private pairing code. Anyone with the code can connect. Keep it private.")
                 .to_owned()
         };
-        self.note(&note, 198., 288., 328., 40.);
-        let mut y = if active {
+        self.note(&note, 212., 292., 308., 40.);
+        let mut y: f64 = if active {
             // Only the owner's explicit action issues a code. The label names the replacement.
             self.button(
                 state::pair_button_label(live),
-                196.,
-                332.,
+                212.,
+                340.,
                 150.,
                 Action::Server(S::Phone(PhoneAction::Pair)),
             );
-            self.button("Refresh", 354., 332., 100., Action::Server(S::Inspect));
-            372.
+            self.button("Refresh", 396., 340., 124., Action::Server(S::Inspect));
+            384.
         } else {
-            336.
+            340.
         };
+        // A live code draws its QR code down the left column, so the device list starts below it.
+        if live {
+            y = y.max(PHONE_QR_BOTTOM + 12.);
+        }
         for device in devices {
             self.device_row(device, y);
             y += 26.;
         }
+        // Revoke all comes last, below the list it affects.
+        if state::any_enrolled(devices) {
+            self.button(
+                "Revoke all devices",
+                396.,
+                y + 6.,
+                124.,
+                Action::Server(S::Revoke(None)),
+            );
+            y += 38.;
+        }
+        size_phone_card(&card, y);
         y
     }
     /// One device row: the key and its state, then Revoke for an enrolled device.
     fn device_row(&self, device: &serde_json::Value, y: f64) {
         use server::Action as S;
+        let revoke = state::device_id(device).filter(|_| state::can_revoke(device));
+        // The text stops before Revoke when there is one, and runs to the card edge when not.
+        let width = if revoke.is_some() { 406. } else { 506. };
         self.label(
             &state::device_row_text(device),
-            198.,
+            14.,
             y + 6.,
-            262.,
+            width,
             12.,
             false,
         );
-        if let Some(id) = state::device_id(device).filter(|_| state::can_revoke(device)) {
+        if let Some(id) = revoke {
             self.button_sized(
                 "Revoke",
-                468.,
+                444.,
                 y,
                 76.,
                 24.,
@@ -1220,7 +1247,7 @@ impl<'a> Layout<'a> {
         });
         let img =
             NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(width, width), false, &draw);
-        let v = NSImageView::initWithFrame(NSImageView::alloc(self.m), rect(1., 251., 184., 184.));
+        let v = NSImageView::initWithFrame(NSImageView::alloc(self.m), rect(14., 251., 184., 184.));
         v.setImage(Some(&img));
         self.v.addSubview(&v);
     }
