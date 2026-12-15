@@ -1723,6 +1723,7 @@ struct Client {
     child: std::process::Child,
     master: fs::File,
     slave: fs::File,
+    socket: PathBuf,
     width: u16,
 }
 
@@ -3374,6 +3375,7 @@ impl Client {
             child,
             master,
             slave,
+            socket: sandbox.socket.clone(),
             width: 120,
         }
     }
@@ -3615,7 +3617,37 @@ impl Client {
             unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::TIOCSWINSZ, &size) },
             0
         );
-        unsafe { libc::kill(self.child.id() as i32, libc::SIGWINCH) };
+        // A loaded client can miss SIGWINCH before it installs its handler, and it
+        // keeps the old size forever. Repeat the signal until tmux reports the width.
+        let tty = unsafe { std::ffi::CStr::from_ptr(libc::ttyname(self.slave.as_raw_fd())) }
+            .to_string_lossy()
+            .into_owned();
+        let expected = format!("{tty} {width}");
+        let end = std::time::Instant::now() + SETTLE;
+        let mut signalled = std::time::Instant::now() - Duration::from_secs(1);
+        loop {
+            if signalled.elapsed() >= Duration::from_millis(500) {
+                unsafe { libc::kill(self.child.id() as i32, libc::SIGWINCH) };
+                signalled = std::time::Instant::now();
+            }
+            let clients = Command::new("tmux")
+                .arg("-S")
+                .arg(&self.socket)
+                .args(["list-clients", "-F", "#{client_tty} #{client_width}"])
+                .output()
+                .unwrap();
+            if String::from_utf8_lossy(&clients.stdout)
+                .lines()
+                .any(|line| line == expected)
+            {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "tmux never reported {expected}"
+            );
+            self.drain(Duration::from_millis(50));
+        }
     }
 }
 impl Drop for Client {
