@@ -1,12 +1,13 @@
 //! Main-thread settings controller. Agent CLIs and SSH run in an isolated
 //! child process. A result always belongs to the machine that requested it.
 use super::*;
-use objc2_foundation::NSUserDefaults;
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSUserDefaults};
 use rc_troll_config::{Edit, Editor};
 use rc_troll_server::PhoneAction;
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    ptr::NonNull,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
@@ -261,6 +262,25 @@ impl Window {
         window.setTitlebarAppearsTransparent(true);
         window.setMovableByWindowBackground(true);
         window.center();
+        // Closing Settings returns the app to accessory mode: no Dock icon and no Cmd+Tab entry.
+        // SAFETY: AppKit defines this notification name for the life of the process.
+        let closed = unsafe { NSWindowWillCloseNotification };
+        let back_to_accessory = RcBlock::new(move |_: NonNull<NSNotification>| {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm)
+                    .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            }
+        });
+        // The notification center keeps the observer. The window lives as long as the app.
+        // SAFETY: The observer runs on the main thread, where the block reads no shared state.
+        let _observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(closed),
+                Some(&*window),
+                None,
+                &back_to_accessory,
+            )
+        };
         Self {
             window,
             page: Cell::new(General),
@@ -429,6 +449,20 @@ impl Controller {
             });
         }
     }
+    /// The check opens Settings, expects regular mode, then closes it and expects accessory mode.
+    pub(super) fn check_policy_on_close(&self) {
+        let app = NSApplication::sharedApplication(self.mtm());
+        self.present(General);
+        assert!(
+            app.activationPolicy() == NSApplicationActivationPolicy::Regular,
+            "Settings is not a regular app while open"
+        );
+        self.prefs().window.close();
+        assert!(
+            app.activationPolicy() == NSApplicationActivationPolicy::Accessory,
+            "closing Settings left the Dock icon"
+        );
+    }
     pub(super) fn present(&self, page: Page) {
         self.close();
         let w = self.prefs();
@@ -460,7 +494,10 @@ impl Controller {
         }
         w.page.set(page);
         self.draw_settings();
-        NSApplication::sharedApplication(self.mtm()).activate();
+        // Open Settings is a regular app, so Cmd+Tab lists it and the Dock shows it.
+        let app = NSApplication::sharedApplication(self.mtm());
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.activate();
         w.window.makeKeyAndOrderFront(None);
         self.server_action(server::Action::Inspect);
         if page == Phone {

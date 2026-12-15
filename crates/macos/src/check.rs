@@ -154,6 +154,7 @@ fn check_server_ownership(options: MenuOptions) -> Result<(), String> {
             external.indexOfItemWithTitle(&NSString::from_str("Settings…")),
         );
         preferences::check(c);
+        c.check_policy_on_close();
         assert!(external.indexOfItemWithTitle(&NSString::from_str("Open Web Console")) >= 0);
         assert_eq!(
             external.indexOfItemWithTitle(&NSString::from_str("Stop Server")),
