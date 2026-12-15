@@ -6,6 +6,42 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-15
+
+Update the Mac app and the phone app together. The phone app changed in this
+release.
+
+### Added
+
+- Settings opens as a regular app, so Cmd+Tab lists it. Closing Settings returns
+  the app to the menu bar.
+- Settings: Cmd+W closes the window, and Cmd+Q quits the app.
+- Settings keeps saved, live, and observed values apart.
+- A blank config file marks itself, so it cannot remove keys.
+
+### Changed
+
+- Phone access uses two columns. Revoke all devices sits below the device list.
+
+### Fixed
+
+- The device count names enrolled devices only, and reads "1 device" for one.
+- Device rows show their full text, and the text stops before the Revoke button.
+- A repeated remote name is refused at load and at save.
+- The console scopes sessions to the selected host, and keeps per-session state
+  apart by host.
+- Connect writes configured keys in the form the pipe matches.
+- The console checks badge files for each session separately.
+
+### Security
+
+- The pipe admits a peer only on the server's answer.
+- Devices pair with one-time codes, and sessions scope by host.
+- A launch code is refused as a bearer token.
+- A stored device token goes only to the computer that issued it.
+- A blank reload keeps the running keys. A later empty list revokes them.
+- The allow file is left alone when no key was dropped.
+
 ## [0.2.0] - 2026-12-14
 
 This release changes the phone pairing protocol. Update the Mac app and the

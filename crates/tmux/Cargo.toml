@@ -13,7 +13,7 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-width = "0.2"
-rc-troll-session = { version = "0.2.0", path = "../session" }
+rc-troll-session = { version = "0.2.1", path = "../session" }
 
 [lints]
 workspace = true
