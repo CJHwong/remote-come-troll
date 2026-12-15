@@ -273,6 +273,17 @@ pub(super) fn connected_count(devices: &[serde_json::Value]) -> usize {
         .count()
 }
 
+/// The devices that hold access. A revoked row stays listed, but it is not counted.
+pub(super) fn enrolled_count(devices: &[serde_json::Value]) -> usize {
+    devices.iter().filter(|device| can_revoke(device)).count()
+}
+
+/// The heading above the device list. One device uses the singular noun.
+pub(super) fn count_line(connected: usize, enrolled: usize) -> String {
+    let noun = if enrolled == 1 { "device" } else { "devices" };
+    format!("{connected} connected of {enrolled} {noun}")
+}
+
 /// The question asked before an action that removes access or replaces a key.
 /// The text matches the web console's confirm dialogs.
 pub(super) struct Prompt {
@@ -323,6 +334,27 @@ mod tests {
             device_label(&serde_json::json!({"id":"old","active":true})),
             "Unknown"
         );
+    }
+
+    /// One device uses the singular noun. Zero and more than one use the plural.
+    #[test]
+    fn the_count_line_uses_the_singular_for_one_device() {
+        assert_eq!(count_line(0, 0), "0 connected of 0 devices");
+        assert_eq!(count_line(0, 1), "0 connected of 1 device");
+        assert_eq!(count_line(1, 1), "1 connected of 1 device");
+        assert_eq!(count_line(1, 2), "1 connected of 2 devices");
+    }
+
+    /// The count names enrolled devices. A revoked row stays listed as history, not counted.
+    #[test]
+    fn the_device_count_names_enrolled_devices_only() {
+        let devices = vec![
+            serde_json::json!({"id":"a","state":"connected","enrolled":true}),
+            serde_json::json!({"id":"b","state":"revoked","enrolled":false}),
+            serde_json::json!({"id":"c","state":"seen","enrolled":false}),
+        ];
+        assert_eq!(enrolled_count(&devices), 1);
+        assert_eq!(enrolled_count(&devices[1..]), 0);
     }
 
     #[test]
