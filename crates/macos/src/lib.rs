@@ -525,10 +525,39 @@ fn open_config_file(explicit: Option<&std::path::Path>) -> Result<(), String> {
     }
 }
 
+/// The main menu gives the Settings window its Cmd+W and Cmd+Q keys. AppKit shows the first
+/// item as the application menu, and it routes each key to the key window or the application.
+fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let bar = NSMenu::new(mtm);
+    let app_menu = NSMenu::new(mtm);
+    let window_menu = NSMenu::new(mtm);
+    // SAFETY: NSApplication implements terminate:, and NSWindow implements performClose:.
+    unsafe {
+        app_menu.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str("Quit Remote Come Troll"),
+            Some(sel!(terminate:)),
+            &NSString::from_str("q"),
+        );
+        window_menu.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str("Close"),
+            Some(sel!(performClose:)),
+            &NSString::from_str("w"),
+        );
+    }
+    for (title, menu) in [("Remote Come Troll", app_menu), ("Window", window_menu)] {
+        let item = NSMenuItem::new(mtm);
+        item.setTitle(&NSString::from_str(title));
+        item.setSubmenu(Some(&menu));
+        bar.addItem(&item);
+    }
+    bar
+}
+
 pub fn run(options: MenuOptions) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("The menu bar requires the macOS main thread.")?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.setMainMenu(Some(&main_menu(mtm)));
     let start_settings = settings().ok_or("Missing menu configuration")?;
     let first_run = !options.check
         && !preferences::flag("onboarded")
