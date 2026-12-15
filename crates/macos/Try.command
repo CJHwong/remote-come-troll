@@ -6,6 +6,7 @@ if [ "$#" -eq 0 ]; then
     exec open -g "../../.build/Remote Come Troll.app"
 fi
 cargo build --manifest-path ../../Cargo.toml -p rc-troll --bin rc-troll --target-dir ../../target --release --locked
+cargo build --manifest-path ../../Cargo.toml -p rc-troll-pipe --bin rc-troll-pipe --target-dir ../../target --release --locked
 binary=../../target/release/rc-troll
 case "${1-}" in
     --check)
@@ -24,6 +25,8 @@ case "${1-}" in
 state_dir = "$check_dir"
 claude_config_dirs = []
 codex_home = "$check_dir/codex"
+[connect]
+pipe_identity = "$check_dir/dumbpipe.identity"
 [routes.check-host]
 tmux = ["tmux"]
 EOF

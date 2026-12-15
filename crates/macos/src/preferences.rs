@@ -67,6 +67,11 @@ pub(super) fn flag(key: &str) -> bool {
 fn set_flag(key: &str, value: bool) {
     NSUserDefaults::standardUserDefaults().setBool_forKey(value, &ns(key));
 }
+/// A check run has no person at its dialogs, so the check could never finish.
+/// Only Revoke skips its confirm there. Rotate keeps its confirm.
+fn waives_confirm(check_mode: bool, action: &crate::server::Action) -> bool {
+    check_mode && matches!(action, crate::server::Action::Revoke(_))
+}
 fn confirm(m: MainThreadMarker, title: &str, body: &str, verb: &str) -> bool {
     let alert = NSAlert::new(m);
     alert.setMessageText(&ns(title));
@@ -714,6 +719,7 @@ impl Controller {
             }
             Action::Server(action) => {
                 if let Some(prompt) = state::prompt_for(&action)
+                    && !waives_confirm(self.state().check_mode, &action)
                     && !confirm(self.mtm(), prompt.title, prompt.body, prompt.button)
                 {
                     return Ok(());
@@ -980,6 +986,15 @@ pub(super) fn check(c: &Controller) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_revoke_skips_its_confirm_in_a_check() {
+        let revoke = crate::server::Action::Revoke(None);
+        let rotate = crate::server::Action::Phone(PhoneAction::Rotate);
+        assert!(waives_confirm(true, &revoke));
+        assert!(!waives_confirm(false, &revoke));
+        assert!(!waives_confirm(true, &rotate));
+        assert!(!waives_confirm(false, &rotate));
+    }
     #[test]
     fn checking_keeps_last_report_and_coalesces_navigation() {
         let mut report = MachineReport::default();

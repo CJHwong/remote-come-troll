@@ -67,12 +67,24 @@ fn check_icon(c: &Controller) {
 }
 pub(super) fn isolated_options() -> Result<MenuOptions, String> {
     let dir = std::env::var("RC_TROLL_CHECK_DIR").map_err(|_| "use Try.command --check")?;
+    let root = std::path::Path::new(&dir);
+    let config_path = root.join("config.toml");
+    let config = rc_troll_config::Config::load(Some(&config_path))?;
+    // A check must never reach the owner's state or pipe identity. Both paths stay under the check folder.
+    if !config.agents.state_dir.starts_with(root) || !config.connect.pipe_identity.starts_with(root)
+    {
+        return Err(
+            "The check config must keep its state folder and pipe identity inside RC_TROLL_CHECK_DIR."
+                .into(),
+        );
+    }
+    println!("Check paths: state folder and pipe identity are inside the check folder.");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     Ok(MenuOptions {
         host: "127.0.0.1".into(),
         port: listener.local_addr().map_err(|e| e.to_string())?.port(),
         port_override: Some(listener.local_addr().map_err(|e| e.to_string())?.port()),
-        config: Some(std::path::Path::new(&dir).join("config.toml")),
+        config: Some(config_path),
         check: true,
     })
 }
@@ -272,6 +284,96 @@ fn check_reload(options: &MenuOptions) -> Result<(), String> {
     println!("Verified atomic config saves, invalid-edit recovery and retained stream PID.");
     Ok(())
 }
+/// Read the owner's connect status from the check server, over loopback with the owner token.
+fn connect_status(port: u16, folder: &std::path::Path) -> Result<serde_json::Value, String> {
+    use std::io::{Read, Write};
+    let token = std::fs::read_to_string(folder.join("owner.token")).map_err(|e| e.to_string())?;
+    let mut stream =
+        std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    write!(
+        stream,
+        "GET /api/connect/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+        token.trim()
+    )
+    .map_err(|e| e.to_string())?;
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|e| e.to_string())?;
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .ok_or("the status reply has no body")?;
+    if !head.starts_with("HTTP/1.1 200") {
+        return Err(head.lines().next().unwrap_or_default().to_owned());
+    }
+    serde_json::from_str(body).map_err(|e| e.to_string())
+}
+
+fn wait_status(
+    port: u16,
+    folder: &std::path::Path,
+    description: &str,
+    ready: impl Fn(&serde_json::Value) -> bool,
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    loop {
+        if connect_status(port, folder).is_ok_and(|status| ready(&status)) {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("Timed out waiting for {description}"));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Start remote access, issue a pairing code, revoke, and stop. Each step goes
+/// through the menu server, which is the path its buttons use.
+fn check_phone(options: MenuOptions) -> Result<(), String> {
+    use crate::server::{Action, Control};
+    use rc_troll_server::PhoneAction;
+    let folder =
+        std::path::PathBuf::from(std::env::var("RC_TROLL_CHECK_DIR").map_err(|e| e.to_string())?);
+    let port = options.port;
+    let has_code = |s: &serde_json::Value| s["pairUri"].as_str().is_some_and(|uri| !uri.is_empty());
+    let control = Control::new(options)?;
+    control.send(Action::Start)?;
+    wait_status(port, &folder, "the menu server to answer", |_| true)?;
+    control.send(Action::Phone(PhoneAction::Start))?;
+    wait_status(port, &folder, "remote access to run", |s| {
+        s["running"] == true
+    })?;
+    control.send(Action::Phone(PhoneAction::Pair))?;
+    wait_status(port, &folder, "a pairing code", has_code)?;
+    control.send(Action::Revoke(None))?;
+    wait_status(port, &folder, "revoke-all to clear the code", |s| {
+        !has_code(s)
+    })?;
+    // Rotate replaces the identity file. The check config points that file inside the check folder.
+    let identity = folder.join("dumbpipe.identity");
+    let before = std::fs::read(&identity).map_err(|e| e.to_string())?;
+    control.send(Action::Phone(PhoneAction::Rotate))?;
+    wait_status(
+        port,
+        &folder,
+        "rotate to write a new identity and run again",
+        |s| s["running"] == true && std::fs::read(&identity).is_ok_and(|now| now != before),
+    )?;
+    control.send(Action::Phone(PhoneAction::Stop))?;
+    wait_status(port, &folder, "remote access to stop", |s| {
+        s["running"] == false
+    })?;
+    control.send(Action::Stop)?;
+    control.shutdown();
+    println!(
+        "Verified remote access start, pairing code, revoke-all, rotate, and stop through the menu server."
+    );
+    Ok(())
+}
+
 pub fn run(options: MenuOptions) {
     let dir = std::env::var("RC_TROLL_CHECK_DIR").expect("use Try.command --check");
     assert_eq!(std::env::var("RC_TROLL_DIR").as_deref(), Ok(dir.as_str()));
@@ -280,9 +382,11 @@ pub fn run(options: MenuOptions) {
         format!("{dir}/memory.json")
     );
     thread::spawn(move || {
+        let phone = options.clone();
         if let Err(err) = check_reload(&options)
             .and_then(|()| server::check_address_reload())
             .and_then(|()| check_server_ownership(options))
+            .and_then(|()| check_phone(phone))
         {
             eprintln!("Menu check failed: {err}");
             std::process::exit(1);

@@ -99,6 +99,8 @@ struct State {
     server: RefCell<Option<server::Control>>,
     server_view: RefCell<Option<server::Snapshot>>,
     config: Option<std::path::PathBuf>,
+    /// True when Try.command --check drives the app. No person sits at its dialogs.
+    check_mode: bool,
     icon: status_icon::Icon,
     _screen: status_icon::ScreenNotifications,
     panel: Retained<NSPanel>,
@@ -586,6 +588,7 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
             server: RefCell::new(Some(server)),
             server_view: Default::default(),
             config,
+            check_mode: check.is_some(),
             icon,
             _screen: screen,
             panel,
