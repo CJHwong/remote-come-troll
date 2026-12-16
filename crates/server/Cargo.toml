@@ -20,7 +20,7 @@ clap = { version = "4", features = ["derive"] }
 regex = "1"
 time = { version = "0.3", features = ["parsing", "macros"] }
 base64 = "0.23"
-sha2 = "0.10"
+sha2 = "0.11"
 subtle = "2"
 rand = "0.8"
 rcgen = "0.14"
