@@ -159,6 +159,17 @@ impl Desktop {
         })
     }
 
+    /// The settings the server runs now and its last reload error. Settings shows them
+    /// next to the saved file, so a reload the server refused is visible, not silent.
+    /// Without a listener the error is empty: nothing tried to apply the file.
+    pub fn running_config(&self, listener: Option<&Listener>) -> (Config, String) {
+        let config = self.state.borrow().config.clone();
+        let error = listener
+            .map(|listener| listener.app.config_error.borrow().clone())
+            .unwrap_or_default();
+        (config, error)
+    }
+
     /// Only the owner can reach the sharing controller. Never send a ticket over
     /// loopback to another process or persist one in the preferences.
     pub fn phone(

@@ -4,9 +4,12 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_MESSAGES: usize = 800;
-/// One malformed record must not grow without bound while it waits for a
-/// newline. Real agent records are far smaller.
-const MAX_PARTIAL: usize = 8 * 1024 * 1024;
+/// The largest record the parser hands to serde_json, complete or waiting
+/// for its newline. One Claude record with a 5 MB image is about 7 MB of
+/// base64, so real records fit. A larger one is skipped whole.
+pub const MAX_RECORD: usize = 8 * 1024 * 1024;
+/// A rough per-message cost for the JSON fields beside text and images.
+const MESSAGE_OVERHEAD: usize = 256;
 /// Bounds the sparse page index; older pages beyond this are no longer
 /// addressable but the live window still works.
 const MAX_OFFSETS: usize = 50_000;
@@ -236,6 +239,21 @@ fn question_reply(text: &str) -> Option<String> {
             .join("\n\n"),
     )
 }
+/// Tool values copy fields from untrusted input, so count every string.
+fn string_bytes(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len(),
+        Value::Array(items) => items.iter().map(string_bytes).sum(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, item)| key.len() + string_bytes(item))
+            .sum(),
+        _ => 0,
+    }
+}
+fn message_bytes(message: &Value) -> usize {
+    string_bytes(message) + MESSAGE_OVERHEAD
+}
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -257,6 +275,9 @@ pub struct Timeline {
     pub offsets: HashMap<i64, Boundary>,
     offset_order: VecDeque<i64>,
     pub partial: Vec<u8>,
+    /// Set while the reader is inside a record larger than `MAX_RECORD`. The
+    /// bytes up to the next newline are its tail, never a record of their own.
+    pub skipping: bool,
     pending: HashMap<String, (i64, Value)>,
     tasks: HashMap<String, (i64, Value)>,
     /// One queue per identical text. A mid-turn duplicate is a second
@@ -276,6 +297,7 @@ impl Timeline {
             offsets: Default::default(),
             offset_order: Default::default(),
             partial: Vec::new(),
+            skipping: false,
             pending: Default::default(),
             tasks: Default::default(),
             queued: Default::default(),
@@ -313,20 +335,13 @@ impl Timeline {
     /// the selected message inside the boundary record when paging backward.
     pub fn feed_until(&mut self, data: &[u8], start: u64, boundary: Option<Boundary>) {
         self.stamp = now_ms();
-        let mut bytes = data;
-        let mut position = start.saturating_sub(self.partial.len() as u64);
+        let Some((mut bytes, mut position)) = self.skip_tail(data, start) else {
+            return;
+        };
         while let Some(pos) = bytes.iter().position(|b| *b == b'\n') {
             let line = &bytes[..pos];
             let size = self.partial.len() + line.len() + 1;
-            let parsed = if self.partial.is_empty() {
-                serde_json::from_slice(line)
-            } else {
-                self.partial.extend_from_slice(line);
-                let value = serde_json::from_slice(&self.partial);
-                self.partial.clear();
-                value
-            };
-            if let Ok(rec) = parsed {
+            if let Some(rec) = self.complete_record(line) {
                 let before = self.next;
                 if self.codex {
                     self.codex_record(&rec);
@@ -350,12 +365,54 @@ impl Timeline {
             position += size as u64;
             bytes = &bytes[pos + 1..];
         }
-        if self.partial.len().saturating_add(bytes.len()) > MAX_PARTIAL {
-            // Drop the oversized incomplete record. The reader still advances,
-            // so the next complete line starts a fresh record.
-            self.partial.clear();
+        if self.partial.len().saturating_add(bytes.len()) > MAX_RECORD {
+            // The record is too large to parse. Drop what is held and skip the
+            // rest of it, so its tail is not read as a record.
+            // Release the allocation too: no newline may follow for a long time.
+            self.partial = Vec::new();
+            self.skipping = true;
         } else {
             self.partial.extend_from_slice(bytes);
+        }
+    }
+    /// While skipping, drop bytes through the next newline. Returns the bytes
+    /// left to parse and the file offset where they start, or `None` when the
+    /// whole chunk belongs to the skipped record.
+    fn skip_tail<'a>(&mut self, data: &'a [u8], start: u64) -> Option<(&'a [u8], u64)> {
+        if !self.skipping {
+            return Some((data, start.saturating_sub(self.partial.len() as u64)));
+        }
+        let end = data.iter().position(|b| *b == b'\n')?;
+        self.skipping = false;
+        Some((&data[end + 1..], start + end as u64 + 1))
+    }
+    /// Join a line with any held partial bytes and parse it, unless the record
+    /// is larger than `MAX_RECORD`.
+    fn complete_record(&mut self, line: &[u8]) -> Option<Value> {
+        let held = std::mem::take(&mut self.partial);
+        if held.len() + line.len() > MAX_RECORD {
+            return None;
+        }
+        if held.is_empty() {
+            return serde_json::from_slice(line).ok();
+        }
+        let mut record = held;
+        record.extend_from_slice(line);
+        serde_json::from_slice(&record).ok()
+    }
+    /// An estimate of the memory the cached messages and held bytes use.
+    pub fn bytes(&self) -> usize {
+        let messages: usize = self.messages.iter().map(message_bytes).sum();
+        messages + self.partial.capacity()
+    }
+    /// Drop the oldest messages until the estimate fits. They stay reachable
+    /// through `earlier()`, because their offsets are kept.
+    pub fn trim_to(&mut self, limit: usize) {
+        let mut total = self.bytes();
+        while total > limit && self.messages.len() > 1 {
+            if let Some(old) = self.messages.pop_front() {
+                total = total.saturating_sub(message_bytes(&old));
+            }
         }
     }
     fn emit(&mut self, role: &str, kind: &str, text: &str, ts: &Value) -> &mut Value {
@@ -731,7 +788,7 @@ impl Timeline {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PARTIAL, MAX_TEXT, Timeline, clean_user_text, unwrap_pasted_content};
+    use super::{Boundary, MAX_RECORD, MAX_TEXT, Timeline, clean_user_text, unwrap_pasted_content};
     use serde_json::json;
 
     #[test]
@@ -784,7 +841,7 @@ mod tests {
             json!({"type":"assistant","message":{"content":[{"type":"text","text":huge}]}});
         timeline.feed(format!("{record}\n").as_bytes(), 0);
         assert!(timeline.messages[0]["text"].as_str().unwrap().len() <= MAX_TEXT);
-        let mut broken = vec![b'x'; MAX_PARTIAL + 1];
+        let mut broken = vec![b'x'; MAX_RECORD + 1];
         timeline.feed(&broken, 0);
         assert!(timeline.partial.is_empty());
         broken.extend_from_slice(b"\n");
@@ -879,5 +936,85 @@ mod tests {
         assert_eq!(message["text"].as_str(), Some("echo hi"));
         assert_eq!(message["output"].as_str(), Some("hi"));
         assert_eq!(message["failed"], false);
+    }
+
+    fn user(text: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"type":"user","timestamp":"t","message":{"role":"user","content":text}})
+        )
+    }
+
+    /// A valid record longer than `MAX_RECORD`. Parsing it would emit "big".
+    fn oversized() -> String {
+        let pad = "x".repeat(MAX_RECORD);
+        format!(
+            "{}\n",
+            json!({"type":"user","message":{"role":"user","content":"big"},"pad":pad})
+        )
+    }
+
+    #[test]
+    fn a_complete_oversized_record_is_skipped_before_parsing() {
+        let big = oversized();
+        let mut timeline = Timeline::new(false, String::new());
+        let data = format!("{big}{}", user("after"));
+        timeline.feed(data.as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 1);
+        assert_eq!(timeline.messages[0]["text"], "after");
+        let boundary = timeline.offsets[&1];
+        assert_eq!(boundary.offset, big.len() as u64);
+        assert_eq!(boundary.end, data.len() as u64);
+    }
+
+    #[test]
+    fn an_oversized_partial_record_is_discarded_through_its_newline() {
+        // The tail chunk is itself a valid record line. Without the skip state
+        // it would be emitted as a message.
+        let mut timeline = Timeline::new(false, String::new());
+        let head = "{\"type\":\"assistant\",\"pad\":\"".to_owned() + &"x".repeat(MAX_RECORD);
+        let tail = user("tail");
+        let after = user("after");
+        timeline.feed(head.as_bytes(), 0);
+        assert!(timeline.skipping);
+        timeline.feed(&b"yyyy"[..], head.len() as u64);
+        assert!(timeline.partial.is_empty());
+        let start = head.len() as u64 + 4;
+        timeline.feed(format!("{}{after}", tail).as_bytes(), start);
+        assert_eq!(timeline.messages.len(), 1);
+        assert_eq!(timeline.messages[0]["text"], "after");
+        let expected = start + tail.len() as u64;
+        assert_eq!(timeline.offsets[&1].offset, expected);
+    }
+
+    #[test]
+    fn a_page_that_starts_inside_an_oversized_record_skips_its_tail() {
+        let big = oversized();
+        let first = user("first");
+        let data = format!("{first}{big}{}", user("last"));
+        // Start the page part way into the oversized record, as `earlier()`
+        // does when its chunk start lands mid-record.
+        let start = first.len() + 100;
+        let mut page = Timeline::new(false, String::new());
+        page.skipping = true;
+        page.feed_until(&data.as_bytes()[start..], start as u64, None::<Boundary>);
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0]["text"], "last");
+    }
+
+    #[test]
+    fn trimming_keeps_the_newest_messages_and_their_offsets() {
+        let mut timeline = Timeline::new(false, String::new());
+        let text = "y".repeat(MAX_TEXT - 10);
+        let mut data = String::new();
+        for _ in 0..20 {
+            data.push_str(&user(&text));
+        }
+        timeline.feed(data.as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 20);
+        timeline.trim_to(5 * MAX_TEXT);
+        assert!(timeline.bytes() <= 5 * MAX_TEXT);
+        assert_eq!(timeline.messages.front().unwrap()["seq"], 17);
+        assert!(timeline.offsets.contains_key(&1));
     }
 }

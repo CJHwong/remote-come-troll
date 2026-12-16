@@ -490,7 +490,10 @@ impl Connect {
                 .iter()
                 .any(|device| device["id"].as_str() == Some(peer.as_str()))
             {
-                devices.push(json!({"id":peer,"active":false,"seen":0,"via":"allowed"}));
+                // This server has not seen the device since it started: unknown, not "now".
+                devices.push(
+                    json!({"id":peer,"active":false,"seen":null,"lastSeen":null,"via":"allowed"}),
+                );
             }
         }
         for peer in &revoked {
@@ -498,7 +501,9 @@ impl Connect {
                 .iter()
                 .any(|device| device["id"].as_str() == Some(peer.as_str()))
             {
-                devices.push(json!({"id":peer,"active":false,"seen":0,"via":"revoked"}));
+                devices.push(
+                    json!({"id":peer,"active":false,"seen":null,"lastSeen":null,"via":"revoked"}),
+                );
             }
         }
         for device in &mut devices {
@@ -729,6 +734,9 @@ impl Connect {
         if !self.reconcile {
             return Ok(0);
         }
+        // Hold the device lock across the decision and the file. An enrollment takes the
+        // same lock around its snapshot and commit, so neither overwrites the other.
+        let devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
         let outcome = self.trust.reconcile_configured(&self.configured);
         // Only a denial changes the allowlist. A start with no denial leaves the
         // file alone. A failed save still rewrites it, because the denial holds in memory.
@@ -737,13 +745,11 @@ impl Connect {
             Err(_) => true,
         };
         let written = if rewrite {
-            self.devices
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .write_allow()
+            devices.write_allow()
         } else {
             Ok(())
         };
+        drop(devices);
         let dropped = outcome?;
         written?;
         if !dropped.is_empty() {
@@ -771,6 +777,133 @@ impl Connect {
         let mut value = self.status().await;
         value["revoked"] = json!(count);
         Ok(value)
+    }
+
+    /// Apply a reloaded config in place and keep the running pipe when it can absorb
+    /// the change:
+    /// - The startup preference and every setting outside `[connect]` change nothing here.
+    /// - A new configured key list is written to the allowlist the pipe rereads live.
+    /// - Only a new pipe program, identity file or forwarding address restarts the pipe.
+    ///
+    /// A failed restart puts the previous settings back and restarts the old pipe.
+    pub(crate) async fn reconfigure(
+        &mut self,
+        next: &Config,
+        forward: std::net::SocketAddr,
+    ) -> std::result::Result<(), String> {
+        // A missing or blank file never removes a key (rule 10 keeps the list authoritative).
+        let previous_keys = self.configured.clone();
+        if !next.blank_source && !self.runs_keys(&next.connect.allow) {
+            self.reconcile = true;
+            let result = self.set_configured(next.connect.allow.clone());
+            // A dropped key is denied before any restart can fail (rule 10).
+            result.and(self.reconcile_configured().map(|_| ()))?;
+        }
+        let current = (
+            self.pipe_path.clone(),
+            self.pipe_identity.clone(),
+            self.port,
+            self.forward_host.clone(),
+        );
+        // A missing or blank file keeps the running program and identity, so a phone keeps
+        // its pairing. The forwarding address still follows the listener.
+        let (path, identity) = if next.blank_source {
+            (current.0.clone(), current.1.clone())
+        } else {
+            (
+                next.connect.pipe_path.clone(),
+                next.connect.pipe_identity.clone(),
+            )
+        };
+        let wanted = (path, identity, forward.port(), forward.ip().to_string());
+        if wanted == current {
+            return Ok(());
+        }
+        let running = self.running();
+        self.set_pipe(wanted);
+        if !running {
+            return Ok(());
+        }
+        // The endpoint keeps its identity when the identity file is unchanged, so a code
+        // the owner is showing stays valid across the restart.
+        let pairing = (self.pipe_identity == current.1).then(|| {
+            self.devices
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pairing
+                .clone()
+        });
+        let mut restarted = self.preflight_start().await;
+        if restarted.is_ok() {
+            restarted = self.stop().await.map(|_| ());
+        }
+        if restarted.is_ok() {
+            restarted = self.start().await.map(|_| ());
+        }
+        let Err(error) = restarted else {
+            self.restore_pairing(pairing);
+            return Ok(());
+        };
+        // The reload failed, so the server keeps running the previous config. A key this
+        // config added must not stay admitted, or the allowlist would name a key no running
+        // config lists. A dropped key stays denied; that is the safe direction.
+        if !self.runs_keys(&previous_keys) {
+            let _ = self.set_configured(previous_keys);
+        }
+        self.set_pipe(current);
+        if !self.running()
+            && let Err(restore) = self.start().await
+        {
+            return Err(format!(
+                "{}; previous remote access could not restart: {}",
+                error.message, restore.message
+            ));
+        }
+        // The old pipe runs again with the same identity, so the code on screen still works.
+        self.restore_pairing(pairing);
+        Err(error.message)
+    }
+
+    /// Run with these configured keys and rewrite the allowlist the pipe rereads live.
+    fn set_configured(&mut self, keys: Vec<String>) -> std::result::Result<(), String> {
+        self.configured = keys;
+        let written = {
+            let mut devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+            devices.configured = self.configured.clone();
+            devices.write_allow()
+        };
+        self.reload_pipe();
+        written
+    }
+
+    fn restore_pairing(&self, pairing: Option<Option<Pairing>>) {
+        if let Some(pairing) = pairing {
+            self.devices
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pairing = pairing;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pipe_pid(&self) -> Option<u32> {
+        self.child.as_ref().and_then(Child::id)
+    }
+    #[cfg(test)]
+    pub(crate) fn pairing_code(&self) -> Option<String> {
+        let devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+        devices.live_pairing().map(|pairing| pairing.code.clone())
+    }
+    #[cfg(test)]
+    pub(crate) fn forward_port(&self) -> u16 {
+        self.port
+    }
+
+    fn set_pipe(&mut self, (path, identity, port, host): (String, PathBuf, u16, String)) {
+        self.pipe_path = path;
+        self.pipe_identity = identity;
+        self.port = port;
+        self.forward_host = host;
     }
 
     pub async fn rotate(&mut self) -> Result<Value> {

@@ -14,8 +14,8 @@ use tokio::{
     time::timeout,
 };
 
-/// A subprocess that writes more than this is misbehaving; the deadline then
-/// kills it rather than letting the server buffer without bound.
+/// A subprocess that writes more than this is misbehaving. The run fails
+/// rather than hand a cut stream to a caller that parses it as complete.
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 
 async fn read_limited<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Vec<u8>> {
@@ -24,7 +24,9 @@ async fn read_limited<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<V
         .take(MAX_OUTPUT as u64 + 1)
         .read_to_end(&mut data)
         .await?;
-    data.truncate(MAX_OUTPUT);
+    if data.len() > MAX_OUTPUT {
+        return Err(std::io::Error::other("returned too much output"));
+    }
     Ok(data)
 }
 
@@ -235,12 +237,14 @@ impl Host {
             Ok::<(), std::io::Error>(())
         };
         let reads = async move {
-            let (out, err) = tokio::join!(read_limited(&mut stdout), read_limited(&mut stderr));
+            // The first stream over the cap ends the run at once. Waiting for
+            // the other stream would hang while the child blocks on a full pipe.
+            let both = tokio::try_join!(read_limited(&mut stdout), read_limited(&mut stderr));
             // Close both pipes before waiting: a process still writing after
             // the cap sees EPIPE instead of blocking the wait.
             drop(stdout);
             drop(stderr);
-            Ok::<_, std::io::Error>((out?, err?))
+            both
         };
         let work = async {
             let ((out, err), ()) = tokio::try_join!(reads, writes)?;
@@ -259,5 +263,42 @@ impl Host {
             .await
             .map_err(|_| format!("{target} did not answer in time"))?
             .map_err(|e| format!("{target}: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Host, MAX_OUTPUT};
+
+    #[tokio::test]
+    async fn output_over_the_cap_fails_the_run() {
+        let over = format!("head -c {} /dev/zero", MAX_OUTPUT + 1);
+        let error = Host::Local
+            .run(&["sh", "-c", &over], None, 30)
+            .await
+            .unwrap_err();
+        assert!(error.contains("too much output"), "{error}");
+        let error = Host::Local.raw(&over, None, 30).await.unwrap_err();
+        assert!(error.contains("too much output"), "{error}");
+        // A child that keeps writing past the cap blocks on a full pipe. The
+        // run must fail at the cap, not wait for the deadline.
+        let started = std::time::Instant::now();
+        let error = Host::Local
+            .run(&["sh", "-c", "head -c 17000000 /dev/zero"], None, 30)
+            .await
+            .unwrap_err();
+        assert!(error.contains("too much output"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        let exact = format!("head -c {MAX_OUTPUT} /dev/zero");
+        let output = Host::Local
+            .run(&["sh", "-c", &exact], None, 30)
+            .await
+            .unwrap();
+        assert_eq!(output.stdout.len(), MAX_OUTPUT);
+        let small = Host::Local
+            .run(&["sh", "-c", "head -c 100 /dev/zero"], None, 30)
+            .await
+            .unwrap();
+        assert_eq!(small.stdout.len(), 100);
     }
 }

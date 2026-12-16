@@ -8,6 +8,7 @@ use crate::{
 };
 use parser::{Boundary, Timeline};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
@@ -26,6 +27,30 @@ const HALF_SECOND: Duration = Duration::from_millis(500);
 const OUTPUT_LIMIT: u64 = 200_000;
 const REMOTE_TAIL: u64 = 2_000_000;
 const REMOTE_SEQ_BASE: i64 = 1_000_000;
+/// The room one remote timeline has before the next rebuild's numbers start.
+const REMOTE_SEQ_STRIDE: i64 = 1_000_000_000;
+
+/// A fresh first number for a remote timeline read from the middle of a file. Each
+/// rebuild starts above every earlier one, so a client's old position can never name
+/// a different message. It falls outside the new range, and the client resets.
+fn remote_seq_base() -> i64 {
+    static REBUILDS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let rebuild = REBUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    REMOTE_SEQ_BASE + rebuild * REMOTE_SEQ_STRIDE
+}
+/// One remote poll reads at most this much, so a tailer far behind catches
+/// up over several polls and never exceeds the subprocess output cap.
+const REMOTE_POLL: u64 = 8_000_000;
+/// The cached messages of one session. Older ones are paged from the file.
+const TIMELINE_BYTES: usize = 64 * 1024 * 1024;
+/// The cached messages of every session. The least recently used tailer is
+/// dropped first and rebuilds from the transcript when selected again.
+const STORE_BYTES: usize = 256 * 1024 * 1024;
+/// A first local read can cover a whole transcript. Trim while reading, so
+/// the cache never holds much more than its cap.
+const TRIM_EVERY: u64 = 8 * 1024 * 1024;
+/// How many windows `earlier()` reads back past records it had to skip.
+const PAGE_ATTEMPTS: u32 = 4;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Source {
@@ -56,64 +81,82 @@ impl Source {
     /// Read a background task's output only when the transcript's path lands
     /// inside a trusted runtime directory. The transcript is untrusted input.
     async fn task_output(&self, path: &str, roots: &[PathBuf]) -> io::Result<Value> {
-        let (size, data) = if let Some(host) = self.remote() {
-            let mut checks = String::new();
-            for root in roots {
-                let root = remote_path_expr(&root.to_string_lossy());
-                checks.push_str(&format!("case \"$real\" in {root}/*) ok=1;; esac\n"));
-            }
-            let script = format!(
-                r#"f=$1
-d=$(dirname -- "$f") || exit 3
-b=$(basename -- "$f") || exit 3
-r=$(cd -- "$d" && pwd -P) || exit 3
-real="$r/$b"
-[ -f "$real" ] && [ ! -L "$real" ] || exit 4
-ok=0
-{checks}
-[ "$ok" = 1 ] || {{ echo outside; exit 0; }}
-size=$(wc -c < "$real") || exit 5
-printf '%s\n' "$size"
-tail -c {OUTPUT_LIMIT} "$real"
-"#
-            );
-            let out = host
-                .run(&["sh", "-c", &script, "sh", path], None, 30)
-                .await
-                .map_err(io::Error::other)?;
-            if !out.status.success() {
-                return Err(io::Error::other("remote task output is not available"));
-            }
-            if out.stdout.starts_with(b"outside") {
-                return Err(io::Error::other(
-                    "task output is outside the runtime folder",
-                ));
-            }
-            let (header, data) = split_header(&out.stdout)?;
-            (header, data.to_vec())
-        } else {
-            let real = PathBuf::from(path)
-                .canonicalize()
-                .map_err(|_| io::Error::other("task output is missing"))?;
-            let root = roots
-                .iter()
-                .find(|root| real.starts_with(root))
-                .ok_or_else(|| io::Error::other("task output is outside the runtime folder"))?;
-            let relative = real
-                .strip_prefix(root)
-                .map_err(|_| io::Error::other("task output is outside the runtime folder"))?;
-            let mut file = tokio::fs::File::from_std(
-                crate::safe_file::open(root, relative).map_err(io::Error::other)?,
-            );
-            let size = file.metadata().await?.len();
-            file.seek(SeekFrom::Start(size.saturating_sub(OUTPUT_LIMIT)))
-                .await?;
-            let mut data = Vec::new();
-            file.take(OUTPUT_LIMIT).read_to_end(&mut data).await?;
-            (size, data)
-        };
+        let real = PathBuf::from(path)
+            .canonicalize()
+            .map_err(|_| io::Error::other("task output is missing"))?;
+        let root = roots
+            .iter()
+            .find(|root| real.starts_with(root))
+            .ok_or_else(|| io::Error::other("task output is outside the runtime folder"))?;
+        let relative = real
+            .strip_prefix(root)
+            .map_err(|_| io::Error::other("task output is outside the runtime folder"))?;
+        let mut file = tokio::fs::File::from_std(
+            crate::safe_file::open(root, relative).map_err(io::Error::other)?,
+        );
+        let size = file.metadata().await?.len();
+        file.seek(SeekFrom::Start(size.saturating_sub(OUTPUT_LIMIT)))
+            .await?;
+        let mut data = Vec::new();
+        file.take(OUTPUT_LIMIT).read_to_end(&mut data).await?;
         Ok(json!({"text":String::from_utf8_lossy(&data),"truncated":size>OUTPUT_LIMIT}))
     }
+}
+
+/// Why a remote task output could not be shown.
+#[derive(Debug, PartialEq)]
+enum TaskFailure {
+    /// Outside every root, missing, or not a regular file. The caller hides it.
+    Refused,
+    /// The helper or the connection failed. The text is for the user.
+    Failed(String),
+}
+
+/// Ask the remote rc-troll helper for the task output. The helper opens the
+/// file one component at a time and reads size and bytes from one descriptor.
+/// There is no shell fallback: a shell check followed by a read by name lets
+/// a component change between the two.
+async fn remote_task_output(
+    host: &Host,
+    host_name: &str,
+    helper: &str,
+    roots: &[PathBuf],
+    path: &str,
+) -> Result<Value, TaskFailure> {
+    let roots: Vec<_> = roots.iter().map(|root| root.to_string_lossy()).collect();
+    let request = json!({"roots":roots,"path":path,"tail":OUTPUT_LIMIT});
+    let input = serde_json::to_vec(&request).expect("JSON value");
+    let output = host
+        .run(&[helper, "remote-files"], Some(&input), 30)
+        .await
+        .map_err(|_| TaskFailure::Failed(format!("{host_name} did not answer")))?;
+    task_reply(host_name, &output)
+}
+
+/// ssh exits 255 for its own failures. Any other failure means the helper is
+/// missing or predates task output reads: an old helper rejects the request
+/// because it has no `root`.
+fn task_reply(host_name: &str, output: &std::process::Output) -> Result<Value, TaskFailure> {
+    if output.status.code() == Some(255) {
+        return Err(TaskFailure::Failed(format!("{host_name} did not answer")));
+    }
+    if !output.status.success() {
+        return Err(TaskFailure::Failed(format!(
+            "Update the rc-troll helper on {host_name} to read task output."
+        )));
+    }
+    let reply: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
+        TaskFailure::Failed(format!("{host_name} returned invalid task output data"))
+    })?;
+    if reply["error"].is_string() {
+        return Err(TaskFailure::Refused);
+    }
+    if !reply["text"].is_string() {
+        return Err(TaskFailure::Failed(format!(
+            "Update the rc-troll helper on {host_name} to read task output."
+        )));
+    }
+    Ok(json!({"text":reply["text"],"truncated":reply["truncated"].as_bool().unwrap_or(false)}))
 }
 async fn remote(host: &Host, cmd: &str) -> io::Result<Vec<u8>> {
     let out = host.raw(cmd, None, 30).await.map_err(io::Error::other)?;
@@ -181,9 +224,14 @@ impl Tailer {
         self.busy = busy;
     }
     async fn refresh(&mut self) -> io::Result<()> {
-        if let Some(host) = self.source.remote() {
-            return self.refresh_remote(&host).await;
-        }
+        let result = match self.source.remote() {
+            Some(host) => self.refresh_remote(&host).await,
+            None => self.refresh_local().await,
+        };
+        self.timeline.trim_to(TIMELINE_BYTES);
+        result
+    }
+    async fn refresh_local(&mut self) -> io::Result<()> {
         let mut file = File::open(&self.source.path).await?;
         let stat = file.metadata().await?;
         if self.inode != Some(stat.ino()) || stat.len() < self.offset {
@@ -196,6 +244,7 @@ impl Tailer {
         file.seek(SeekFrom::Start(self.offset)).await?;
         let mut limited = file.take(stat.len() - self.offset);
         let mut chunk = vec![0u8; 128 * 1024];
+        let mut since_trim = 0;
         loop {
             let n = limited.read(&mut chunk).await?;
             if n == 0 {
@@ -203,6 +252,11 @@ impl Tailer {
             }
             self.timeline.feed(&chunk[..n], self.offset);
             self.offset += n as u64;
+            since_trim += n as u64;
+            if since_trim >= TRIM_EVERY {
+                self.timeline.trim_to(TIMELINE_BYTES);
+                since_trim = 0;
+            }
             tokio::task::yield_now().await;
         }
         Ok(())
@@ -223,9 +277,10 @@ start={offset}
 if [ "$ino" != '{old}' ] || [ "$size" -lt "$start" ]; then
     start=$((size > {REMOTE_TAIL} ? size - {REMOTE_TAIL} : 0))
 fi
-printf '%s\n%s\n%s\n' "$size" "$ino" "$start"
-if [ "$size" -gt "$start" ]; then
-    tail -c +$((start+1)) <&3 | head -c $((size-start))
+end=$((size - start > {REMOTE_POLL} ? start + {REMOTE_POLL} : size))
+printf '%s\n%s\n%s\n' "$end" "$ino" "$start"
+if [ "$end" -gt "$start" ]; then
+    tail -c +$((start+1)) <&3 | head -c $((end-start))
 fi"#,
             offset = self.offset
         );
@@ -237,13 +292,63 @@ fi"#,
         if self.inode != Some(inode) || start != self.offset {
             self.reset();
             if start > 0 {
-                self.timeline.next = REMOTE_SEQ_BASE;
+                self.timeline.next = remote_seq_base();
             }
         }
         self.inode = Some(inode);
         self.timeline.feed(data, start);
         self.offset = start + data.len() as u64;
         Ok(())
+    }
+    /// Parse the window that ends at `boundary` and return its last `limit`
+    /// messages, newest last. A window filled by skipped records yields no
+    /// message, so step back a few windows before giving up.
+    async fn page(&self, boundary: Boundary, limit: usize) -> Option<Vec<(Value, Boundary)>> {
+        let chunk = if self.source.remote().is_some() {
+            8_000_000
+        } else {
+            12_000_000
+        };
+        let mut end = if boundary.ordinal == 0 {
+            boundary.offset
+        } else {
+            boundary.end
+        };
+        let mut start = boundary.offset.saturating_sub(chunk);
+        let mut stop = Some(boundary);
+        for _ in 0..PAGE_ATTEMPTS {
+            let bytes = self.source.range(start, end).await.ok()?;
+            let mut parser = Timeline::new(self.source.codex, String::new());
+            // A window that starts past zero starts inside a record.
+            parser.skipping = start > 0;
+            parser.feed_until(&bytes, start, stop);
+            let mut selected: Vec<_> = parser
+                .messages
+                .into_iter()
+                .filter_map(|msg| {
+                    let b = *parser.offsets.get(&msg["seq"].as_i64()?)?;
+                    Some((msg, b))
+                })
+                .rev()
+                .take(limit)
+                .collect();
+            if !selected.is_empty() || start == 0 {
+                selected.reverse();
+                return Some(selected);
+            }
+            // The next window ends where this one's first complete record
+            // began. When that is one oversized record, end at `start`, so the
+            // window never grows past one chunk.
+            let first_line = bytes.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+            end = if first_line > parser::MAX_RECORD {
+                start
+            } else {
+                start + first_line as u64
+            };
+            start = start.saturating_sub(chunk);
+            stop = None;
+        }
+        None
     }
     async fn earlier(&mut self, before: i64, limit: usize) -> Value {
         let empty = json!({"messages":[],"earliestSeq":before,"hasEarlier":false});
@@ -258,33 +363,9 @@ fi"#,
         if before <= 1 || boundary.offset == 0 && boundary.ordinal == 0 {
             return empty;
         }
-        let end = if boundary.ordinal == 0 {
-            boundary.offset
-        } else {
-            boundary.end
-        };
-        let chunk = if self.source.remote().is_some() {
-            8_000_000
-        } else {
-            12_000_000
-        };
-        let start = boundary.offset.saturating_sub(chunk);
-        let Ok(bytes) = self.source.range(start, end).await else {
+        let Some(selected) = self.page(boundary, limit.min((before - 1) as usize)).await else {
             return empty;
         };
-        let mut parser = Timeline::new(self.source.codex, String::new());
-        parser.feed_until(&bytes, start, Some(boundary));
-        let mut selected: Vec<_> = parser
-            .messages
-            .into_iter()
-            .filter_map(|msg| {
-                let b = *parser.offsets.get(&msg["seq"].as_i64()?)?;
-                Some((msg, b))
-            })
-            .rev()
-            .take(limit.min((before - 1) as usize))
-            .collect();
-        selected.reverse();
         let Some((_, first)) = selected.first() else {
             return empty;
         };
@@ -309,18 +390,30 @@ fi"#,
 }
 
 type SharedTailer = Arc<AsyncMutex<Tailer>>;
-/// A tailer belongs to one (host, session) pair. The same identifier on two
-/// machines is two sessions, not one shared timeline.
-type Key = (String, String);
+/// A tailer belongs to one (host, runtime, session) triple. The same identifier on two
+/// machines, or under two runtimes, is two sessions, not one shared timeline.
+type Key = (String, String, String);
+/// Read without the tailer lock, so eviction never waits on a busy session.
+#[derive(Default)]
+struct Usage {
+    bytes: AtomicUsize,
+    last_used: AtomicU64,
+}
+struct Entry {
+    source: Source,
+    tailer: SharedTailer,
+    usage: Arc<Usage>,
+}
 #[derive(Default)]
 pub struct Store {
-    sessions: Mutex<HashMap<Key, (Source, SharedTailer)>>,
+    sessions: Mutex<HashMap<Key, Entry>>,
+    clock: AtomicU64,
 }
 impl Store {
     fn key(s: &Session) -> Key {
-        (s.host.clone(), s.session_id.clone())
+        (s.host.clone(), s.runtime.clone(), s.session_id.clone())
     }
-    fn tailer(&self, s: &Session) -> Option<SharedTailer> {
+    fn tailer(&self, s: &Session) -> Option<(SharedTailer, Arc<Usage>)> {
         if s.transcript_path.is_empty() {
             return None;
         }
@@ -331,15 +424,48 @@ impl Store {
             ssh: s.ssh.clone(),
         };
         let key = Self::key(s);
+        let tick = self.clock.fetch_add(1, Ordering::Relaxed) + 1;
         let mut entries = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((old, tailer)) = entries.get(&key)
-            && old == &source
+        if let Some(entry) = entries.get(&key)
+            && entry.source == source
         {
-            return Some(tailer.clone());
+            entry.usage.last_used.store(tick, Ordering::Relaxed);
+            return Some((entry.tailer.clone(), entry.usage.clone()));
         }
         let tailer = Arc::new(AsyncMutex::new(Tailer::new(source.clone(), &s.title)));
-        entries.insert(key, (source, tailer.clone()));
-        Some(tailer)
+        let usage = Arc::new(Usage::default());
+        usage.last_used.store(tick, Ordering::Relaxed);
+        let entry = Entry {
+            source,
+            tailer: tailer.clone(),
+            usage: usage.clone(),
+        };
+        entries.insert(key, entry);
+        Some((tailer, usage))
+    }
+    /// Record the session's new size, then drop least recently used tailers
+    /// until every cache fits. The session being served is never dropped.
+    fn account(&self, s: &Session, usage: &Usage, bytes: usize) {
+        usage.bytes.store(bytes, Ordering::Relaxed);
+        let current = Self::key(s);
+        let mut entries = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut total: usize = entries
+            .values()
+            .map(|entry| entry.usage.bytes.load(Ordering::Relaxed))
+            .sum();
+        while total > STORE_BYTES {
+            let Some(oldest) = entries
+                .iter()
+                .filter(|(key, _)| **key != current)
+                .min_by_key(|(_, entry)| entry.usage.last_used.load(Ordering::Relaxed))
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some(entry) = entries.remove(&oldest) {
+                total = total.saturating_sub(entry.usage.bytes.load(Ordering::Relaxed));
+            }
+        }
     }
     pub fn prune(&self, live: &HashSet<Key>) {
         self.sessions
@@ -355,7 +481,7 @@ impl Store {
         busy: bool,
         quiet: Duration,
     ) -> Option<Value> {
-        let entry = self.tailer(s)?;
+        let (entry, usage) = self.tailer(s)?;
         let mut tailer = entry.lock().await;
         if tailer.timeline.title.is_empty() {
             tailer.timeline.title.clone_from(&s.title);
@@ -365,12 +491,14 @@ impl Store {
         if s.connection != "offline" {
             tailer.poll(busy, quiet).await;
         }
+        self.account(s, &usage, tailer.timeline.bytes());
         Some(tailer.timeline.snapshot(after, since))
     }
     pub async fn earlier(&self, s: &Session, before: i64, limit: usize) -> Option<Value> {
-        let entry = self.tailer(s)?;
+        let (entry, usage) = self.tailer(s)?;
         let mut tailer = entry.lock().await;
         let _ = tailer.refresh().await;
+        self.account(s, &usage, tailer.timeline.bytes());
         Some(tailer.earlier(before, limit.clamp(1, 400)).await)
     }
     pub async fn task_output(
@@ -387,7 +515,7 @@ impl Store {
         {
             return None;
         }
-        let entry = self.tailer(s)?;
+        let (entry, _) = self.tailer(s)?;
         let mut tailer = entry.lock().await;
         let _ = tailer.refresh().await;
         let path = Path::new(tailer.timeline.task_path(id)?);
@@ -398,7 +526,22 @@ impl Store {
             return None;
         }
         let roots = task_roots(config, s);
-        tailer.source.task_output(path.to_str()?, &roots).await.ok()
+        let path = path.to_str()?.to_owned();
+        let Some(host) = tailer.source.remote() else {
+            return tailer.source.task_output(&path, &roots).await.ok();
+        };
+        drop(tailer);
+        let remote = config.remote.iter().find(|r| r.name == s.host)?;
+        let helper = format!("{}/bin/rc-troll", remote.state_dir.trim_end_matches('/'));
+        match remote_task_output(&host, &s.host, &helper, &roots, &path).await {
+            Ok(output) => Some(output),
+            Err(TaskFailure::Refused) => None,
+            // The route turns `None` into a 404. A failure the user can fix
+            // is shown as the output text instead, never as a shell read.
+            Err(TaskFailure::Failed(text)) => {
+                Some(json!({"text":text,"truncated":false,"error":"remote"}))
+            }
+        }
     }
 }
 
@@ -406,7 +549,7 @@ impl Store {
 /// runtime's own profile directory, or rc-troll's attachment store. A task id
 /// and a parent named `tasks` are not authorization on their own.
 fn task_roots(config: &crate::config::Config, s: &Session) -> Vec<PathBuf> {
-    let usable = |path: &str| !path.is_empty() && path != "/" && path != "~";
+    let usable = |path: &str| !path.is_empty() && path != "/" && path != "~" && path != "~/";
     let mut roots = Vec::new();
     if usable(&s.cwd) {
         roots.push(PathBuf::from(&s.cwd));
@@ -420,7 +563,7 @@ fn task_roots(config: &crate::config::Config, s: &Session) -> Vec<PathBuf> {
         roots
             .into_iter()
             .filter_map(|path| path.canonicalize().ok())
-            .filter(|path| path != Path::new("/"))
+            .filter(|path| crate::safe_file::usable_root(path))
             .collect()
     } else {
         roots
@@ -430,6 +573,16 @@ fn task_roots(config: &crate::config::Config, s: &Session) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rebuilt remote timeline never reuses an earlier rebuild's numbers, so a client
+    /// position from before the rebuild falls outside the new range and resets.
+    #[test]
+    fn each_remote_rebuild_starts_a_fresh_sequence_range() {
+        let first = remote_seq_base();
+        let second = remote_seq_base();
+        assert!(second >= first + REMOTE_SEQ_STRIDE);
+        assert!(first >= REMOTE_SEQ_BASE);
+    }
     use std::io::Write;
 
     #[test]
@@ -630,5 +783,179 @@ mod tests {
         assert_eq!(earlier["hasEarlier"], false);
         drop(file);
         std::fs::remove_file(path).unwrap();
+    }
+
+    fn helper(dir: &Path, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn remote_task_output_asks_the_helper_and_never_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = &[PathBuf::from("/srv/work")];
+        let path = "/srv/work/tasks/t1.output";
+        let read = |helper: String| async move {
+            remote_task_output(&Host::Local, "spark", &helper, roots, path).await
+        };
+        // The helper receives the roots, the path and the tail size on stdin.
+        let log = dir.path().join("request.json");
+        let current = helper(
+            dir.path(),
+            "current",
+            &format!(
+                "[ \"$1\" = remote-files ] || exit 9\ncat > '{}'\nprintf '%s' '{{\"text\":\"done\",\"truncated\":true,\"size\":9}}'",
+                log.display()
+            ),
+        );
+        let found = read(current).await.unwrap();
+        assert_eq!(found, json!({"text":"done","truncated":true}));
+        let request: Value = serde_json::from_slice(&std::fs::read(&log).unwrap()).unwrap();
+        assert_eq!(
+            request,
+            json!({"roots":["/srv/work"],"path":path,"tail":OUTPUT_LIMIT})
+        );
+        // An old helper fails on the missing `root`. The user is told to update it.
+        let old = helper(
+            dir.path(),
+            "old",
+            "cat >/dev/null\necho 'invalid file request' >&2\nexit 1",
+        );
+        let update = "Update the rc-troll helper on spark to read task output.";
+        assert_eq!(read(old).await, Err(TaskFailure::Failed(update.into())));
+        let missing = dir.path().join("absent").to_string_lossy().into_owned();
+        assert!(matches!(read(missing).await, Err(TaskFailure::Failed(_))));
+        let refused = helper(
+            dir.path(),
+            "refused",
+            "cat >/dev/null\nprintf '{\"error\":\"outside\"}'",
+        );
+        assert_eq!(read(refused).await, Err(TaskFailure::Refused));
+        let unreachable = helper(dir.path(), "ssh-failed", "cat >/dev/null\nexit 255");
+        assert_eq!(
+            read(unreachable).await,
+            Err(TaskFailure::Failed("spark did not answer".into()))
+        );
+    }
+
+    fn line(text: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"type":"user","timestamp":"t","message":{"role":"user","content":text}})
+        )
+    }
+
+    fn session_for(path: &Path, id: &str) -> Session {
+        Session {
+            session_id: id.into(),
+            host: "Local".into(),
+            runtime: "claude".into(),
+            transcript_path: path.to_string_lossy().into_owned(),
+            ..Session::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_store_drops_the_least_recently_used_tailer_past_its_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        // Each session caches about 48 MiB: under the per-session cap, so six
+        // of them exceed the store budget.
+        let text = "z".repeat(1_000_000);
+        let body: String = (0..48).map(|_| line(&text)).collect();
+        let store = Store::default();
+        let mut sessions = Vec::new();
+        for index in 0..6 {
+            let path = dir.path().join(format!("s{index}.jsonl"));
+            std::fs::write(&path, &body).unwrap();
+            let session = session_for(&path, &format!("s{index}"));
+            store
+                .snapshot(&session, 0, 0, false, Duration::ZERO)
+                .await
+                .unwrap();
+            sessions.push(session);
+        }
+        let held = |store: &Store| {
+            let entries = store.sessions.lock().unwrap();
+            let total: usize = entries
+                .values()
+                .map(|e| e.usage.bytes.load(Ordering::Relaxed))
+                .sum();
+            (
+                entries.len(),
+                total,
+                entries.contains_key(&Store::key(&sessions[0])),
+            )
+        };
+        let (count, total, first) = held(&store);
+        assert!(total <= STORE_BYTES, "{total}");
+        assert!(count < 6 && !first, "{count} {first}");
+        // The evicted session rebuilds on its next selection and still pages.
+        let again = store
+            .snapshot(&sessions[0], 0, 0, false, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(again["nextSeq"], 48);
+        let page = store.earlier(&sessions[0], 3, 10).await.unwrap();
+        assert_eq!(page["messages"].as_array().unwrap().len(), 2);
+        assert!(held(&store).1 <= STORE_BYTES);
+    }
+
+    #[tokio::test]
+    async fn one_session_keeps_its_newest_messages_under_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "q".repeat(1_000_000);
+        let body: String = (0..100).map(|_| line(&text)).collect();
+        let path = dir.path().join("long.jsonl");
+        std::fs::write(&path, &body).unwrap();
+        let session = session_for(&path, "long");
+        let store = Store::default();
+        let first = store
+            .snapshot(&session, 0, 0, false, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(first["nextSeq"], 100);
+        assert_eq!(first["hasEarlier"], true);
+        let earliest = first["earliestSeq"].as_i64().unwrap();
+        assert!(earliest > 1);
+        // Each page reads one bounded window, so walk back until the start.
+        let mut before = earliest;
+        while before > 1 {
+            let page = store.earlier(&session, before, 400).await.unwrap();
+            let next = page["earliestSeq"].as_i64().unwrap();
+            assert!(next < before, "paging stalled at {before}");
+            assert_eq!(page["hasEarlier"], next > 1);
+            before = next;
+        }
+        assert_eq!(before, 1);
+    }
+
+    #[tokio::test]
+    async fn paging_steps_past_an_oversized_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let huge = format!(
+            "{}\n",
+            json!({"type":"user","message":{"role":"user","content":"huge"},"pad":"p".repeat(20_000_000)})
+        );
+        let mut body = line("oldest");
+        body.push_str(&huge);
+        for index in 0..900 {
+            body.push_str(&line(&format!("m{index}")));
+        }
+        let path = dir.path().join("paged.jsonl");
+        std::fs::write(&path, &body).unwrap();
+        let session = session_for(&path, "paged");
+        let store = Store::default();
+        let first = store
+            .snapshot(&session, 0, 0, false, Duration::ZERO)
+            .await
+            .unwrap();
+        // "oldest" is seq 1, the oversized record has none, m0 is seq 2.
+        assert_eq!(first["nextSeq"], 901);
+        let page = store.earlier(&session, 2, 10).await.unwrap();
+        assert_eq!(page["messages"][0]["text"], "oldest");
+        assert_eq!(page["hasEarlier"], false);
     }
 }

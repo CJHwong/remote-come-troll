@@ -13,6 +13,12 @@ pub enum Edit<'a> {
     Port(u16),
     Add(&'a str),
     Remove(&'a str),
+    /// Point a configured machine at another SSH target. The name stays, because it
+    /// is the machine's identity. Other overrides, including a custom route, stay as written.
+    Ssh {
+        name: &'a str,
+        ssh: &'a str,
+    },
     Advanced {
         discovery: f64,
         idle: f64,
@@ -47,10 +53,60 @@ fn put(doc: &mut DocumentMut, section: &str, key: &str, mut update: Item) -> Res
     table.insert(key, update);
     Ok(())
 }
+/// Set the SSH target of one machine. A shorthand alias gains a `[[remote]]` table
+/// that names it, so the alias list and its order stay unchanged.
+fn set_ssh(doc: &mut DocumentMut, config: &Config, name: &str, ssh: &str) -> Result<(), String> {
+    if !valid_alias(ssh) {
+        return Err("Enter an SSH alias or host, such as office.".into());
+    }
+    if config
+        .remote
+        .iter()
+        .any(|r| r.name != name && (r.ssh == ssh || r.name == ssh))
+    {
+        return Err("Another machine already uses that SSH target.".into());
+    }
+    match config.remote.iter().filter(|r| r.name == name).count() {
+        0 => return Err(format!("No machine is named \"{name}\".")),
+        1 => {}
+        _ => {
+            return Err(format!(
+                "The remote name \"{name}\" is defined more than once. Edit the file in a text editor."
+            ));
+        }
+    }
+    if let Some(tables) = doc.get_mut("remote").and_then(Item::as_array_of_tables_mut)
+        && let Some(table) = tables
+            .iter_mut()
+            .find(|t| t.get("name").and_then(Item::as_str) == Some(name))
+    {
+        table.insert("ssh", value(ssh));
+        return Ok(());
+    }
+    if doc.get("remote").is_some_and(|r| !r.is_array_of_tables()) {
+        return Err("The remote entries use inline tables. Edit the file in a text editor.".into());
+    }
+    let mut table = toml_edit::Table::new();
+    table.insert("name", value(name));
+    table.insert("ssh", value(ssh));
+    if doc.get("remote").is_none() {
+        doc["remote"] = Item::ArrayOfTables(Default::default());
+    }
+    doc["remote"]
+        .as_array_of_tables_mut()
+        .ok_or("Invalid remote entries")?
+        .push(table);
+    Ok(())
+}
 impl Editor {
     /// The configuration file this editor reads and writes.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+    /// True when the file no longer holds the text this editor read or wrote last.
+    /// A save of this editor leaves it false, so the watcher's echo of that save is ignored.
+    pub fn changed_on_disk(&self) -> bool {
+        read(&self.path).map_or(true, |text| text != self.original)
     }
     pub fn open(path: Option<&Path>) -> Result<Self, String> {
         let file = match path {
@@ -124,6 +180,7 @@ impl Editor {
                     }
                 }
             }
+            Edit::Ssh { name, ssh } => set_ssh(&mut doc, &self.config, name, ssh)?,
             Edit::Advanced {
                 discovery,
                 idle,
@@ -150,7 +207,7 @@ impl Editor {
         file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
         file.as_file().sync_all().map_err(|e| e.to_string())?;
         if read(&self.path)? != self.original {
-            return Err("Configuration changed on disk. Reopen Settings to reload.".into());
+            return Err("Configuration changed on disk. Settings reloaded it. Review the values and apply again.".into());
         }
         file.persist(&self.path).map_err(|e| e.to_string())?;
         self.config = next;
@@ -183,6 +240,50 @@ mod tests {
         for part in ["# hello", "# seconds", "attach=['ssh','office']"] {
             assert!(text.contains(part), "{text}");
         }
+        ed.save(Edit::Ssh {
+            name: "office",
+            ssh: "office-vpn",
+        })
+        .unwrap();
+        ed.save(Edit::Ssh {
+            name: "lab",
+            ssh: "lab.example",
+        })
+        .unwrap();
+        assert!(
+            ed.save(Edit::Ssh {
+                name: "lab",
+                ssh: "-oProxyCommand"
+            })
+            .is_err()
+        );
+        assert!(
+            ed.save(Edit::Ssh {
+                name: "lab",
+                ssh: "office-vpn"
+            })
+            .is_err(),
+            "two machines must not share one target"
+        );
+        let text = read(&path).unwrap();
+        // The custom route is an override the owner wrote. It does not follow the edit.
+        for part in ["# hello", "attach=['ssh','office']", "ssh = \"office-vpn\""] {
+            assert!(text.contains(part), "{text}");
+        }
+        let loaded = Config::load(Some(&path)).unwrap();
+        let ssh = |name: &str| {
+            loaded
+                .remote
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.ssh.clone())
+        };
+        assert_eq!(ssh("office").as_deref(), Some("office-vpn"));
+        assert_eq!(ssh("lab").as_deref(), Some("lab.example"));
+        assert!(!ed.changed_on_disk());
+        fs::write(&path, format!("{text}\n# outside edit\n")).unwrap();
+        assert!(ed.changed_on_disk());
+        let mut ed = Editor::open(Some(&link)).unwrap();
         ed.save(Edit::Remove("office")).unwrap();
         assert_eq!(Config::load(Some(&path)).unwrap().remote.len(), 1);
     }

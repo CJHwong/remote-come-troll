@@ -452,7 +452,8 @@ const attachments = attachmentDrafts({
   input: composerEl, session: () => selectionKey(), update: renderComposer,
   edited: draftEdited, error: showSendError, formatBytes,
 });
-if (new URLSearchParams(location.search).get("view") === "phone") {
+const phoneView = new URLSearchParams(location.search).get("view") === "phone";
+if (phoneView) {
   document.documentElement.classList.add("phone-app");
 }
 const drawerLayout = window.matchMedia("(max-width: 599px), (pointer: coarse)");
@@ -1816,8 +1817,89 @@ function endSession() {
   sessionEnded = true;
   clearTimeout(ui.pollTimer);
   stopEvents();
-  unauthorized(SESSION_ENDED_MESSAGE);
+  if (phoneBridge()) authExpired();
+  else unauthorized(SESSION_ENDED_MESSAGE);
 }
+
+/// The phone app holds a device token and can open a new session, so a 401 there
+/// pauses the console and asks the app instead of replacing the page. The drafts,
+/// attachments, selection and scroll stay because the DOM stays.
+function phoneBridge() {
+  return phoneView && window.PhoneBridge && typeof window.PhoneBridge.postMessage === "function"
+    ? window.PhoneBridge
+    : null;
+}
+
+function postToPhone(message) {
+  const bridge = phoneBridge();
+  if (bridge) bridge.postMessage(JSON.stringify(message));
+}
+
+let reauthPending = false;
+/// True once boot bound the console. Before that, there is no DOM state to keep.
+let booted = false;
+
+function authExpired() {
+  showReauth(true);
+  // Several requests can fail at once. The app needs one request per episode.
+  if (reauthPending) return;
+  reauthPending = true;
+  postToPhone({ type: "auth-expired" });
+}
+
+function showReauth(visible) {
+  let note = document.getElementById("phone-reauth");
+  if (!visible) {
+    if (note) note.hidden = true;
+    return;
+  }
+  if (!note) {
+    note = document.createElement("div");
+    note.id = "phone-reauth";
+    note.setAttribute("role", "status");
+    note.style.cssText =
+      "position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:1000;padding:6px 12px;border-radius:8px;background:rgba(40,40,40,.88);color:#fff;font:13px/1.3 system-ui,sans-serif";
+    note.textContent = "Reconnecting…";
+    document.body.appendChild(note);
+  }
+  note.hidden = false;
+}
+
+/// The phone app calls this with the device token for this computer. The token
+/// stays in this call: it is never stored or logged, and it never enters the URL.
+window.rcTrollAuthenticate = async (token) => {
+  let status = 0;
+  try {
+    const response = await fetch("/api/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: String(token || "") }),
+    });
+    status = response.status;
+  } catch {
+    status = 0;
+  }
+  // A later lost session is a new episode. The app guards against loops.
+  reauthPending = false;
+  if (status !== 200) {
+    postToPhone({ type: "auth-failed", status });
+    return false;
+  }
+  if (!booted) {
+    // Boot stopped before the console was bound. The cookie is set now, and the
+    // URL no longer holds a token, so a reload boots the console normally.
+    postToPhone({ type: "auth-ok" });
+    location.reload();
+    return true;
+  }
+  sessionEnded = false;
+  showReauth(false);
+  // Nothing pending is sent again. A send that failed with 401 kept its text.
+  startEvents();
+  schedule(0);
+  postToPhone({ type: "auth-ok" });
+  return true;
+};
 
 async function checkSession() {
   if (sessionEnded) return;
@@ -1997,6 +2079,13 @@ function draftEdited() {
   hideSendError();
 }
 
+const UNCERTAIN_DELIVERY = "Delivery is uncertain. The text may be in the terminal draft or already sent. Check the terminal before you send again.";
+
+function newRequestId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function sendMessage() {
   const text = composerEl.value;
   const session = state.selected;
@@ -2005,7 +2094,10 @@ async function sendMessage() {
       || attachments.busy() || !sameSelection(session) || ui.sending) return;
   const sessionId = session.id;
   const draftKey = sessionKey(session.id, session.host);
-  const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId };
+  // One id per Send click. The server remembers recent ids, so a replay of this request
+  // cannot paste twice. A new click is a new request.
+  const requestId = newRequestId();
+  const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId, requestId };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
   ui.sending = draftKey;
@@ -2030,7 +2122,7 @@ async function sendMessage() {
       throw error;
     }
     if (data.ok !== true) {
-      throw new Error("Delivery unconfirmed. Check the session before retrying.");
+      throw new Error(UNCERTAIN_DELIVERY);
     }
     ui.drafts.delete(draftKey);
     if (count) attachments.clear(draftKey);
@@ -2042,7 +2134,7 @@ async function sendMessage() {
     if (!ui.events) schedule(250);
   } catch (error) {
     const message = controller.signal.aborted || error instanceof TypeError
-      ? "Delivery unconfirmed. Check the session before retrying."
+      ? UNCERTAIN_DELIVERY
       : error.message || "The message was not sent.";
     if (selectionKey() !== draftKey) {
       toast(message, "negative");
@@ -2050,7 +2142,11 @@ async function sendMessage() {
     }
     clearPending();
     showSendError(message);
-    if (["permission_prompt", "thread_unknown", "status_unavailable"].includes(error.data?.code)) openScreen();
+    // An uncertain or partial delivery needs the user to look at the terminal before
+    // anything else is sent. Nothing retries on its own.
+    const uncertain = controller.signal.aborted || error instanceof TypeError
+      || ["unconfirmed", "draft_only"].includes(error.data?.code);
+    if (uncertain || ["permission_prompt", "thread_unknown", "status_unavailable"].includes(error.data?.code)) openScreen();
   } finally {
     clearTimeout(timeout);
     ui.sending = null;
@@ -2568,7 +2664,8 @@ async function refreshScreen() {
   view.read = controller;
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(view.target.id)}/screen?${hostQuery(view.target.id)}`, {
+    const pane = `expectedPaneId=${encodeURIComponent(view.target.paneId || "")}`;
+    const response = await fetch(`/api/sessions/${encodeURIComponent(view.target.id)}/screen?${hostQuery(view.target.id)}&${pane}`, {
       cache: "no-store",
       signal: controller.signal,
     });
@@ -3858,15 +3955,22 @@ async function authenticate() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token }),
     });
-    if (!response.ok) throw new Error("The pairing link has expired.");
+    if (!response.ok) {
+      const error = new Error("The pairing link has expired.");
+      error.status = response.status;
+      error.refused = true;
+      throw error;
+    }
   }
   const response = await fetch("/api/session", { cache: "no-store" });
   if (!response.ok) {
-    throw new Error(
+    const error = new Error(
       response.status === 401
         ? "This browser has no owner or device session. Open the panel from the menu bar app."
         : "The server did not accept this session.",
     );
+    error.status = response.status;
+    throw error;
   }
   const data = await response.json();
   state.role = typeof data.role === "string" ? data.role : "";
@@ -3876,6 +3980,15 @@ async function boot() {
   try {
     await authenticate();
   } catch (error) {
+    if (phoneBridge()) {
+      // Keep the page and let the app renew. Only a token that POST /api/auth
+      // refused is auth-failed; a page with no session at all is auth-missing.
+      sessionEnded = true;
+      showReauth(true);
+      reauthPending = true;
+      postToPhone(error.refused ? { type: "auth-failed", status: error.status || 0 } : { type: "auth-missing" });
+      return;
+    }
     unauthorized(error.message || "This page is not authorized.");
     return;
   }
@@ -3889,6 +4002,7 @@ async function boot() {
   applyTheme();
   bind();
   render();
+  booted = true;
   if ("EventSource" in window) startEvents();
   else schedule(0);
 }

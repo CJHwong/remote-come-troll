@@ -15,7 +15,7 @@
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{Extension, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -38,6 +38,11 @@ use crate::web::App;
 
 pub(crate) const COOKIE: &str = "rc_troll_session";
 const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+/// Browser sessions one device may hold at once. A phone needs one; a WebView that
+/// signs in again after each restart leaves old ones behind until they expire.
+const SESSIONS_PER_DEVICE: usize = 8;
+/// Browser sessions in total. The oldest goes first when a new one needs room.
+const SESSIONS_TOTAL: usize = 256;
 const BOOTSTRAP_WINDOW: Duration = Duration::from_secs(60);
 const BOOTSTRAP_ATTEMPTS: u32 = 20;
 const AUDIT_LIMIT: u64 = 8 * 1024 * 1024;
@@ -58,6 +63,7 @@ pub(crate) enum Credential {
 }
 
 /// Why a bootstrap token was refused. A throttled refusal is a 429, not a 401.
+#[derive(Debug)]
 pub(crate) enum BootstrapRefusal {
     Invalid,
     Throttled,
@@ -67,6 +73,13 @@ pub(crate) enum BootstrapRefusal {
 pub(crate) struct Context {
     pub role: Role,
     pub request_id: u64,
+    /// The first characters of the device key, for the audit log. A key is public.
+    pub device: Option<[u8; 12]>,
+}
+
+/// The audit name of a device key: its first 12 characters.
+fn fingerprint(peer: Option<&str>) -> Option<[u8; 12]> {
+    peer.and_then(|peer| peer.as_bytes().get(..12)?.try_into().ok())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -251,9 +264,13 @@ fn read_legacy(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+#[derive(Clone)]
 struct Session {
     role: Role,
     peer: Option<String>,
+    /// The hash of the device token this session came from. The session counts only
+    /// while the ledger still holds that exact token for the peer.
+    digest: Option<String>,
     expires: Instant,
 }
 
@@ -270,6 +287,9 @@ pub struct Trust {
     /// `ps` is not the long-lived owner token.
     bootstrap: Mutex<HashMap<String, Instant>>,
     sessions: Mutex<HashMap<String, Session>>,
+    /// Counts each change to device trust, so a live stream rechecks its credential
+    /// at once instead of at its next timer.
+    changes: tokio::sync::watch::Sender<u64>,
     /// Enrolled devices and revocations. A grant is saved before it counts.
     /// A denial counts at once, so a failed save still denies.
     ledger: Mutex<Ledger>,
@@ -358,6 +378,28 @@ fn private_file(path: &Path) -> io::Result<String> {
     fs::read_to_string(path)
 }
 
+/// Remove the sessions that expire first among those `matches` selects, until fewer
+/// than `limit` remain, so the next insert stays within the limit.
+fn evict_oldest(
+    sessions: &mut HashMap<String, Session>,
+    limit: usize,
+    matches: impl Fn(&Session) -> bool,
+) {
+    let mut chosen: Vec<_> = sessions
+        .iter()
+        .filter(|(_, session)| matches(session))
+        .map(|(id, session)| (session.expires, id.clone()))
+        .collect();
+    if chosen.len() < limit {
+        return;
+    }
+    chosen.sort();
+    let excess = chosen.len() + 1 - limit;
+    for (_, id) in chosen.into_iter().take(excess) {
+        sessions.remove(&id);
+    }
+}
+
 fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
@@ -418,6 +460,7 @@ impl Trust {
             owner,
             bootstrap: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
+            changes: tokio::sync::watch::channel(0).0,
             ledger: Mutex::new(ledger),
             state_dir: state_dir.to_owned(),
             audit: Mutex::new(Audit {
@@ -450,13 +493,14 @@ impl Trust {
         code
     }
 
-    /// Admit a bootstrap token. A valid token is never throttled, so a flood of
-    /// wrong guesses cannot lock out the owner or an enrolled phone.
+    /// Admit a bootstrap token and open a browser session for it. A valid token is
+    /// never throttled, so a flood of wrong guesses cannot lock out the owner or an
+    /// enrolled phone. Returns the role, the device key and the session id.
     pub(crate) fn admit_bootstrap(
         &self,
         token: Option<&str>,
-    ) -> std::result::Result<(Role, Option<String>), BootstrapRefusal> {
-        if let Some(admitted) = token.and_then(|token| self.authenticate(token)) {
+    ) -> std::result::Result<(Role, Option<String>, String), BootstrapRefusal> {
+        if let Some(admitted) = token.and_then(|token| self.open_session(token)) {
             return Ok(admitted);
         }
         if self.record_failed_bootstrap() {
@@ -501,16 +545,30 @@ impl Trust {
             .any(|known| same(known, &digest))
     }
 
-    /// Return the role and, for a device, the peer key that owns the token.
-    /// A launch code is taken only by `admit_bootstrap`, never as a bearer token.
+    /// The role and device key a bootstrap token admits. Tests use it to check the
+    /// ledger; it opens a session as a side effect, as a real bootstrap does.
+    #[cfg(test)]
     fn authenticate(&self, token: &str) -> Option<(Role, Option<String>)> {
-        if same(token, &self.owner) {
-            return Some((Role::Owner, None));
+        self.open_session(token).map(|(role, peer, _)| (role, peer))
+    }
+
+    /// Open a session for the owner token, a launch code or a device token.
+    /// A device session is created while the ledger lock is held, the same lock a
+    /// revocation takes before it drops sessions. So a revocation either comes first
+    /// and refuses the token, or comes after and removes the new session.
+    fn open_session(&self, token: &str) -> Option<(Role, Option<String>, String)> {
+        if same(token, &self.owner) || self.take_launch_code(token) {
+            return Some((Role::Owner, None, self.session(Role::Owner, None, None)));
         }
-        if self.take_launch_code(token) {
-            return Some((Role::Owner, None));
-        }
-        self.device_for(token)
+        let digest = hash(token);
+        let ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+        let peer = ledger
+            .devices
+            .iter()
+            .find_map(|(peer, known)| same(known, &digest).then(|| peer.clone()))?;
+        let id = self.session(Role::Device, Some(peer.clone()), Some(digest));
+        drop(ledger);
+        Some((Role::Device, Some(peer), id))
     }
 
     /// Owner or enrolled-device token only. A launch code is refused here.
@@ -546,30 +604,71 @@ impl Trust {
             })
     }
 
-    fn session(&self, role: Role, peer: Option<String>) -> String {
+    fn session(&self, role: Role, peer: Option<String>, digest: Option<String>) -> String {
         let id = random_hex(32);
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         sessions.retain(|_, session| session.expires > Instant::now());
+        // Owner sessions have no device key. Each console tab and launch opens one, so
+        // only the total limit applies to them.
+        if peer.is_some() {
+            let same_peer = |session: &Session| session.peer == peer;
+            evict_oldest(&mut sessions, SESSIONS_PER_DEVICE, same_peer);
+        }
+        evict_oldest(&mut sessions, SESSIONS_TOTAL, |_| true);
         sessions.insert(
             id.clone(),
             Session {
                 role,
                 peer,
+                digest,
                 expires: Instant::now() + SESSION_TTL,
             },
         );
         id
     }
 
-    fn role_for(&self, id: &str) -> Option<Role> {
+    /// The role and device key of a session that still counts. A device session counts
+    /// only while the ledger holds the same token for its peer, so a revocation or a
+    /// replaced token ends it at the next request.
+    fn role_for(&self, id: &str) -> Option<(Role, Option<String>)> {
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(session) = sessions.get(id) {
-            if session.expires > Instant::now() {
-                return Some(session.role);
-            }
+        let session = sessions.get(id)?.clone();
+        if session.expires <= Instant::now() {
             sessions.remove(id);
+            return None;
         }
-        None
+        // A revocation holds the ledger and then takes the sessions lock. Never hold
+        // both in the other order.
+        drop(sessions);
+        if session.role == Role::Device && !self.device_holds(&session) {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(id);
+            return None;
+        }
+        Some((session.role, session.peer))
+    }
+
+    fn device_holds(&self, session: &Session) -> bool {
+        let (Some(peer), Some(digest)) = (&session.peer, &session.digest) else {
+            return false;
+        };
+        let ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+        !ledger.revoked.contains(peer)
+            && ledger
+                .devices
+                .get(peer)
+                .is_some_and(|known| same(known, digest))
+    }
+
+    /// A receiver that changes whenever device trust changes.
+    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn changed(&self) {
+        self.changes.send_modify(|count| *count += 1);
     }
 
     /// The decisions as they stand, for an undo after a later step fails.
@@ -586,6 +685,8 @@ impl Trust {
         let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
         next.save(&self.state_dir)?;
         *ledger = next;
+        drop(ledger);
+        self.changed();
         Ok(())
     }
 
@@ -623,6 +724,7 @@ impl Trust {
         self.drop_sessions(peer);
         let saved = ledger.save(&self.state_dir);
         drop(ledger);
+        self.changed();
         self.audit("owner", "device.revoke", "allow", peer);
         saved.map(|()| held)
     }
@@ -646,6 +748,9 @@ impl Trust {
             Ok(())
         };
         drop(ledger);
+        if changed {
+            self.changed();
+        }
         for peer in &dropped {
             self.audit("owner", "device.revoke", "allow", peer);
         }
@@ -693,8 +798,12 @@ impl Trust {
             Role::Owner => "owner",
             Role::Device => "device",
         };
+        let role = match context.device.as_ref().map(|d| String::from_utf8_lossy(d)) {
+            Some(device) => format!("{role}:{device}"),
+            None => role.to_owned(),
+        };
         self.audit(
-            role,
+            &role,
             &format!("{operation}#{}", context.request_id),
             decision,
             detail,
@@ -832,7 +941,7 @@ pub(crate) async fn bootstrap(
     let token = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
         .and_then(|value| value["token"].as_str().map(str::to_owned));
-    let (role, peer) = match a.trust.admit_bootstrap(token.as_deref()) {
+    let (role, peer, id) = match a.trust.admit_bootstrap(token.as_deref()) {
         Ok(admitted) => admitted,
         Err(BootstrapRefusal::Throttled) => {
             a.trust
@@ -850,7 +959,6 @@ pub(crate) async fn bootstrap(
             return unauthorized("This page is not authorized.");
         }
     };
-    let id = a.trust.session(role, peer);
     let mut response = axum::Json(json!({"role": role})).into_response();
     if let Ok(value) = HeaderValue::from_str(&format!(
         "{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
@@ -858,16 +966,32 @@ pub(crate) async fn bootstrap(
     )) {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
-    a.trust.audit(
-        match role {
-            Role::Owner => "owner",
-            Role::Device => "device",
+    a.trust.record(
+        Context {
+            role,
+            request_id: a.trust.request_id(),
+            device: fingerprint(peer.as_deref()),
         },
         "auth.bootstrap",
         "allow",
         "session issued",
     );
     response
+}
+
+/// A single-use launch code from this server, for the desktop app that found the
+/// server already running. The caller proves it is the owner with the owner token,
+/// so the code never leaves this machine's owner. The app opens the console with it.
+pub(crate) async fn launch(
+    State(a): State<std::sync::Arc<App>>,
+    Extension(context): Extension<Context>,
+) -> Response {
+    if context.role != Role::Owner {
+        a.trust.record(context, "auth.launch", "deny", "owner only");
+        return forbidden("Only the desktop owner can open the console.");
+    }
+    a.trust.record(context, "auth.launch", "allow", "");
+    axum::Json(json!({"code": a.trust.mint_bootstrap()})).into_response()
 }
 
 pub(crate) async fn guard(
@@ -893,36 +1017,51 @@ pub(crate) async fn guard(
         .and_then(|id| {
             a.trust
                 .role_for(id)
-                .map(|role| (role, Credential::Session(id.to_owned())))
+                .map(|(role, peer)| (role, peer, Credential::Session(id.to_owned())))
         })
         .or_else(|| {
             bearer(&headers).and_then(|token| {
                 a.trust
                     .bearer_identity(token)
-                    .map(|(role, _)| (role, Credential::Token(token.to_owned())))
+                    .map(|(role, peer)| (role, peer, Credential::Token(token.to_owned())))
             })
         });
-    let Some((role, credential)) = admitted else {
+    let Some((role, peer, credential)) = admitted else {
         a.trust.audit("unknown", "request.auth", "deny", &path);
         return unauthorized("Sign in from the app that started this server.");
     };
     let request_id = a.trust.request_id();
+    let device = fingerprint(peer.as_deref());
     if path.starts_with("/api/connect/") && role != Role::Owner {
-        a.trust
-            .record(Context { role, request_id }, &path, "deny", "owner only");
+        a.trust.record(
+            Context {
+                role,
+                request_id,
+                device,
+            },
+            &path,
+            "deny",
+            "owner only",
+        );
         return forbidden("Only the desktop owner can manage remote access.");
     }
     if secure || path.starts_with("/api/connect/") {
         a.trust.record(
-            Context { role, request_id },
+            Context {
+                role,
+                request_id,
+                device,
+            },
             &path,
             "allow",
             method.as_str(),
         );
     }
-    request
-        .extensions_mut()
-        .insert(Context { role, request_id });
+    request.extensions_mut().insert(Context {
+        role,
+        request_id,
+        device,
+    });
     request.extensions_mut().insert(credential);
     // SSE is long-lived by design. Every other authenticated route gets a
     // deadline so a slow or half-open request cannot pin a handler forever.
@@ -1212,7 +1351,7 @@ mod tests {
         let owner = trust.owner_fragment().to_owned();
         assert!(matches!(
             trust.admit_bootstrap(Some(&owner)),
-            Ok((Role::Owner, None))
+            Ok((Role::Owner, None, _))
         ));
     }
 
@@ -1232,11 +1371,122 @@ mod tests {
     fn a_revoked_device_session_stops_being_current() {
         let (_dir, trust) = trust();
         let peer = "a".repeat(64);
-        grant(&trust, &peer);
-        let id = trust.session(Role::Device, Some(peer.clone()));
+        let token = grant(&trust, &peer);
+        let (_, _, id) = trust.admit_bootstrap(Some(&token)).unwrap();
         assert!(trust.still_current(&Credential::Session(id.clone())));
         trust.deny(&peer).unwrap();
         assert!(!trust.still_current(&Credential::Session(id)));
+    }
+
+    /// T03. The old bootstrap checked the token, released the ledger and inserted the
+    /// session later. This replays that order: the session is inserted after the
+    /// revocation already ran. It must not count.
+    #[test]
+    fn a_session_inserted_after_its_revocation_never_counts() {
+        let (_dir, trust) = trust();
+        let peer = "a".repeat(64);
+        let token = grant(&trust, &peer);
+        trust.deny(&peer).unwrap();
+        let id = trust.session(Role::Device, Some(peer.clone()), Some(hash(&token)));
+        assert_eq!(trust.role_for(&id), None);
+        assert!(!trust.still_current(&Credential::Session(id)));
+        assert!(trust.admit_bootstrap(Some(&token)).is_err());
+    }
+
+    /// T03 under real threads. Every interleaving must end with no live session for the
+    /// revoked peer, whichever side won each race.
+    #[test]
+    fn concurrent_logins_and_a_revocation_leave_no_live_session() {
+        for round in 0..50 {
+            let (_dir, trust) = trust();
+            let trust = std::sync::Arc::new(trust);
+            let peer = format!("{round:02}").repeat(32);
+            let token = grant(&trust, &peer);
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(5));
+            let logins: Vec<_> = (0..4)
+                .map(|_| {
+                    let (trust, token, barrier) = (trust.clone(), token.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        (0..20)
+                            .filter_map(|_| trust.admit_bootstrap(Some(&token)).ok())
+                            .map(|(_, _, id)| id)
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            barrier.wait();
+            trust.deny(&peer).unwrap();
+            for login in logins {
+                for id in login.join().unwrap() {
+                    assert!(!trust.still_current(&Credential::Session(id)));
+                }
+            }
+        }
+    }
+
+    /// A replaced device token ends the sessions opened with the old one.
+    #[test]
+    fn a_replaced_device_token_ends_older_sessions() {
+        let (_dir, trust) = trust();
+        let peer = "a".repeat(64);
+        let old = grant(&trust, &peer);
+        let (_, _, old_session) = trust.admit_bootstrap(Some(&old)).unwrap();
+        let new = grant(&trust, &peer);
+        assert!(!trust.still_current(&Credential::Session(old_session)));
+        assert!(!trust.still_current(&Credential::Token(old)));
+        let (_, _, new_session) = trust.admit_bootstrap(Some(&new)).unwrap();
+        assert!(trust.still_current(&Credential::Session(new_session)));
+    }
+
+    /// Each revocation or grant moves the change counter a live stream waits on.
+    #[test]
+    fn trust_changes_wake_their_watchers() {
+        let (_dir, trust) = trust();
+        let mut changes = trust.changes();
+        let peer = "a".repeat(64);
+        grant(&trust, &peer);
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        trust.deny(&peer).unwrap();
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[test]
+    fn browser_sessions_stay_within_their_limits() {
+        let (_dir, trust) = trust();
+        let peer = "a".repeat(64);
+        let token = grant(&trust, &peer);
+        let first = trust.admit_bootstrap(Some(&token)).unwrap().2;
+        let ids: Vec<_> = (0..SESSIONS_PER_DEVICE + 4)
+            .map(|_| trust.admit_bootstrap(Some(&token)).unwrap().2)
+            .collect();
+        let count = |peer: &str| {
+            trust
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|s| s.peer.as_deref() == Some(peer))
+                .count()
+        };
+        assert_eq!(count(&peer), SESSIONS_PER_DEVICE);
+        assert_eq!(trust.role_for(&first), None);
+        assert!(trust.role_for(ids.last().unwrap()).is_some());
+        let owner = trust.owner_fragment().to_owned();
+        // The owner's tabs do not share one device's limit.
+        let first_owner = trust.admit_bootstrap(Some(&owner)).unwrap().2;
+        for _ in 0..SESSIONS_PER_DEVICE + 1 {
+            trust.admit_bootstrap(Some(&owner)).unwrap();
+        }
+        assert!(
+            trust.role_for(&first_owner).is_some(),
+            "a ninth owner tab ended the first"
+        );
+        for _ in 0..SESSIONS_TOTAL + 10 {
+            trust.admit_bootstrap(Some(&owner)).unwrap();
+        }
+        assert!(trust.sessions.lock().unwrap().len() <= SESSIONS_TOTAL);
     }
 
     #[test]
@@ -1246,6 +1496,7 @@ mod tests {
             Context {
                 role: Role::Owner,
                 request_id: 7,
+                device: None,
             },
             "terminal.messages",
             "allow",
@@ -1283,7 +1534,7 @@ mod tests {
         assert_eq!(trust.bearer_identity(&code), None);
         assert!(matches!(
             trust.admit_bootstrap(Some(&code)),
-            Ok((Role::Owner, None))
+            Ok((Role::Owner, None, _))
         ));
         assert!(trust.admit_bootstrap(Some(&code)).is_err());
     }

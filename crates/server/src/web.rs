@@ -41,44 +41,15 @@ impl Sharing {
     pub fn new(connect: Connect) -> Self {
         Self { connect }
     }
+    /// Apply a reloaded config to the running share. `forward` is the address the
+    /// HTTP listener holds once this reload completes. The startup preference acts
+    /// only at launch, so a reload keeps the sharing state it found.
     pub async fn reconfigure(
         &mut self,
-        old: &Config,
         next: &Config,
-        allowed: bool,
+        forward: std::net::SocketAddr,
     ) -> std::result::Result<(), String> {
-        // A blank file is not an edit. It keeps the running settings and the saved list.
-        if next.blank_source {
-            return Ok(());
-        }
-        // `old` can be a blank load too, so the keys this server runs decide whether the allow list changed.
-        if old.connect == next.connect && self.connect.runs_keys(&next.connect.allow) {
-            return Ok(());
-        }
-        // The startup preference acts only at launch. A reload keeps the sharing state it found.
-        let running = self.connect.running();
-        let desired = allowed && running;
-        let mut replacement = Connect::new(next, allowed, self.connect.trust.clone());
-        replacement.forward_to(&self.connect.forward_host);
-        // A key the config dropped loses access before a pipe start can fail.
-        replacement.reconcile_configured()?;
-        if desired {
-            replacement.preflight_start().await.map_err(|e| e.message)?;
-        }
-        if running {
-            self.connect.stop().await.map_err(|e| e.message)?;
-        }
-        if desired && let Err(e) = replacement.start().await {
-            if running && let Err(restore) = self.connect.start().await {
-                return Err(format!(
-                    "{}; previous remote access could not restart: {}",
-                    e.message, restore.message
-                ));
-            }
-            return Err(e.message);
-        }
-        self.connect = replacement;
-        Ok(())
+        self.connect.reconfigure(next, forward).await
     }
 }
 pub struct Runtime {
@@ -126,7 +97,9 @@ fn live(s: &Session) -> Result<()> {
 fn audit_terminal(a: &App, context: Context, action: &str, id: &str, result: &Result<Value>) {
     let (decision, code) = match result {
         Ok(_) => ("allow", "ok"),
-        Err(error) if error.code == "unconfirmed" => ("uncertain", error.code.as_str()),
+        Err(error) if matches!(error.code.as_str(), "unconfirmed" | "draft_only") => {
+            ("uncertain", error.code.as_str())
+        }
         Err(error) => ("deny", error.code.as_str()),
     };
     a.trust.record(
@@ -173,7 +146,7 @@ impl App {
         self.transcripts.prune(
             &sessions
                 .iter()
-                .map(|s| (s.host.clone(), s.session_id.clone()))
+                .map(|s| (s.host.clone(), s.runtime.clone(), s.session_id.clone()))
                 .collect(),
         );
         let selected = match select_row(&sessions, id, host) {
@@ -288,6 +261,9 @@ async fn events(
     // admitted it stays current, so an expired or revoked credential ends it.
     let credential = credential.map(|axum::Extension(credential)| credential);
     let mut recheck = tokio::time::interval(Duration::from_secs(30));
+    // A revocation or a replaced token wakes the stream at once, so it rechecks the
+    // credential without waiting for a tick or the 30 second timer.
+    let mut trust_changes = a.trust.changes();
     let stream = async_stream::stream! {
        let _permit = permit;
        let mut previous=None;
@@ -298,12 +274,16 @@ async fn events(
         let mut data=tokio::select!{_=stop.changed()=>break,v=a.snapshot(&id,host.as_deref(),after,since)=>v};
         since=data.as_object_mut().unwrap().remove("serverTime").and_then(|v|v.as_i64()).unwrap_or(since);
         after=data["selected"]["nextSeq"].as_i64().unwrap_or(after);
+        // A snapshot can take seconds on a slow remote. Check again before sending it.
+        if !credential.as_ref().is_some_and(|credential| a.trust.still_current(credential)) {
+            break;
+        }
         if previous.as_ref()!=Some(&data){
            previous=Some(data.clone());data["serverTime"]=json!(since);
            yield Ok::<Event,Infallible>(Event::default().event("state").id(format!("{after}:{since}")).data(data.to_string()));
            if once{break}
         }
-        tokio::select!{_=stop.changed()=>break,_=ticks.changed()=>{},_=recheck.tick()=>{}}
+        tokio::select!{_=stop.changed()=>break,_=ticks.changed()=>{},_=trust_changes.changed()=>{},_=recheck.tick()=>{}}
        }
     };
     (
@@ -325,7 +305,10 @@ async fn session_get(
     let runtime = a.runtime.borrow().clone();
     let host = q.get("host").map(String::as_str);
     let v = match action.as_str() {
-        "screen" => terminal::screen(&runtime.config, &runtime.discovery, &id, host).await?,
+        "screen" => {
+            let pane = q.get("expectedPaneId").map(String::as_str);
+            terminal::screen(&runtime.config, &runtime.discovery, &id, host, pane).await?
+        }
         "file" => {
             let p = q
                 .get("path")
@@ -370,10 +353,20 @@ async fn session_get(
             let s = runtime.find(&id, host, 409).await?;
             scoped(&s, host)?;
             live(&s)?;
-            a.transcripts
+            let output = a
+                .transcripts
                 .task_output(&s, task, &runtime.config)
                 .await
-                .ok_or_else(|| ApiError::new(404, "task", "the task output is not available"))?
+                .ok_or_else(|| ApiError::new(404, "task", "the task output is not available"))?;
+            // A helper or connection failure on the remote host is a server error, not
+            // task text. The message tells the user what to fix, such as an old helper.
+            if output["error"] == "remote" {
+                let message = output["text"]
+                    .as_str()
+                    .unwrap_or("The remote host did not answer.");
+                return Err(ApiError::new(502, "remote", message));
+            }
+            output
         }
         _ => return Err(ApiError::new(404, "", "unknown session operation")),
     };
@@ -424,7 +417,9 @@ async fn attachment_message(
                 pastes_seen += 1;
                 parts.push((key, bytes));
             }
-            "text" | "expectedHost" | "expectedPaneId" if !fields.contains_key(&key) => {
+            "text" | "expectedHost" | "expectedPaneId" | "requestId"
+                if !fields.contains_key(&key) =>
+            {
                 fields.insert(
                     key,
                     String::from_utf8(bytes.to_vec()).map_err(|_| invalid())?,
@@ -455,6 +450,7 @@ async fn attachment_message(
     .await
     .map_err(|_| invalid())?
     .map_err(|message| ApiError::new(400, "attachments", message))?;
+    let request = fields.get("requestId").cloned();
     let runtime = a.runtime.borrow().clone();
     let result = terminal::send(
         &runtime.config,
@@ -464,6 +460,7 @@ async fn attachment_message(
         Some(host),
         Some(pane),
         parts,
+        request.as_deref(),
     )
     .await;
     audit_terminal(&a, context, "attachments", &id, &result);
@@ -497,6 +494,7 @@ async fn session_post(
                 v["expectedHost"].as_str(),
                 v["expectedPaneId"].as_str(),
                 vec![],
+                v["requestId"].as_str(),
             )
             .await;
             audit_terminal(&a, context, &action, &id, &result);
@@ -728,6 +726,7 @@ pub fn router(a: Shared) -> Router {
             }),
         )
         .route("/api/auth", post(auth::bootstrap))
+        .route("/api/auth/launch", post(auth::launch))
         .route("/api/session", get(session_identity))
         .route("/api/state", get(state))
         .route("/api/events", get(events))
@@ -812,6 +811,254 @@ mod tests {
         operator(&h).unwrap();
     }
 
+    fn test_app(
+        cfg: &Config,
+        discovery: crate::Discovery,
+        trust: Arc<crate::auth::Trust>,
+    ) -> Shared {
+        use std::sync::atomic::AtomicU16;
+        use tokio::sync::{Semaphore, watch};
+        // A dropped sender ends a stream at once, so the senders live as long as the test.
+        let (stop_sender, stop) = watch::channel(false);
+        let (tick_sender, ticks) = watch::channel(0u64);
+        std::mem::forget((stop_sender, tick_sender));
+        Arc::new(App {
+            runtime: watch::channel(Arc::new(Runtime {
+                config: cfg.clone(),
+                discovery,
+            }))
+            .0,
+            config_error: watch::channel(String::new()).0,
+            transcripts: Default::default(),
+            sharing: Mutex::new(Sharing::new(crate::connect::Connect::new(
+                cfg,
+                false,
+                trust.clone(),
+            ))),
+            stop,
+            trust,
+            bound_port: AtomicU16::new(0),
+            streams: Arc::new(Semaphore::new(4)),
+            ticks,
+        })
+    }
+
+    async fn call(
+        app: &Shared,
+        method: &str,
+        uri: &str,
+        token: &str,
+        body: &str,
+    ) -> (StatusCode, Value) {
+        use tower::util::ServiceExt;
+        let response = router(app.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("host", "127.0.0.1:8788")
+                    .header("origin", "http://127.0.0.1:8788")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// T01, T02 through the real discovery merge, checkpoint, view, router and JSON. Only
+    /// the process scan is fixed. One id lives on this machine under two hosts' names and
+    /// on two remotes, and every row must reach the API as its own session.
+    #[tokio::test]
+    async fn one_session_id_on_three_hosts_reaches_the_api_as_three_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = dir.path().into();
+        for name in ["office", "lab"] {
+            cfg.remote.push(crate::config::RemoteConfig {
+                name: name.into(),
+                ssh: "unused".into(),
+                ..Default::default()
+            });
+        }
+        let row = |host: &str, pane: &str, title: &str| Session {
+            session_id: "dup".into(),
+            runtime: "claude".into(),
+            host: host.into(),
+            pane_id: pane.into(),
+            agent_pid: 4242,
+            title: title.into(),
+            status: "idle".into(),
+            updated_at: Some(1_000),
+            ..Session::default()
+        };
+        let discovery = crate::Discovery::new(cfg.clone());
+        discovery
+            .seed(
+                vec![row("Local", "%1", "local work")],
+                &[
+                    ("office", vec![row("office", "%7", "office work")]),
+                    ("lab", vec![row("lab", "%9", "lab work")]),
+                ],
+            )
+            .await;
+        let trust = Arc::new(crate::auth::Trust::open(dir.path()).unwrap());
+        let owner = trust.owner_fragment().to_owned();
+        let app = test_app(&cfg, discovery, trust);
+
+        let (status, state) = call(&app, "GET", "/api/state", &owner, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let sessions = state["sessions"].as_array().unwrap();
+        let mut seen: Vec<_> = sessions
+            .iter()
+            .filter(|s| s["id"] == "dup")
+            .map(|s| {
+                (
+                    s["host"].as_str().unwrap().to_owned(),
+                    s["paneId"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        seen.sort();
+        assert_eq!(
+            seen,
+            [
+                ("Local".into(), "%1".into()),
+                ("lab".into(), "%9".into()),
+                ("office".into(), "%7".into())
+            ]
+        );
+
+        // A legacy request without a host selects nothing and writes nothing.
+        let (_, state) = call(&app, "GET", "/api/state?session=dup", &owner, "").await;
+        assert!(state["selected"].is_null());
+        let (status, error) = call(
+            &app,
+            "POST",
+            "/api/sessions/dup/messages",
+            &owner,
+            r#"{"text":"hello"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["code"], "host", "{error}");
+        let (status, _) = call(&app, "GET", "/api/sessions/dup/screen", &owner, "").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Naming the host selects exactly that machine's row.
+        for (host, pane, title) in [("office", "%7", "office work"), ("lab", "%9", "lab work")] {
+            let (_, state) = call(
+                &app,
+                "GET",
+                &format!("/api/state?session=dup&host={host}"),
+                &owner,
+                "",
+            )
+            .await;
+            assert_eq!(state["selected"]["host"], host);
+            assert_eq!(state["selected"]["paneId"], pane);
+            assert_eq!(state["selected"]["title"], title);
+        }
+    }
+
+    /// F10: the desktop app asks a server it does not own for a launch code with the
+    /// owner token. A device token gets 403, and the code opens exactly one session.
+    #[tokio::test]
+    async fn only_the_owner_gets_a_launch_code_and_it_opens_one_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = dir.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(dir.path()).unwrap());
+        let device = {
+            let mut next = trust.snapshot();
+            let token = next.grant(&"c".repeat(64));
+            trust.commit(next).unwrap();
+            token
+        };
+        let owner = trust.owner_fragment().to_owned();
+        let app = test_app(&cfg, crate::Discovery::new(cfg.clone()), trust.clone());
+        let (status, _) = call(&app, "POST", "/api/auth/launch", &device, "{}").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(&app, "POST", "/api/auth/launch", "wrong", "{}").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, body) = call(&app, "POST", "/api/auth/launch", &owner, "{}").await;
+        assert_eq!(status, StatusCode::OK);
+        let code = body["code"].as_str().unwrap().to_owned();
+        let login = format!(r#"{{"token":"{code}"}}"#);
+        let (status, _) = call(&app, "POST", "/api/auth", "", &login).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(&app, "POST", "/api/auth", "", &login).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// T04 through a browser session cookie. The stream must end within a second of
+    /// the revocation, long before the 30 second recheck, with no tick sent.
+    #[tokio::test]
+    async fn a_revoked_device_session_ends_its_event_stream_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = dir.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(dir.path()).unwrap());
+        let peer = "b".repeat(64);
+        let token = {
+            let mut next = trust.snapshot();
+            let token = next.grant(&peer);
+            trust.commit(next).unwrap();
+            token
+        };
+        let (_, _, session) = trust.admit_bootstrap(Some(&token)).unwrap();
+        let app = test_app(&cfg, crate::Discovery::new(cfg.clone()), trust.clone());
+        use tower::util::ServiceExt;
+        let response = router(app)
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/events?session=missing")
+                    .header("host", "127.0.0.1:8788")
+                    .header("cookie", format!("rc_troll_session={session}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let revoker = trust.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            revoker.deny(&peer).unwrap();
+        });
+        let started = std::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            axum::body::to_bytes(response.into_body(), 1 << 20),
+        )
+        .await
+        .expect("the stream must end soon after the revocation")
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// The next data chunk of a streaming body, or `None` when the body ends.
+    async fn next_data(body: &mut Body) -> Option<axum::body::Bytes> {
+        loop {
+            let frame = std::future::poll_fn(|cx| {
+                axum::body::HttpBody::poll_frame(std::pin::Pin::new(&mut *body), cx)
+            })
+            .await?;
+            if let Ok(data) = frame.expect("the body failed").into_data() {
+                return Some(data);
+            }
+        }
+    }
+
     /// The real router, guard and stream. A device that is revoked while its
     /// stream is open gets no more frames. The stream can only end through the
     /// revocation, because no other stop signal is sent. The clock is paused,
@@ -866,19 +1113,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let revoker = trust.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            revoker.deny(&peer).unwrap();
-        });
-        let body = tokio::time::timeout(
-            Duration::from_secs(120),
-            axum::body::to_bytes(response.into_body(), 1 << 20),
-        )
-        .await
-        .expect("the stream must end after the revocation")
-        .unwrap();
-        let text = String::from_utf8_lossy(&body);
-        assert!(text.contains("event: state"), "{text}");
+        // Read the first frame, then revoke. A revocation during the first snapshot
+        // would correctly withhold that frame, so it must come after it.
+        let mut body = response.into_body();
+        let first = next_data(&mut body).await.unwrap();
+        assert!(String::from_utf8_lossy(&first).contains("event: state"));
+        trust.deny(&peer).unwrap();
+        let mut after = Vec::new();
+        let ended = tokio::time::timeout(Duration::from_secs(120), async {
+            while let Some(data) = next_data(&mut body).await {
+                after.extend_from_slice(&data);
+            }
+        })
+        .await;
+        assert!(ended.is_ok(), "the stream must end after the revocation");
+        let text = String::from_utf8_lossy(&after);
+        assert!(
+            !text.contains("event: state"),
+            "a frame after the revocation: {text}"
+        );
     }
 }

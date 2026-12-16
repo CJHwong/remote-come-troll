@@ -87,13 +87,27 @@ async fn lookup_session(
         Lookup::Missing => Err(stale("this session is no longer live")),
     }
 }
-/// The text reached the draft, but the final check or the Enter did not
-/// complete. Never retry this automatically.
-fn unconfirmed(source: ApiError) -> ApiError {
+/// A write may have reached the pane: a paste or an Enter failed in a way that does
+/// not prove tmux did nothing. Never retry this automatically.
+fn unconfirmed(source: &str) -> ApiError {
     let mut error = ApiError::new(
         502,
         "unconfirmed",
-        "The message is in the terminal draft but was not sent. Review the terminal.",
+        "Delivery is uncertain. The text may be in the terminal draft or already sent. Check the terminal before you send again.",
+    );
+    error.detail = source.into();
+    error
+}
+/// The text is in the terminal draft, and the Enter was never pressed, because the
+/// check before it failed. The reason tells the user what to review.
+fn draft_only(source: ApiError) -> ApiError {
+    let mut error = ApiError::new(
+        502,
+        "draft_only",
+        format!(
+            "The text is in the terminal draft but was not submitted: {} Review the terminal.",
+            source.message
+        ),
     );
     error.detail = source.code;
     error
@@ -117,19 +131,48 @@ async fn tmux(
     args: &[&str],
     input: Option<&[u8]>,
 ) -> Result<String, String> {
+    tmux_attempt(host, binary, args, input)
+        .await
+        .map_err(|failure| failure.message)
+}
+
+/// Why a tmux command failed. `refused` is true only when tmux itself answered with
+/// an error, so the command did nothing. A timeout or a broken SSH link can fail
+/// after tmux already acted.
+struct TmuxFailure {
+    refused: bool,
+    message: String,
+}
+
+async fn tmux_attempt(
+    host: &Host,
+    binary: &str,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<String, TmuxFailure> {
     let cmd: Vec<&str> = std::iter::once(binary)
         .chain(args.iter().copied())
         .collect();
     let seconds = if matches!(host, Host::Local) { 6 } else { 15 };
-    let result = host.run(&cmd, input, seconds).await?;
+    let result = host
+        .run(&cmd, input, seconds)
+        .await
+        .map_err(|message| TmuxFailure {
+            refused: false,
+            message,
+        })?;
     if result.status.success() {
         return Ok(String::from_utf8_lossy(&result.stdout).into_owned());
     }
+    // ssh exits with 255 for its own failures. Any other exit code came from tmux.
+    let refused = matches!(host, Host::Local) || result.status.code() != Some(255);
     let error = String::from_utf8_lossy(&result.stderr);
-    if error.trim().is_empty() {
-        return Err(format!("tmux {} failed", args[0]));
-    }
-    Err(error.trim().to_owned())
+    let message = if error.trim().is_empty() {
+        format!("tmux {} failed", args[0])
+    } else {
+        error.trim().to_owned()
+    };
+    Err(TmuxFailure { refused, message })
 }
 
 pub async fn list_panes(host: &Host, binary: &str) -> Result<HashMap<String, Pane>, String> {
@@ -230,11 +273,11 @@ fn unix_seconds(value: i64) -> i64 {
 
 fn checked_owner(
     pane: &str,
-    agent_pid: i32,
-    started_at: Option<i64>,
+    session: &Session,
     panes: &HashMap<String, Pane>,
     procs: &HashMap<i32, Proc>,
 ) -> Result<(), ApiError> {
+    let (agent_pid, started_at) = (session.agent_pid, session.started_at);
     let pane = panes
         .get(pane)
         .ok_or_else(|| stale("the tmux pane is gone"))?;
@@ -244,9 +287,19 @@ fn checked_owner(
     if agent.stat.starts_with('Z') || !is_descendant(procs, agent_pid, pane.pane_pid) {
         return Err(stale("the pane no longer holds this agent"));
     }
-    // A recorded start time turns a recycled PID into a different identity.
-    // Discovery times are milliseconds; process times are seconds. Allow two
-    // minutes for clock and registry rounding.
+    // The process start time from the discovery scan names one process. A recycled
+    // PID or a new agent in a reused pane has a different start time.
+    if !session.process_started.is_empty() {
+        if agent.started != session.process_started {
+            return Err(stale(
+                "the agent process is not the one this session started",
+            ));
+        }
+        return Ok(());
+    }
+    // A row without a scanned start time, such as one from an older cache, falls back to
+    // the registry time. Discovery times are milliseconds; process times are seconds.
+    // Allow two minutes for clock and registry rounding.
     if let Some(started_at) = started_at {
         let expected = unix_seconds(started_at);
         if agent
@@ -261,16 +314,10 @@ fn checked_owner(
     Ok(())
 }
 
-async fn verify_owner(
-    host: &Host,
-    binary: &str,
-    pane: &str,
-    agent_pid: i32,
-    started_at: Option<i64>,
-) -> Result<(), ApiError> {
+async fn verify_owner(host: &Host, binary: &str, session: &Session) -> Result<(), ApiError> {
     let (panes, procs) =
         tokio::try_join!(list_panes(host, binary), process_table(host)).map_err(tmux_error)?;
-    checked_owner(pane, agent_pid, started_at, &panes, &procs)
+    checked_owner(&session.pane_id, session, &panes, &procs)
 }
 
 fn destination<'a>(config: &'a Config, session: &Session) -> Result<(Host, &'a str), ApiError> {
@@ -390,26 +437,34 @@ async fn write_text(
         args.push("-r");
     }
     args.extend(["-d", "-b", &buffer, "-t", pane]);
-    let sent = tmux(host, binary, &args, None).await;
+    let sent = tmux_attempt(host, binary, &args, None).await;
     if let Err(first) = sent {
         // Compatibility for chat on older tmux. Never retry an ambiguous transport failure.
-        let unsupported = first.contains("unknown flag")
-            || first.contains("unknown option")
-            || first.contains("usage:");
+        let unsupported = first.refused
+            && (first.message.contains("unknown flag")
+                || first.message.contains("unknown option")
+                || first.message.contains("usage:"));
         let result = if mode.message() && !text.contains('\n') && unsupported {
-            tmux(
+            tmux_attempt(
                 host,
                 binary,
                 &["paste-buffer", "-d", "-b", &buffer, "-t", pane],
                 None,
             )
             .await
+            .map(|_| ())
         } else {
             Err(first)
         };
-        if let Err(error) = result {
+        if let Err(failure) = result {
             let _ = tmux(host, binary, &["delete-buffer", "-b", &buffer], None).await;
-            return Err(tmux_error(error));
+            // tmux refused the paste, so nothing reached the pane. Any other failure
+            // may have pasted the text.
+            return Err(if failure.refused {
+                tmux_error(failure.message)
+            } else {
+                unconfirmed(&failure.message)
+            });
         }
     }
     if mode == InputMode::Message {
@@ -418,10 +473,12 @@ async fn write_text(
     Ok(())
 }
 
+/// Press Enter after a paste. The text is already in the draft, so any failure here
+/// leaves the outcome uncertain.
 async fn press_enter(host: &Host, binary: &str, pane: &str) -> Result<(), ApiError> {
     tmux(host, binary, &["send-keys", "-t", pane, "Enter"], None)
         .await
-        .map_err(tmux_error)?;
+        .map_err(|message| unconfirmed(&message))?;
     Ok(())
 }
 
@@ -550,6 +607,16 @@ fn check_parts(parts: &[MessagePart], text: &str, limit: usize) -> Result<(), Ap
     Ok(())
 }
 
+/// One send gets this long on the server. It ends before the browser's 30 second
+/// limit, so the server, not a browser abort, decides what the user is told.
+const SEND_BUDGET: std::time::Duration = std::time::Duration::from_secs(25);
+/// The same for terminal keystrokes, against the browser's 15 second limit.
+const INPUT_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
+
+/// Deliver one composer message, at most once per `request` id within the memory of
+/// recent requests. A repeat of a finished id returns its first outcome without a
+/// second paste. A repeat while the first is running gets `in_progress`.
+#[allow(clippy::too_many_arguments)]
 pub async fn send(
     config: &Config,
     discovery: &Discovery,
@@ -558,6 +625,60 @@ pub async fn send(
     expected_host: Option<&str>,
     expected_pane_id: Option<&str>,
     parts: Vec<MessagePart>,
+    request: Option<&str>,
+) -> Result<Value, ApiError> {
+    let request = request.filter(|request| !request.is_empty());
+    if request.is_some_and(|request| request.len() > requests::MAX_ID) {
+        return Err(ApiError::new(400, "request", "The request id is too long."));
+    }
+    let key =
+        request.map(|request| format!("{}/{id}/{request}", expected_host.unwrap_or_default()));
+    if let Some(key) = &key
+        && let Some(earlier) = requests::begin(key)
+    {
+        return earlier;
+    }
+    // A client that disconnects drops this future mid-send. The guard then records the
+    // send as uncertain, so a repeat never pastes twice and never waits ten minutes.
+    let _pending = key.as_deref().map(requests::Pending);
+    let written = std::sync::atomic::AtomicBool::new(false);
+    let delivery = deliver(
+        config,
+        discovery,
+        id,
+        text,
+        expected_host,
+        expected_pane_id,
+        parts,
+        &written,
+    );
+    let result = match tokio::time::timeout(SEND_BUDGET, delivery).await {
+        Ok(result) => result,
+        Err(_) if written.load(Ordering::Relaxed) => {
+            Err(unconfirmed("the terminal did not answer in time"))
+        }
+        Err(_) => Err(ApiError::new(
+            504,
+            "timeout",
+            "Not sent. The terminal did not answer in time.",
+        )),
+    };
+    if let Some(key) = &key {
+        requests::finish(key, &result);
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn deliver(
+    config: &Config,
+    discovery: &Discovery,
+    id: &str,
+    text: &str,
+    expected_host: Option<&str>,
+    expected_pane_id: Option<&str>,
+    parts: Vec<MessagePart>,
+    written: &std::sync::atomic::AtomicBool,
 ) -> Result<Value, ApiError> {
     if text.trim().is_empty() && parts.is_empty() {
         return Err(ApiError::new(400, "empty", "the message is empty"));
@@ -598,13 +719,12 @@ pub async fn send(
     if parts.is_empty() {
         // Paste first, then check once more before Enter. The second check
         // catches a dialog that opened while the paste crossed the transport.
+        written.store(true, Ordering::Relaxed);
         write_text(&host, binary, pane, text, InputMode::MessageDraft).await?;
         if let Err(error) = check_message(config, discovery, &session, &host, binary, text).await {
-            return Err(unconfirmed(error));
+            return Err(draft_only(error));
         }
-        press_enter(&host, binary, pane)
-            .await
-            .map_err(unconfirmed)?;
+        press_enter(&host, binary, pane).await?;
     } else {
         let mut pastes = Vec::with_capacity(parts.len());
         let mut uploaded = false;
@@ -622,6 +742,7 @@ pub async fn send(
         if uploaded {
             check_message(config, discovery, &session, &host, binary, text).await?;
         }
+        written.store(true, Ordering::Relaxed);
         paste_message(
             config, discovery, &session, &host, binary, pane, &pastes, text,
         )
@@ -640,18 +761,24 @@ async fn check_message(
 ) -> Result<(), ApiError> {
     let pane = &session.pane_id;
     validate_send(config, discovery, session, text).await?;
-    verify_owner(host, binary, pane, session.agent_pid, session.started_at).await?;
-    if config.safety.refuse_on_prompt {
-        let screen = capture(host, binary, pane, false).await?;
-        if let Some(marker) = prompt(config, &screen) {
-            let mut err = ApiError::new(
-                409,
-                "permission_prompt",
-                "a prompt is open in the terminal; review it before sending",
-            );
-            err.detail = marker.into();
-            return Err(err);
-        }
+    if !config.safety.refuse_on_prompt {
+        return verify_owner(host, binary, session).await;
+    }
+    // Both are reads, so run them together and save a round trip on a remote host. The
+    // screen counts only when the owner check passes.
+    let (owner, screen) = tokio::join!(
+        verify_owner(host, binary, session),
+        capture(host, binary, pane, false)
+    );
+    owner?;
+    if let Some(marker) = prompt(config, &screen?) {
+        let mut err = ApiError::new(
+            409,
+            "permission_prompt",
+            "a prompt is open in the terminal; review it before sending",
+        );
+        err.detail = marker.into();
+        return Err(err);
     }
     Ok(())
 }
@@ -724,29 +851,24 @@ async fn paste_message(
 ) -> Result<(), ApiError> {
     // Agents recognize an image when its path arrives as its own bracketed
     // paste. Only the explicit web Send action finishes the draft with Enter.
-    let partial = || {
-        ApiError::new(
-            502,
-            "attachment",
-            "Delivery unconfirmed. Check the terminal draft before retrying.",
-        )
-    };
-    for paste in pastes {
-        write_text(host, binary, pane, paste, InputMode::Pasted)
-            .await
-            .map_err(|_| partial())?;
-    }
-    if !text.trim().is_empty() {
-        write_text(host, binary, pane, text, InputMode::Pasted)
-            .await
-            .map_err(|_| partial())?;
+    let texts = pastes
+        .iter()
+        .map(String::as_str)
+        .chain((!text.trim().is_empty()).then_some(text));
+    for (index, paste) in texts.enumerate() {
+        // After the first paste, any failure leaves part of the message in the draft.
+        match write_text(host, binary, pane, paste, InputMode::Pasted).await {
+            Ok(()) => {}
+            Err(error) if index == 0 => return Err(error),
+            Err(error) => return Err(unconfirmed(&error.message)),
+        }
     }
     // The pastes can take seconds. Check the agent, pane, thread and prompt
     // once more before the Enter that would answer a dialog.
     if let Err(error) = check_message(config, discovery, session, host, binary, text).await {
-        return Err(unconfirmed(error));
+        return Err(draft_only(error));
     }
-    press_enter(host, binary, pane).await.map_err(unconfirmed)?;
+    press_enter(host, binary, pane).await?;
     Ok(())
 }
 
@@ -817,14 +939,7 @@ async fn resolve_terminal<'a>(
     }
     let guard = lock_pane(&session.host, &session.pane_id).await;
     let (host, binary) = destination(config, &session)?;
-    verify_owner(
-        &host,
-        binary,
-        &session.pane_id,
-        session.agent_pid,
-        session.started_at,
-    )
-    .await?;
+    verify_owner(&host, binary, &session).await?;
     Ok(TerminalTarget {
         host,
         binary,
@@ -847,8 +962,9 @@ pub async fn keys(
     }
     .ok_or_else(|| ApiError::new(400, "key", "unknown key"))?;
     let dest = resolve_terminal(config, discovery, id, target).await?;
+    // A key without a terminal target exists only to answer an open prompt, so it
+    // needs a visible prompt whatever the safety setting says.
     if target.is_none()
-        && config.safety.refuse_on_prompt
         && prompt(
             config,
             &capture(&dest.host, dest.binary, &dest.pane, false).await?,
@@ -902,28 +1018,150 @@ pub async fn input(
             "terminal text contains an unsupported control character or is empty",
         ));
     }
-    let dest = resolve_terminal(config, discovery, id, Some(target)).await?;
-    write_text(&dest.host, dest.binary, &dest.pane, text, mode).await?;
+    // Finish before the browser's 15 second limit. Once the write starts, a timeout
+    // means the keys may have arrived.
+    let written = std::sync::atomic::AtomicBool::new(false);
+    let delivery = async {
+        let dest = resolve_terminal(config, discovery, id, Some(target)).await?;
+        written.store(true, Ordering::Relaxed);
+        write_text(&dest.host, dest.binary, &dest.pane, text, mode).await
+    };
+    match tokio::time::timeout(INPUT_BUDGET, delivery).await {
+        Ok(result) => result?,
+        Err(_) if written.load(Ordering::Relaxed) => {
+            return Err(unconfirmed("the terminal did not answer in time"));
+        }
+        Err(_) => {
+            return Err(ApiError::new(
+                504,
+                "timeout",
+                "Not sent. The terminal did not answer in time.",
+            ));
+        }
+    }
     Ok(json!({"ok":true}))
 }
 
+/// Read the pane after the same ownership check a write uses, so a stale row never
+/// shows another process's screen.
 pub async fn screen(
     config: &Config,
     discovery: &Discovery,
     id: &str,
     expected_host: Option<&str>,
+    expected_pane_id: Option<&str>,
 ) -> Result<Value, ApiError> {
     let session = lookup_session(discovery, id, expected_host).await?;
     live(&session)?;
     if expected_host.is_some_and(|host| !host.is_empty() && host != session.host) {
         return Err(stale("The selected session moved to another host."));
     }
+    if expected_pane_id.is_some_and(|pane| !pane.is_empty() && pane != session.pane_id) {
+        return Err(stale("The selected session moved to another pane."));
+    }
     let (host, binary) = destination(config, &session)?;
+    verify_owner(&host, binary, &session).await?;
     let text = capture(&host, binary, &session.pane_id, true).await?;
     let marker = prompt(config, &text).unwrap_or_default();
     Ok(
         json!({"text":text,"prompt":marker,"paneId":session.pane_id,"id":session.session_id,"host":session.host}),
     )
+}
+
+/// A bounded memory of recent send requests. It stops a double click or a replayed
+/// request from pasting twice. tmux cannot give exactly-once delivery, and this does
+/// not claim it: a request without an id, or one older than the memory, runs again.
+mod requests {
+    use crate::error::ApiError;
+    use serde_json::Value;
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, OnceLock},
+        time::{Duration, Instant},
+    };
+
+    const CAPACITY: usize = 256;
+    pub(super) const MAX_ID: usize = 128;
+
+    /// Ends a running entry as uncertain if its send never finished.
+    pub(super) struct Pending<'a>(pub(super) &'a str);
+
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            let mut table = table().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((at, outcome @ Outcome::Running)) = table.get_mut(self.0) {
+                let error = super::unconfirmed("the request ended before the send finished");
+                *at = Instant::now();
+                *outcome =
+                    Outcome::Done(Err((error.status, error.code, error.message, error.detail)));
+            }
+        }
+    }
+    const MEMORY: Duration = Duration::from_secs(600);
+
+    enum Outcome {
+        Running,
+        Done(Result<Value, (u16, String, String, String)>),
+    }
+
+    fn table() -> &'static Mutex<HashMap<String, (Instant, Outcome)>> {
+        static TABLE: OnceLock<Mutex<HashMap<String, (Instant, Outcome)>>> = OnceLock::new();
+        TABLE.get_or_init(Mutex::default)
+    }
+
+    /// Record `key` as running, or return what an earlier request with it got.
+    pub(super) fn begin(key: &str) -> Option<Result<Value, ApiError>> {
+        let mut table = table().lock().unwrap_or_else(|p| p.into_inner());
+        table.retain(|_, (at, _)| at.elapsed() < MEMORY);
+        if let Some((_, outcome)) = table.get(key) {
+            return Some(match outcome {
+                Outcome::Running => Err(ApiError::new(
+                    409,
+                    "in_progress",
+                    "This message is still being sent. Wait for the result.",
+                )),
+                Outcome::Done(Ok(value)) => Ok(value.clone()),
+                Outcome::Done(Err((status, code, message, detail))) => {
+                    let mut error = ApiError::new(*status, code, message.clone());
+                    error.detail.clone_from(detail);
+                    Err(error)
+                }
+            });
+        }
+        if table.len() >= CAPACITY {
+            // Only a finished entry may go. Forgetting a running one would let a repeat
+            // paste the same text twice.
+            let oldest = table
+                .iter()
+                .filter(|(_, (_, outcome))| matches!(outcome, Outcome::Done(_)))
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else {
+                return Some(Err(ApiError::new(
+                    503,
+                    "busy",
+                    "Not sent. Too many messages are being sent. Try again shortly.",
+                )));
+            };
+            table.remove(&oldest);
+        }
+        table.insert(key.to_owned(), (Instant::now(), Outcome::Running));
+        None
+    }
+
+    pub(super) fn finish(key: &str, result: &Result<Value, ApiError>) {
+        let outcome = match result {
+            Ok(value) => Ok(value.clone()),
+            Err(e) => Err((
+                e.status,
+                e.code.clone(),
+                e.message.clone(),
+                e.detail.clone(),
+            )),
+        };
+        let mut table = table().lock().unwrap_or_else(|p| p.into_inner());
+        table.insert(key.to_owned(), (Instant::now(), Outcome::Done(outcome)));
+    }
 }
 
 #[cfg(test)]
@@ -1013,22 +1251,126 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        checked_owner("%1", 200, Some(1_000_000), &panes, &procs).unwrap();
+        let row = |pid: i32, started_at: Option<i64>, process_started: &str| Session {
+            pane_id: "%1".into(),
+            agent_pid: pid,
+            started_at,
+            process_started: process_started.into(),
+            ..Default::default()
+        };
+        checked_owner("%1", &row(200, Some(1_000_000), ""), &panes, &procs).unwrap();
         // The registry reports milliseconds. A PID reused after the recorded
         // start is not the process the session owns.
         assert_eq!(
-            checked_owner("%1", 200, Some(99_000_000_000), &panes, &procs)
+            checked_owner("%1", &row(200, Some(99_000_000_000), ""), &panes, &procs)
                 .unwrap_err()
                 .code,
             "stale"
         );
         assert_eq!(
-            checked_owner("%1", 200, Some(1_000_000_000), &panes, &procs)
+            checked_owner("%1", &row(200, Some(1_000_000_000), ""), &panes, &procs)
                 .unwrap_err()
                 .code,
             "stale"
         );
-        assert!(checked_owner("%1", 201, None, &panes, &procs).is_err());
+        assert!(checked_owner("%1", &row(201, None, ""), &panes, &procs).is_err());
+    }
+
+    /// T10. The scanned start time is exact. A new process in the same pane with the same
+    /// PID, started a second later, is a different target even within the old tolerance.
+    #[test]
+    fn the_scanned_start_time_names_exactly_one_process() {
+        let panes = HashMap::from([(
+            "%1".into(),
+            Pane {
+                pane_id: "%1".into(),
+                pane_pid: 100,
+                ..Default::default()
+            },
+        )]);
+        let procs = |started: &str| {
+            HashMap::from([(
+                200,
+                Proc {
+                    pid: 200,
+                    ppid: 100,
+                    stat: "S".into(),
+                    started: started.into(),
+                    start_epoch: Some(1_000_000),
+                    ..Default::default()
+                },
+            )])
+        };
+        let row = Session {
+            pane_id: "%1".into(),
+            agent_pid: 200,
+            started_at: Some(1_000_000),
+            process_started: "Mon Dec 14 10:00:00 2026".into(),
+            ..Default::default()
+        };
+        checked_owner("%1", &row, &panes, &procs("Mon Dec 14 10:00:00 2026")).unwrap();
+        let replaced = checked_owner("%1", &row, &panes, &procs("Mon Dec 14 10:00:01 2026"));
+        assert_eq!(replaced.unwrap_err().code, "stale");
+        // A zombie or a missing pane is stale whatever the time says.
+        let mut zombie = procs("Mon Dec 14 10:00:00 2026");
+        zombie.get_mut(&200).unwrap().stat = "Z".into();
+        assert!(checked_owner("%1", &row, &panes, &zombie).is_err());
+        assert!(checked_owner("%2", &row, &panes, &procs("Mon Dec 14 10:00:00 2026")).is_err());
+    }
+
+    /// E3/T17: a repeated request id never runs twice. While the first runs, the second
+    /// is told to wait. After it finishes, a repeat gets the first outcome.
+    #[test]
+    fn a_repeated_request_id_returns_the_first_outcome() {
+        let key = format!("Local/s1/{}", rand::random::<u64>());
+        assert!(requests::begin(&key).is_none());
+        assert_eq!(
+            requests::begin(&key).unwrap().unwrap_err().code,
+            "in_progress"
+        );
+        requests::finish(&key, &Err(unconfirmed("timeout")));
+        let repeat = requests::begin(&key).unwrap().unwrap_err();
+        assert_eq!(repeat.code, "unconfirmed");
+        // A send dropped mid-flight, such as by a client disconnect, ends as uncertain.
+        let dropped = format!("Local/s1/{}", rand::random::<u64>());
+        assert!(requests::begin(&dropped).is_none());
+        drop(requests::Pending(&dropped));
+        assert_eq!(
+            requests::begin(&dropped).unwrap().unwrap_err().code,
+            "unconfirmed"
+        );
+        assert_eq!(repeat.detail, "timeout");
+        let other = format!("Local/s1/{}", rand::random::<u64>());
+        assert!(requests::begin(&other).is_none());
+        requests::finish(&other, &Ok(json!({"ok":true})));
+        assert_eq!(requests::begin(&other).unwrap().unwrap()["ok"], true);
+    }
+
+    /// E3: tmux refusing a paste means nothing reached the pane. A paste that times out
+    /// may have reached it, so it is reported as uncertain, never as a plain failure.
+    #[tokio::test]
+    async fn a_paste_failure_says_whether_text_may_have_arrived() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = |name: &str, paste: &str| {
+            let path = dir.path().join(name);
+            fs::write(
+                &path,
+                format!("#!/bin/sh\ncase \"$1\" in load-buffer) cat >/dev/null; exit 0;; paste-buffer) {paste};; *) exit 0;; esac\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let refused = fake("refused", "echo \"can't find pane: %9\" >&2; exit 1");
+        let error = write_text(&Host::local(), &refused, "%9", "hi", InputMode::Pasted)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "tmux");
+        let stuck = fake("stuck", "exec sleep 30");
+        let error = write_text(&Host::local(), &stuck, "%9", "hi", InputMode::Pasted)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "unconfirmed");
     }
 
     #[test]
@@ -1100,8 +1442,17 @@ mod tests {
         let id = id.trim();
         let panes = list_panes(&host, binary).await.unwrap();
         let pid = panes[id].pane_pid;
-        verify_owner(&host, binary, id, pid, None).await.unwrap();
-        let error = verify_owner(&host, binary, id, std::process::id() as i32, None)
+        let target = |pane: &str, pid: i32, process_started: &str| Session {
+            pane_id: pane.into(),
+            agent_pid: pid,
+            process_started: process_started.into(),
+            ..Default::default()
+        };
+        let scanned = process_table(&host).await.unwrap()[&pid].started.clone();
+        verify_owner(&host, binary, &target(id, pid, &scanned))
+            .await
+            .unwrap();
+        let error = verify_owner(&host, binary, &target(id, std::process::id() as i32, ""))
             .await
             .unwrap_err();
         assert_eq!(error.code, "stale");
@@ -1175,9 +1526,28 @@ mod tests {
         }
         assert_eq!(fs::read(&record).unwrap(), expected.as_bytes());
         fs::remove_file(record).unwrap();
-        let missing = verify_owner(&host, binary, "%999999", pid, None)
+        let missing = verify_owner(&host, binary, &target("%999999", pid, ""))
             .await
             .unwrap_err();
         assert_eq!(missing.code, "stale");
+
+        // T10: the agent exits and a new program takes the same pane id. The row from the
+        // old scan must not read or write it, even if the PID were reused.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        tmux(
+            &host,
+            binary,
+            &["respawn-pane", "-k", "-t", id, "sleep 30"],
+            None,
+        )
+        .await
+        .unwrap();
+        let panes = list_panes(&host, binary).await.unwrap();
+        let new_pid = panes[id].pane_pid;
+        let reused = target(id, new_pid, &scanned);
+        assert_eq!(
+            verify_owner(&host, binary, &reused).await.unwrap_err().code,
+            "stale"
+        );
     }
 }
