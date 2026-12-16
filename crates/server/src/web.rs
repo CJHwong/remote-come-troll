@@ -209,8 +209,9 @@ impl Runtime {
         }
     }
 }
+/// The caller's role, and this host's name so a phone can label the computer.
 async fn session_identity(Extension(context): Extension<Context>) -> Json<Value> {
-    Json(json!({"role":context.role}))
+    Json(json!({"role":context.role, "host":crate::discovery::hostname()}))
 }
 async fn state(
     State(a): State<Shared>,
@@ -998,6 +999,42 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let (status, _) = call(&app, "POST", "/api/auth", "", &login).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// The phone checks its token here, and labels the computer with the host
+    /// name it answers. Only a caller with a valid token reads the name.
+    #[tokio::test]
+    async fn the_session_check_names_this_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = dir.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(dir.path()).unwrap());
+        let token = {
+            let mut next = trust.snapshot();
+            let token = next.grant(&"b".repeat(64));
+            trust.commit(next).unwrap();
+            token
+        };
+        let app = test_app(&cfg, crate::Discovery::new(cfg.clone()), trust);
+        use tower::util::ServiceExt;
+        let ask = |bearer: String| {
+            axum::http::Request::builder()
+                .uri("/api/session")
+                .header("host", "127.0.0.1:8788")
+                .header("authorization", format!("Bearer {bearer}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = router(app.clone()).oneshot(ask(token)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["role"], "device");
+        assert_eq!(value["host"], crate::discovery::hostname());
+        let refused = router(app).oneshot(ask("0".repeat(64))).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     }
 
     /// T04 through a browser session cookie. The stream must end within a second of
