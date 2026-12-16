@@ -6,6 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Phone: after a failed switch, the remove button removed the computer that
+  still worked. It now removes the computer that failed, names it, and
+  returns to the working computer.
+
+### Changed
+
+- Phone: saved computers show the host name the computer reports, with the
+  short id in parentheses. The server returns its host name from
+  `/api/session` to a caller with a valid token.
+
 ## [0.2.2] - 2026-12-16
 
 Update the Mac app and the phone app together. The phone app changed in this

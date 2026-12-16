@@ -4,6 +4,7 @@ import 'package:remote_come_troll_phone/browser_page.dart';
 import 'package:remote_come_troll_phone/connections.dart';
 import 'package:remote_come_troll_phone/home.dart';
 import 'package:remote_come_troll_phone/pairing.dart';
+import 'package:remote_come_troll_phone/probe.dart';
 
 import 'support.dart';
 
@@ -20,6 +21,9 @@ class Harness {
 
   /// The status the computer returns for each token.
   final Map<String, int> tokenStatus = {};
+
+  /// The host name the computer reports for each token.
+  final Map<String, String> hosts = {};
   String? nextScan;
   BrowserPage? console;
   String _lastTicket = '';
@@ -29,7 +33,8 @@ class Harness {
       transport: transport,
       store: memory,
       probe: (_) async => reachable.contains(_lastTicket[8]),
-      checkToken: (_, token) async => tokenStatus[token] ?? 200,
+      checkToken: (_, token) async =>
+          TokenCheck(tokenStatus[token] ?? 200, host: hosts[token]),
       scanner: (_) async => nextScan,
       console: (page) {
         console = page;
@@ -208,6 +213,75 @@ void main() {
     expect((await harness.saved()).entries.length, 2);
   });
 
+  testWidgets('a failed switch removes the failed computer, not the working '
+      'one', (tester) async {
+    final memory = MemoryStore();
+    final harness = await openA(tester, memory);
+    harness.transport.issues['b'] = 'token-b';
+    await scan(tester, harness, link('b', code: 'c' * 32));
+    expect((await harness.saved()).active, endpointFor('b'));
+
+    harness.reachable.remove('a');
+    await tester.tap(find.text('console switch computer aaaaaaaa'));
+    await tester.pumpAndSettle();
+    expect(find.text('Return to computer bbbbbbbb'), findsOneWidget);
+    expect(find.text('Remove this computer'), findsNothing);
+
+    await tester.tap(find.text('Remove computer aaaaaaaa'));
+    await tester.pumpAndSettle();
+    final saved = await harness.saved();
+    expect(saved.entries.keys, [endpointFor('b')]);
+    expect(saved.active, endpointFor('b'));
+    // The phone goes back to the working computer, not to a dead end.
+    expect(find.text('console open'), findsOneWidget);
+    expect(harness.transport.started.last, ticketFor('b'));
+  });
+
+  testWidgets('a failed first pairing offers nothing to remove', (
+    tester,
+  ) async {
+    final memory = MemoryStore();
+    final harness = await openA(tester, memory);
+    final before = memory.values[ConnectionStore.key];
+    harness.reachable.remove('b');
+    await scan(tester, harness, link('b', code: 'c' * 32));
+    expect(find.text('Could not pair with this computer.'), findsOneWidget);
+    expect(find.textContaining('Remove '), findsNothing);
+    expect(memory.values[ConnectionStore.key], before);
+  });
+
+  testWidgets('a saved computer that fails on launch can be removed', (
+    tester,
+  ) async {
+    final memory = MemoryStore();
+    await savedA(memory);
+    final harness = Harness(memory)..reachable.remove('a');
+    await harness.start(tester);
+    expect(find.text('Retry'), findsOneWidget);
+    await tester.tap(find.text('Remove computer aaaaaaaa'));
+    await tester.pumpAndSettle();
+    expect((await harness.saved()).entries, isEmpty);
+  });
+
+  testWidgets('a computer is named by the host it reports', (tester) async {
+    final memory = MemoryStore();
+    final harness = await openA(tester, memory);
+    harness.transport.issues['b'] = 'token-b';
+    harness.hosts['token-b'] = 'Office-Mac.local';
+    await scan(tester, harness, link('b', code: 'c' * 32));
+    expect((await harness.saved()).current!.name, 'Office-Mac');
+
+    await tester.tap(find.text('console switch computer aaaaaaaa'));
+    await tester.pumpAndSettle();
+    expect(find.text('console switch Office-Mac (bbbbbbbb)'), findsOneWidget);
+
+    // The name survives a restart.
+    await tester.pumpWidget(const SizedBox());
+    final restarted = Harness(memory);
+    await restarted.start(tester);
+    expect(find.text('console switch Office-Mac (bbbbbbbb)'), findsOneWidget);
+  });
+
   testWidgets('an older install opens its migrated pairing', (tester) async {
     final memory = MemoryStore({
       ConnectionStore.legacyPairingKey:
@@ -234,7 +308,7 @@ void main() {
     await harness.start(tester);
     expect(find.textContaining('The computer removed this phone.'), findsOne);
     expect(find.text('Could not reach the computer.'), findsNothing);
-    expect(find.text('Remove this computer'), findsOneWidget);
+    expect(find.text('Remove computer aaaaaaaa'), findsOneWidget);
   });
 
   testWidgets('a refused code asks for a new pairing code', (tester) async {
