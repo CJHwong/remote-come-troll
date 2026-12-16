@@ -65,6 +65,31 @@ void main() {
     expect(saved.entries.keys, [endpointFor('a')]);
   });
 
+  test('a host name is cleaned before it becomes a label', () {
+    expect(hostLabel('Office-Mac.local'), 'Office-Mac');
+    expect(hostLabel('  build-box  '), 'build-box');
+    expect(hostLabel(''), isNull);
+    expect(hostLabel(null), isNull);
+    expect(hostLabel('bad\nname'), isNull);
+    expect(hostLabel('x' * 65), isNull);
+  });
+
+  test('a saved name survives a restart, and an old record has none', () async {
+    final memory = MemoryStore();
+    final store = storeOver(memory);
+    final named = SavedConnection(
+      endpoint: endpointFor('b'),
+      pairing: Pairing(ticket: ticketFor('b'), port: 8788),
+      token: 'token-b',
+      name: 'Office-Mac',
+    );
+    var saved = await store.commit(await store.load(), entry('a', 'token-a'));
+    saved = await store.commit(saved, named);
+    final restarted = await storeOver(memory).load();
+    expect(restarted.entries[endpointFor('b')]!.label, 'Office-Mac (bbbbbbbb)');
+    expect(restarted.entries[endpointFor('a')]!.label, 'computer aaaaaaaa');
+  });
+
   test('an older install migrates its working pairing', () async {
     final memory = MemoryStore({
       ConnectionStore.legacyPairingKey:

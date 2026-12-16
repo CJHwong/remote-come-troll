@@ -65,32 +65,53 @@ Future<bool> probePage(
   return health != null && health.compatible;
 }
 
+/// The answer to a token check: the HTTP status, 0 when nothing answered,
+/// and the host name the computer reports when it accepts the token.
+class TokenCheck {
+  const TokenCheck(this.status, {this.host});
+
+  final int status;
+  final String? host;
+}
+
 /// Ask the server whether [token] is a device token it accepts, without
-/// opening a browser session. Returns the HTTP status, or 0 when nothing
-/// answered. A pairing is saved only after this returns 200.
-Future<int> checkDeviceToken(
+/// opening a browser session. A pairing is saved only after a 200.
+Future<TokenCheck> checkDeviceToken(
   int port,
   String token, {
   Duration timeout = const Duration(seconds: 8),
 }) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
-  Future<int> check() async {
+  Future<TokenCheck> check() async {
     final request = await client.getUrl(
       Uri.http('127.0.0.1:$port', '/api/session'),
     );
     request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
     request.headers.set(HttpHeaders.connectionHeader, 'close');
     final response = await request.close();
-    await response.drain<void>();
-    return response.statusCode;
+    final body = await utf8.decoder.bind(response).join();
+    if (response.statusCode != 200) return TokenCheck(response.statusCode);
+    return TokenCheck(200, host: _hostOf(body));
   }
 
   try {
     return await check().timeout(timeout);
   } on Object {
-    return 0;
+    return const TokenCheck(0);
   } finally {
     client.close(force: true);
+  }
+}
+
+/// The host field of a session answer. An older server sends none, and the
+/// phone then keeps the plain label.
+String? _hostOf(String body) {
+  try {
+    final Object? decoded = jsonDecode(body);
+    final host = decoded is Map ? decoded['host'] : null;
+    return host is String ? host : null;
+  } on FormatException {
+    return null;
   }
 }
 

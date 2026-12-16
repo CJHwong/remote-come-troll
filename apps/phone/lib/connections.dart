@@ -35,6 +35,7 @@ class SavedConnection {
     required this.endpoint,
     required this.pairing,
     required this.token,
+    this.name,
   });
 
   final String endpoint;
@@ -43,11 +44,21 @@ class SavedConnection {
   final Pairing pairing;
   final String token;
 
-  String get label => 'computer ${endpoint.substring(0, 8)}';
+  /// The host name the computer reported after it accepted [token]. Older
+  /// records have none.
+  final String? name;
+
+  /// The id prefix stays in the label, so two computers with the same name
+  /// are still told apart.
+  String get label {
+    final short = endpoint.substring(0, 8);
+    return name == null ? 'computer $short' : '$name ($short)';
+  }
 
   Map<String, Object> toJson() => {
     'uri': pairing.toStoredUri(),
     'token': token,
+    'name': ?name,
   };
 
   static SavedConnection? fromJson(String endpoint, Object? value) {
@@ -57,8 +68,26 @@ class SavedConnection {
     if (uri is! String || token is! String || token.isEmpty) return null;
     final pairing = Pairing.parse(uri);
     if (pairing == null) return null;
-    return SavedConnection(endpoint: endpoint, pairing: pairing, token: token);
+    return SavedConnection(
+      endpoint: endpoint,
+      pairing: pairing,
+      token: token,
+      name: hostLabel(value['name']),
+    );
   }
+}
+
+/// A reported host name, made safe to show: no `.local` suffix, no control
+/// characters, at most 64 characters. Anything else is no name at all.
+String? hostLabel(Object? raw) {
+  if (raw is! String) return null;
+  var name = raw.trim();
+  if (name.endsWith('.local')) {
+    name = name.substring(0, name.length - '.local'.length);
+  }
+  if (name.isEmpty || name.length > 64) return null;
+  if (name.contains(RegExp(r'[\x00-\x1f\x7f]'))) return null;
+  return name;
 }
 
 final _endpointPattern = RegExp(r'^[0-9a-f]{64}$');

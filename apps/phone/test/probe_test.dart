@@ -64,15 +64,23 @@ void main() {
       server.listen((request) async {
         seen.add('${request.method} ${request.uri.path}');
         final bearer = request.headers.value(HttpHeaders.authorizationHeader);
-        request.response.statusCode = bearer == 'Bearer good' ? 200 : 401;
+        final good = bearer == 'Bearer good';
+        request.response.statusCode = good ? 200 : 401;
+        if (good) {
+          request.response.write('{"role":"device","host":"Mac.local"}');
+        }
         await request.response.close();
       });
-      expect(await checkDeviceToken(server.port, 'good'), 200);
-      expect(await checkDeviceToken(server.port, 'bad'), 401);
+      final accepted = await checkDeviceToken(server.port, 'good');
+      expect(accepted.status, 200);
+      expect(accepted.host, 'Mac.local');
+      final refused = await checkDeviceToken(server.port, 'bad');
+      expect(refused.status, 401);
+      expect(refused.host, isNull);
       expect(seen, ['GET /api/session', 'GET /api/session']);
       final port = server.port;
       await server.close(force: true);
-      expect(await checkDeviceToken(port, 'good'), 0);
+      expect((await checkDeviceToken(port, 'good')).status, 0);
     },
   );
 }

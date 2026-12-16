@@ -30,7 +30,7 @@ class HomePage extends StatefulWidget {
   final SecretStore? store;
 
   /// Asks the computer whether a device token works. Returns the HTTP status.
-  final Future<int> Function(int port, String token)? checkToken;
+  final Future<TokenCheck> Function(int port, String token)? checkToken;
 
   /// Wraps the console page. Tests replace the WebView with plain widgets.
   final Widget Function(BrowserPage page)? console;
@@ -186,16 +186,17 @@ class _HomePageState extends State<HomePage> {
     // Write the new token down before anything can fail. The saved one stays
     // until the computer confirms the new one.
     if (pairing.code.isNotEmpty) await _store.stage(endpoint, issued);
-    final accepted = await _acceptedToken(
+    final (accepted, host) = await _acceptedToken(
       pairing.port,
       pairing.code.isNotEmpty ? [issued] : await _candidates(endpoint, issued),
     );
-    if (accepted == null || !_current(version)) return null;
+    if (!_current(version)) return null;
     return SavedConnection(
       endpoint: endpoint,
       // The pairing code is single-use. Keep the way back, not the code.
       pairing: Pairing(ticket: pairing.ticket, port: pairing.port),
       token: accepted,
+      name: hostLabel(host) ?? _connections.entries[endpoint]?.name,
     );
   }
 
@@ -206,14 +207,18 @@ class _HomePageState extends State<HomePage> {
     return [if (staged != null && staged != saved) staged, saved];
   }
 
-  /// The first token the computer accepts. A refused staged token is dropped.
-  /// Any answer other than 200, 401 or 403 keeps the staged token for the
-  /// next start and fails this attempt.
-  Future<String?> _acceptedToken(int port, List<String> tokens) async {
+  /// The first token the computer accepts, and the host name it reports. A
+  /// refused staged token is dropped. Any answer other than 200, 401 or 403
+  /// keeps the staged token for the next start and fails this attempt.
+  Future<(String, String?)> _acceptedToken(
+    int port,
+    List<String> tokens,
+  ) async {
     final check = widget.checkToken ?? checkDeviceToken;
     for (final candidate in tokens) {
-      final status = await check(port, candidate);
-      if (status == 200) return candidate;
+      final answer = await check(port, candidate);
+      final status = answer.status;
+      if (status == 200) return (candidate, answer.host);
       if (status != 401 && status != 403) {
         throw StateError('The computer did not confirm.');
       }
@@ -279,7 +284,7 @@ class _HomePageState extends State<HomePage> {
     if (action == 'scan') {
       await _scan(resume: entry.pairing);
     } else if (action == 'disconnect') {
-      await _forget();
+      await _forget(entry.endpoint);
     } else if (action == 'reconnect') {
       await _connect(entry.pairing, open: true);
     } else if (action != null && action.startsWith('switch:')) {
@@ -394,11 +399,11 @@ class _HomePageState extends State<HomePage> {
     await _connect(pairing, open: true);
   }
 
-  /// Forget the active computer only. Other saved computers stay, and the
-  /// button says so.
-  Future<void> _forget() async {
+  /// Forget [endpoint] only. Other saved computers stay. After a failed
+  /// switch the active computer is still the working one, so callers name
+  /// the computer to forget instead of taking the active one.
+  Future<void> _forget(String endpoint) async {
     _connectionVersion++;
-    final active = _connections.active;
     setState(() {
       _attempt = null;
       _fallback = null;
@@ -408,9 +413,13 @@ class _HomePageState extends State<HomePage> {
       _detail = '';
     });
     await _pipe.stop();
-    if (active == null) return;
-    final next = await _store.remove(_connections, active);
-    if (mounted) setState(() => _connections = next);
+    final next = await _store.remove(_connections, endpoint);
+    if (!mounted) return;
+    setState(() => _connections = next);
+    // A failed computer was removed, and the working one is still active.
+    // Go back to it, or the page has no way out.
+    final working = next.current;
+    if (working != null) await _connect(working.pairing, open: true);
   }
 
   @override
@@ -645,6 +654,7 @@ class _HomePageState extends State<HomePage> {
   List<Widget> _recoveryActions() {
     final fallback = _fallback;
     final attempt = _attempt;
+    final failed = _savedFor(attempt);
     final others = _connections.others().where(
       (saved) => saved.endpoint != fallback?.endpoint,
     );
@@ -671,11 +681,22 @@ class _HomePageState extends State<HomePage> {
           onPressed: _busy ? null : () => _open(saved.endpoint),
           child: Text('Switch to ${saved.label}'),
         ),
-      TextButton(
-        onPressed: _busy ? null : _forget,
-        child: const Text('Remove this computer'),
-      ),
+      if (failed != null)
+        TextButton(
+          onPressed: _busy ? null : () => _forget(failed.endpoint),
+          child: Text('Remove ${failed.label}'),
+        ),
     ];
+  }
+
+  /// The saved computer [attempt] reaches, or null for a link that was never
+  /// saved, such as a first scan that failed.
+  SavedConnection? _savedFor(Pairing? attempt) {
+    if (attempt == null) return null;
+    for (final saved in _connections.entries.values) {
+      if (saved.pairing.ticket == attempt.ticket) return saved;
+    }
+    return null;
   }
 
   Widget _errorView() {
