@@ -125,6 +125,13 @@ is denied, and its open connections close. The denial stays after a restart.
 Putting the key back into the config does not restore access. The phone must
 pair again with a new code.
 
+If a reload cannot save `connect-allow.txt` or `trust.json`, the reload fails and
+the server keeps its running settings. A key that only the new list adds is not
+admitted. A denial from the new list still holds in memory. The server remembers
+that its files lag memory, so the next reload writes them again. This applies
+to the same settings saved again, and to the previous settings saved back. The
+error names both failures when the rollback write also fails.
+
 A blank config file, zero length or only whitespace, is not an edit. Editors
 often write one for a moment during a save. It changes nothing: the running
 settings, the listener, the pipe, the saved list and the allowlist stay as they

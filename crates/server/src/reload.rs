@@ -77,7 +77,9 @@ impl Listeners {
         } else {
             next
         };
-        if next == previous.config {
+        // The same settings are a no-op only while the saved files match memory. After a
+        // failed save, saving them again, or the old ones, retries the write.
+        if next == previous.config && !app.sharing.lock().await.connect.unsynced() {
             return Ok(());
         }
         let rebind = next.server != previous.config.server;
@@ -541,6 +543,251 @@ mod tests {
         disabled.connect.allow = vec!["b".repeat(64)];
         sharing.reconfigure(&disabled, forward()).await.unwrap();
         assert!(!sharing.connect.running());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    const PIPE: &str = "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho endpointfixture\nexec sleep 40\n";
+
+    fn key(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+
+    /// A state folder with a working pipe and these configured keys.
+    fn bed(name: &str, allow: &[String]) -> (std::path::PathBuf, Config, Arc<crate::auth::Trust>) {
+        let root = std::env::temp_dir().join(format!("rct-{name}-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let identity = root.join("identity");
+        fs::write(&identity, "a".repeat(64)).unwrap();
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
+        let pipe = root.join("pipe");
+        script(&pipe, PIPE);
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = root.clone();
+        cfg.connect.pipe_path = pipe.to_string_lossy().into_owned();
+        cfg.connect.pipe_identity = identity;
+        cfg.connect.allow = allow.to_vec();
+        let trust = Arc::new(crate::auth::Trust::open(&root).unwrap());
+        (root, cfg, trust)
+    }
+
+    fn enroll(trust: &crate::auth::Trust, peer: &str) {
+        let mut next = trust.snapshot();
+        next.grant(peer);
+        trust.commit(next).unwrap();
+    }
+
+    /// A directory where a state file goes makes the atomic rename onto it fail,
+    /// for any user, root included. The file's earlier content is kept aside.
+    fn block(path: &Path) -> Option<String> {
+        let kept = fs::read_to_string(path).ok();
+        let _ = fs::remove_file(path);
+        fs::create_dir(path).unwrap();
+        kept
+    }
+
+    /// Remove the block and put the earlier content back, as a disk that recovered.
+    fn unblock(path: &Path, kept: Option<String>) {
+        fs::remove_dir(path).unwrap();
+        if let Some(kept) = kept {
+            fs::write(path, kept).unwrap();
+        }
+    }
+
+    fn allowlist(root: &Path) -> String {
+        fs::read_to_string(root.join("connect-allow.txt")).unwrap_or_default()
+    }
+
+    /// R01. A failed allowlist write leaves the added key out, and the same settings
+    /// saved again write it. A dropped key leaves the file on the retry too.
+    #[tokio::test]
+    async fn an_identical_reload_retries_a_failed_allowlist_write() {
+        let (root, cfg, trust) = bed("r01", &[key('a'), key('b')]);
+        let mut sharing = Sharing::new(Connect::new(&cfg, true, trust));
+        sharing.connect.reconcile_configured().unwrap();
+        sharing.reconfigure(&cfg, forward()).await.unwrap();
+        let path = root.join("connect-allow.txt");
+        fs::write(&path, format!("{}\n{}\n", key('a'), key('b'))).unwrap();
+
+        let mut next = cfg.clone();
+        next.connect.allow = vec![key('a'), key('c')];
+        let kept = block(&path);
+        assert!(sharing.reconfigure(&next, forward()).await.is_err());
+        // The added key is not admitted by settings that did not apply.
+        assert!(sharing.connect.runs_keys(&cfg.connect.allow));
+        unblock(&path, kept);
+
+        sharing.reconfigure(&next, forward()).await.unwrap();
+        assert!(sharing.connect.runs_keys(&next.connect.allow));
+        let allowed = allowlist(&root);
+        assert!(allowed.contains(&key('c')), "{allowed}");
+        assert!(!allowed.contains(&key('b')), "{allowed}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// R02 and R06. A failed trust save keeps the denial in memory. The same settings
+    /// saved again, after more failures, write the denial to disk.
+    #[tokio::test]
+    async fn an_identical_reload_retries_a_failed_trust_save() {
+        let peer = key('e');
+        let (root, cfg, trust) = bed("r02", std::slice::from_ref(&peer));
+        let mut sharing = Sharing::new(Connect::new(&cfg, true, trust.clone()));
+        sharing.connect.reconcile_configured().unwrap();
+        enroll(&trust, &peer);
+        let ledger = root.join("trust.json");
+
+        let mut next = cfg.clone();
+        next.connect.allow.clear();
+        let kept = block(&ledger);
+        for _ in 0..3 {
+            assert!(sharing.reconfigure(&next, forward()).await.is_err());
+            assert!(trust.revoked_peers().contains(&peer));
+            assert!(!allowlist(&root).contains(&peer));
+        }
+        unblock(&ledger, kept);
+
+        sharing.reconfigure(&next, forward()).await.unwrap();
+        let saved = fs::read_to_string(&ledger).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["revoked"], serde_json::json!([peer]), "{saved}");
+        assert_eq!(saved["devices"], serde_json::json!([]), "{saved}");
+        assert!(!allowlist(&root).contains(&peer));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// R03 and R05. The new pipe fails to start and the rollback write fails too. Both
+    /// failures are reported, the old pipe runs again, the added key is not admitted, and
+    /// the dropped enrolled key stays revoked. Restoring the old settings writes the file.
+    #[tokio::test]
+    async fn a_failed_restart_and_a_failed_rollback_are_both_reported() {
+        let peer = key('e');
+        let (root, cfg, trust) = bed("r03", &[peer.clone(), key('a')]);
+        let mut sharing = Sharing::new(Connect::new(&cfg, true, trust.clone()));
+        sharing.connect.reconcile_configured().unwrap();
+        sharing.connect.start().await.unwrap();
+        enroll(&trust, &peer);
+        let path = root.join("connect-allow.txt");
+
+        // The broken pipe blocks the allowlist when it runs, so the rollback write fails.
+        let broken = root.join("broken");
+        script(
+            &broken,
+            &format!(
+                "#!/bin/sh\nrm -f {0}\nmkdir -p {0}\nexit 1\n",
+                path.display()
+            ),
+        );
+        let mut bad = cfg.clone();
+        bad.connect.allow = vec![key('a'), key('d')];
+        bad.connect.pipe_path = broken.to_string_lossy().into_owned();
+        let error = sharing.reconfigure(&bad, forward()).await.unwrap_err();
+        assert!(error.contains("could not be restored"), "{error}");
+        assert!(sharing.connect.running(), "the old pipe did not restart");
+        assert_eq!(sharing.connect.forward_port(), forward().port());
+        assert!(sharing.connect.runs_keys(&cfg.connect.allow));
+        assert!(trust.revoked_peers().contains(&peer));
+        unblock(&path, None);
+
+        sharing.reconfigure(&cfg, forward()).await.unwrap();
+        let allowed = allowlist(&root);
+        assert!(allowed.contains(&key('a')), "{allowed}");
+        assert!(!allowed.contains(&key('d')), "{allowed}");
+        assert!(
+            !allowed.contains(&peer),
+            "a revoked key came back: {allowed}"
+        );
+        assert!(trust.revoked_peers().contains(&peer));
+        sharing.connect.stop().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// R07. A reload with the running settings writes nothing and keeps the pipe.
+    #[tokio::test]
+    async fn a_healthy_reload_with_the_same_settings_writes_nothing() {
+        let (root, cfg, trust) = bed("r07", &[key('a')]);
+        let mut sharing = Sharing::new(Connect::new(&cfg, true, trust));
+        sharing.connect.reconcile_configured().unwrap();
+        sharing.connect.start().await.unwrap();
+        let pid = sharing.connect.pipe_pid();
+        // Any write would now fail, so a passing reload proves that none happened.
+        block(&root.join("connect-allow.txt"));
+        block(&root.join("trust.json"));
+        sharing.reconfigure(&cfg, forward()).await.unwrap();
+        assert_eq!(sharing.connect.pipe_pid(), pid, "the pipe restarted");
+        sharing.connect.stop().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// R04 and R08 through the reload loop. A failed save leaves the old runtime. Saving
+    /// the old settings again is then not a no-op: it writes the allowlist, and the
+    /// device the failed settings dropped stays revoked.
+    #[tokio::test]
+    async fn restoring_the_old_settings_after_a_failed_save_repairs_the_allowlist() {
+        let root = std::env::temp_dir().join(format!("rct-r04-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("settings.toml");
+        let socket = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let args = Args::parse_from(["server", "--config", file.to_str().unwrap()]);
+        let peer = key('e');
+        let settings = |allow: &[String]| {
+            let keys: Vec<String> = allow.iter().map(|k| format!("\"{k}\"")).collect();
+            format!(
+                "version=1\n[agents]\nstate_dir = \"{}\"\n[server]\nport={port}\n[connect]\nallow = [{}]\n",
+                root.display(),
+                keys.join(", ")
+            )
+        };
+        let original = settings(&[peer.clone(), key('a')]);
+        fs::write(&file, &original).unwrap();
+        let cfg = load(&args).unwrap();
+        let trust = Arc::new(crate::auth::Trust::open(&cfg.agents.state_dir).unwrap());
+        let connect = Connect::new(&cfg, false, trust.clone());
+        connect.reconcile_configured().unwrap();
+        enroll(&trust, &peer);
+        let app = Arc::new(App {
+            runtime: watch::channel(Arc::new(Runtime {
+                config: cfg.clone(),
+                discovery: crate::Discovery::new(cfg.clone()),
+            }))
+            .0,
+            config_error: watch::channel(String::new()).0,
+            transcripts: Default::default(),
+            sharing: Mutex::new(Sharing::new(connect)),
+            stop: watch::channel(false).1,
+            trust: trust.clone(),
+            bound_port: std::sync::atomic::AtomicU16::new(0),
+            streams: Arc::new(tokio::sync::Semaphore::new(4)),
+            ticks: watch::channel(0u64).1,
+        });
+        let mut listeners = Listeners::start(socket, app.clone()).unwrap();
+        let path = root.join("connect-allow.txt");
+
+        fs::write(&file, settings(&[key('a'), key('c')])).unwrap();
+        let kept = block(&path);
+        assert!(listeners.apply(&args, &app).await.is_err());
+        assert_eq!(app.runtime.borrow().config, cfg);
+        assert!(trust.revoked_peers().contains(&peer));
+        unblock(&path, kept);
+
+        fs::write(&file, &original).unwrap();
+        listeners.apply(&args, &app).await.unwrap();
+        assert_eq!(app.runtime.borrow().config, cfg);
+        let allowed = allowlist(&root);
+        assert!(allowed.contains(&key('a')), "{allowed}");
+        assert!(!allowed.contains(&key('c')), "{allowed}");
+        assert!(
+            !allowed.contains(&peer),
+            "a revoked key came back: {allowed}"
+        );
+        assert!(trust.revoked_peers().contains(&peer));
+        assert!(
+            app.sharing
+                .lock()
+                .await
+                .connect
+                .runs_keys(&cfg.connect.allow)
+        );
+        drop(listeners);
         fs::remove_dir_all(root).unwrap();
     }
 }

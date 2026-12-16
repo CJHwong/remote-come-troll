@@ -293,6 +293,9 @@ pub struct Trust {
     /// Enrolled devices and revocations. A grant is saved before it counts.
     /// A denial counts at once, so a failed save still denies.
     ledger: Mutex<Ledger>,
+    /// True after a denial whose save failed. Disk then lags memory, so the next
+    /// reconcile saves even when it changes nothing. Changed only under `ledger`.
+    unsaved: std::sync::atomic::AtomicBool,
     state_dir: PathBuf,
     audit: Mutex<Audit>,
     attempts: Mutex<Attempts>,
@@ -462,6 +465,7 @@ impl Trust {
             sessions: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::channel(0).0,
             ledger: Mutex::new(ledger),
+            unsaved: Default::default(),
             state_dir: state_dir.to_owned(),
             audit: Mutex::new(Audit {
                 file,
@@ -685,6 +689,8 @@ impl Trust {
         let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
         next.save(&self.state_dir)?;
         *ledger = next;
+        // The saved state includes every earlier denial, so disk is current again.
+        self.mark_saved(true);
         drop(ledger);
         self.changed();
         Ok(())
@@ -723,10 +729,17 @@ impl Trust {
         ledger.revoked.insert(peer.into());
         self.drop_sessions(peer);
         let saved = ledger.save(&self.state_dir);
+        self.mark_saved(saved.is_ok());
         drop(ledger);
         self.changed();
         self.audit("owner", "device.revoke", "allow", peer);
         saved.map(|()| held)
+    }
+
+    /// Call with the ledger lock held, after a save attempt.
+    fn mark_saved(&self, saved: bool) {
+        self.unsaved
+            .store(!saved, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Record the configured keys and deny each enrolled key the config dropped.
@@ -742,8 +755,12 @@ impl Trust {
             self.drop_sessions(peer);
         }
         let changed = !dropped.is_empty() || before != ledger.configured;
-        let saved = if changed {
-            ledger.save(&self.state_dir)
+        // An earlier failed save is retried here, so the same settings saved again
+        // put a denial on disk instead of reporting success over a stale file.
+        let saved = if changed || self.unsaved.load(std::sync::atomic::Ordering::SeqCst) {
+            let saved = ledger.save(&self.state_dir);
+            self.mark_saved(saved.is_ok());
+            saved
         } else {
             Ok(())
         };
