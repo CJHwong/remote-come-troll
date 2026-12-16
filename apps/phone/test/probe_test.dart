@@ -38,4 +38,41 @@ void main() {
   test('cancelled startup skips the probe', () async {
     expect(await waitForPage(1, current: () => false), isFalse);
   });
+  test('health reports the server pid and protocol', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var protocol = 1;
+    server.listen((request) async {
+      request.response.write(
+        '{"ok":true,"service":"rc-troll","protocol":$protocol,"pid":4242}',
+      );
+      await request.response.close();
+    });
+    final health = await readHealth(server.port);
+    expect(health!.pid, 4242);
+    expect(health.compatible, isTrue);
+    protocol = 2;
+    expect((await readHealth(server.port))!.compatible, isFalse);
+    expect(await probePage(server.port), isFalse);
+  });
+  test(
+    'a device token is checked with a bearer request, not a session',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final seen = <String>[];
+      server.listen((request) async {
+        seen.add('${request.method} ${request.uri.path}');
+        final bearer = request.headers.value(HttpHeaders.authorizationHeader);
+        request.response.statusCode = bearer == 'Bearer good' ? 200 : 401;
+        await request.response.close();
+      });
+      expect(await checkDeviceToken(server.port, 'good'), 200);
+      expect(await checkDeviceToken(server.port, 'bad'), 401);
+      expect(seen, ['GET /api/session', 'GET /api/session']);
+      final port = server.port;
+      await server.close(force: true);
+      expect(await checkDeviceToken(port, 'good'), 0);
+    },
+  );
 }

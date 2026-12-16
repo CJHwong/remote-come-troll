@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,9 +7,18 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
+import 'connection_recovery.dart';
+import 'console_state.dart';
 import 'palette.dart';
 import 'probe.dart';
-import 'connection_recovery.dart';
+
+/// A saved computer the person can switch to from the console.
+class SavedTarget {
+  const SavedTarget(this.endpoint, this.label);
+
+  final String endpoint;
+  final String label;
+}
 
 class BrowserPage extends StatefulWidget {
   const BrowserPage({
@@ -16,16 +26,25 @@ class BrowserPage extends StatefulWidget {
     required this.port,
     required this.restart,
     required this.pairingUri,
-    this.token,
+    required this.token,
+    this.saved = const [],
+    this.refusal,
   });
 
   final int port;
   final Future<void> Function() restart;
   final String pairingUri;
 
-  /// The device token exchanged once for an HttpOnly cookie. Null before a
+  /// The stored device token for this computer. It is read on each use, so a
+  /// token replaced by a new pairing is the one the page gets. Null before a
   /// device is enrolled; the page then shows its authorization message.
-  final String? token;
+  final Future<String?> Function() token;
+
+  /// Other saved computers. Each one is a native way out of a broken page.
+  final List<SavedTarget> saved;
+
+  /// The pipe's last refusal of this phone, read when the server stops answering.
+  final Future<String?> Function()? refusal;
 
   @override
   State<BrowserPage> createState() => _BrowserPageState();
@@ -33,15 +52,51 @@ class BrowserPage extends StatefulWidget {
 
 class _BrowserPageState extends State<BrowserPage> {
   late final WebViewController _controller;
+  late final ConsoleSession _session = ConsoleSession(
+    token: widget.token,
+    authenticate: _authenticate,
+    refusal: widget.refusal,
+    trusted: _showsConsole,
+  )..addListener(_sessionChanged);
   bool _loading = true;
   String? _error;
 
-  Uri get _page {
-    final page = Uri.http('127.0.0.1:${widget.port}', '/', {'view': 'phone'});
-    final token = widget.token;
+  Uri get _origin =>
+      Uri.http('127.0.0.1:${widget.port}', '/', {'view': 'phone'});
+
+  /// The first load carries the token in the fragment, which never reaches
+  /// the server. The page removes it before the first paint.
+  Future<Uri> _page() async {
+    String? token;
+    try {
+      token = await widget.token();
+    } on Object {
+      token = null;
+    }
     return token == null
-        ? page
-        : page.replace(fragment: 'token=${Uri.encodeQueryComponent(token)}');
+        ? _origin
+        : _origin.replace(fragment: 'token=${Uri.encodeQueryComponent(token)}');
+  }
+
+  void _sessionChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<bool> _showsConsole() async {
+    final current = Uri.tryParse(await _controller.currentUrl() ?? '');
+    return current != null && _trusted(current);
+  }
+
+  /// Hand the token to the page's renewal function. Only the exact loopback
+  /// origin of this console may receive it.
+  Future<void> _authenticate(String token) async {
+    final current = Uri.tryParse(await _controller.currentUrl() ?? '');
+    if (current == null || !_trusted(current)) {
+      throw StateError('The console page is not loaded.');
+    }
+    await _controller.runJavaScript(
+      'window.rcTrollAuthenticate(${jsonEncode(token)});',
+    );
   }
 
   /// Only the exact loopback origin this page serves may keep WebView
@@ -99,7 +154,11 @@ class _BrowserPageState extends State<BrowserPage> {
       ..addJavaScriptChannel(
         'PhoneBridge',
         onMessageReceived: (message) {
-          if (message.message == 'connection') _showConnection();
+          if (message.message == 'connection') {
+            _showConnection();
+          } else {
+            unawaited(_session.message(message.message));
+          }
         },
       )
       ..setNavigationDelegate(
@@ -114,6 +173,7 @@ class _BrowserPageState extends State<BrowserPage> {
           onPageFinished: (_) {
             if (!mounted) return;
             setState(() => _loading = false);
+            _session.pageLoaded();
             unawaited(_installConnectionTrigger());
           },
           onWebResourceError: (error) {
@@ -153,8 +213,8 @@ class _BrowserPageState extends State<BrowserPage> {
     if (!mounted ||
         page == null ||
         page.scheme != 'http' ||
-        page.host != _page.host ||
-        page.port != _page.port) {
+        page.host != _origin.host ||
+        page.port != _origin.port) {
       return [];
     }
     try {
@@ -182,7 +242,7 @@ class _BrowserPageState extends State<BrowserPage> {
   Future<void> _open() async {
     try {
       await _controller.enableZoom(false);
-      await _controller.loadRequest(_page);
+      await _controller.loadRequest(await _page());
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -270,7 +330,13 @@ class _BrowserPageState extends State<BrowserPage> {
                   ],
                 ),
                 const SizedBox(height: 12),
+                row(label: 'Reconnect', onTap: () => closeAnd('reconnect')),
                 row(label: 'Scan a new code', onTap: () => closeAnd('scan')),
+                for (final target in widget.saved)
+                  row(
+                    label: 'Switch to ${target.label}',
+                    onTap: () => closeAnd('switch:${target.endpoint}'),
+                  ),
                 row(
                   label: 'Copy pairing link',
                   onTap: () async {
@@ -285,7 +351,7 @@ class _BrowserPageState extends State<BrowserPage> {
                   },
                 ),
                 row(
-                  label: 'Disconnect',
+                  label: 'Remove this computer',
                   color: Theme.of(page).colorScheme.error,
                   onTap: () => closeAnd('disconnect'),
                 ),
@@ -294,6 +360,82 @@ class _BrowserPageState extends State<BrowserPage> {
           ),
         );
       },
+    );
+  }
+
+  @override
+  void dispose() {
+    _session
+      ..removeListener(_sessionChanged)
+      ..dispose();
+    super.dispose();
+  }
+
+  /// Native controls for a console the page cannot fix by itself. They do
+  /// not depend on the page DOM, so they work whatever the WebView shows.
+  Widget _blocked() {
+    final (title, detail) = switch (_session.state) {
+      ConsoleState.revoked => (
+        'This phone is no longer authorized.',
+        refusalMessage(ConsoleState.revoked),
+      ),
+      ConsoleState.repairRequired => (
+        'Pair this phone again.',
+        'This phone has no working token for this computer. Scan a new pairing code.',
+      ),
+      ConsoleState.incompatibleVersion => (
+        'This app and the computer do not match.',
+        'Update the app or the computer so both use the same version.',
+      ),
+      _ => (
+        'The console session ended.',
+        'Tap Reconnect to sign in again with this phone\'s token.',
+      ),
+    };
+    final theme = Theme.of(context);
+    return Container(
+      color: cream.withValues(alpha: 0.96),
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(title, style: theme.textTheme.headlineSmall),
+          const SizedBox(height: 10),
+          Text(detail, style: theme.textTheme.bodyMedium),
+          const SizedBox(height: 20),
+          if (_session.state == ConsoleState.authExpired)
+            FilledButton(
+              onPressed: () => unawaited(_session.retry()),
+              child: const Text('Reconnect'),
+            )
+          else
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop('scan'),
+              child: const Text('Scan a new code'),
+            ),
+          if (_session.state == ConsoleState.authExpired)
+            OutlinedButton(
+              onPressed: () => Navigator.of(context).pop('scan'),
+              child: const Text('Scan a new code'),
+            ),
+          for (final target in widget.saved)
+            OutlinedButton(
+              onPressed: () =>
+                  Navigator.of(context).pop('switch:${target.endpoint}'),
+              child: Text('Return to ${target.label}'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop('reconnect'),
+            child: const Text('Restart the connection'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop('disconnect'),
+            child: const Text('Remove this computer'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -353,11 +495,18 @@ class _BrowserPageState extends State<BrowserPage> {
                         },
                         child: const Text('Try again'),
                       ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: _showConnection,
+                        child: const Text('Connection options'),
+                      ),
                     ],
                   ),
                 ),
+              if (blockingStates.contains(_session.state)) _blocked(),
               ConnectionRecovery(
-                probe: () => probePage(widget.port),
+                probe: () => readHealth(widget.port),
+                onHealth: _session.health,
                 restart: widget.restart,
                 reconnecting: 'Reconnecting…',
                 offline: 'Connection unavailable',

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
@@ -16,6 +17,13 @@ abstract class PipeTransport {
   /// The device token issued on enrollment, or null before the first accepted
   /// connection. The caller stores it in secure storage.
   Future<String?> enrolledToken();
+
+  /// The endpoint id a ticket names, as 64 hexadecimal characters, or null
+  /// when the ticket does not parse. Saved credentials are keyed by it.
+  Future<String?> endpointId(String ticket);
+
+  /// The computer's last refusal of this phone, or null when there is none.
+  Future<String?> refusal();
 }
 
 class TransportError implements Exception {
@@ -41,6 +49,8 @@ class DumbpipeTransport implements PipeTransport {
   _Stop? _stop;
   _DeviceKey? _deviceKey;
   _Token? _token;
+  _Endpoint? _endpoint;
+  _Token? _refusal;
   Future<String>? _identityInProgress;
   bool _running = false;
   int _generation = 0;
@@ -85,6 +95,60 @@ class DumbpipeTransport implements PipeTransport {
       'rct_pipe_device_key',
     );
     _token = library.lookupFunction<_TokenNative, _Token>('rct_pipe_token');
+    try {
+      _endpoint = library.lookupFunction<_EndpointNative, _Endpoint>(
+        'rct_ticket_endpoint',
+      );
+    } on ArgumentError {
+      // An older library lacks the symbol. endpointId reports it, so the
+      // saved pairing stays untouched instead of being dropped.
+      _endpoint = null;
+    }
+    try {
+      _refusal = library.lookupFunction<_TokenNative, _Token>(
+        'rct_pipe_refusal',
+      );
+    } on ArgumentError {
+      // An older library cannot report a refusal. The phone then shows the
+      // plain offline state, as before.
+      _refusal = null;
+    }
+  }
+
+  @override
+  Future<String?> refusal() async {
+    await _load();
+    final read = _refusal;
+    if (read == null) return null;
+    const length = 512;
+    final output = malloc<Uint8>(length);
+    try {
+      final count = read(output, length);
+      if (count <= 0) return null;
+      return utf8.decode(output.asTypedList(count), allowMalformed: true);
+    } finally {
+      malloc.free(output);
+    }
+  }
+
+  @override
+  Future<String?> endpointId(String ticketText) async {
+    await _load();
+    final endpoint = _endpoint;
+    if (endpoint == null) {
+      throw TransportError(
+        'The pipe library is too old to read a ticket. Update the app.',
+      );
+    }
+    final ticket = ticketText.toNativeUtf8();
+    final output = malloc<Uint8>(64);
+    try {
+      if (endpoint(ticket, output, 64) != 0) return null;
+      return String.fromCharCodes(output.asTypedList(64));
+    } finally {
+      malloc.free(output);
+      malloc.free(ticket);
+    }
   }
 
   @override
@@ -209,3 +273,5 @@ typedef _DeviceKeyNative = Int32 Function(Pointer<Utf8>, Pointer<Uint8>);
 typedef _DeviceKey = int Function(Pointer<Utf8>, Pointer<Uint8>);
 typedef _TokenNative = Int32 Function(Pointer<Uint8>, IntPtr);
 typedef _Token = int Function(Pointer<Uint8>, int);
+typedef _EndpointNative = Int32 Function(Pointer<Utf8>, Pointer<Uint8>, IntPtr);
+typedef _Endpoint = int Function(Pointer<Utf8>, Pointer<Uint8>, int);

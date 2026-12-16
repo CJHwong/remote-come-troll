@@ -2,7 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-/// Monitors an already open console. Recovery only operates on the transport.
+import 'probe.dart';
+
+/// Monitors an already open console. Recovery restarts only the transport.
+/// Each health answer goes to [onHealth], which owns the browser session.
 class ConnectionRecovery extends StatefulWidget {
   const ConnectionRecovery({
     super.key,
@@ -13,12 +16,14 @@ class ConnectionRecovery extends StatefulWidget {
     required this.retry,
     required this.leave,
     this.onLeave,
+    this.onHealth,
   });
 
-  final Future<bool> Function() probe;
+  final Future<Health?> Function() probe;
   final Future<void> Function() restart;
   final String reconnecting, offline, retry, leave;
   final VoidCallback? onLeave;
+  final Future<void> Function(Health?)? onHealth;
 
   @override
   State<ConnectionRecovery> createState() => _ConnectionRecoveryState();
@@ -67,8 +72,12 @@ class _ConnectionRecoveryState extends State<ConnectionRecovery>
     _checking = true;
     final generation = _generation;
     try {
-      final online = await widget.probe();
+      final health = await widget.probe();
       if (!mounted || generation != _generation) return;
+      await widget.onHealth?.call(health);
+      if (!mounted || generation != _generation) return;
+      // An incompatible server answers, but a new forward cannot fix it.
+      final online = health != null;
       final misses = online ? 0 : _misses + 1;
       if (_misses != misses) setState(() => _misses = misses);
       // Give a stalled radio time to recover before replacing the forward.
