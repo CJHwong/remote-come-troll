@@ -72,9 +72,12 @@ repos:
         language: system
         files: (\.rs|Cargo\.(toml|lock))$
         pass_filenames: false
+      # After the gate passes on a clean tree, the script posts the `native-local`
+      # status to the pushed commit. Branch protection requires that status, so a
+      # missing hosted macOS runner no longer blocks a merge.
       - id: unit-tests
         name: unit tests and a build
-        entry: bash scripts/test.sh
+        entry: bash scripts/local-check.sh native-local bash scripts/test.sh
         language: system
         pass_filenames: false
         stages: [pre-push]
