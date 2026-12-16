@@ -2,7 +2,7 @@ name: remote_come_troll_phone
 description: A phone shell for Remote Come Troll over dumbpipe.
 publish_to: 'none'
 
-version: 0.2.1+11
+version: 0.2.2+12
 
 environment:
   sdk: ^3.12.2
