@@ -7,16 +7,16 @@ pub(super) struct Layout<'a> {
     w: &'a Window,
     v: Retained<view::ListView>,
     m: MainThreadMarker,
+    region: Region,
 }
 const WIDTH: f64 = 530.;
 /// The top edge of the phone card, just below the Web Server card.
-const PHONE_CARD_TOP: f64 = 208.;
-/// The bottom edge of the QR code, which sits at y 251 and is 184 pt tall.
-const PHONE_QR_BOTTOM: f64 = 435.;
-/// Sets the phone card to run from its top edge down to `end`, with a small margin.
-fn size_phone_card(card: &NSBox, end: f64) {
-    card.setFrame(rect(0., PHONE_CARD_TOP, WIDTH, end - PHONE_CARD_TOP + 8.));
-}
+const PHONE_CARD_TOP: f64 = 274.;
+/// The QR code sits this far below the top of the phone card and is 184 pt tall.
+const QR_TOP: f64 = 43.;
+const QR_SIZE: f64 = 184.;
+/// The sidebar is fixed. The detail area grows with the window.
+const SIDEBAR: f64 = 194.;
 fn title(page: Page) -> &'static str {
     match page {
         General => "General",
@@ -56,7 +56,7 @@ fn build_label(build: &Value) -> String {
     };
     let short = hash.chars().take(8).collect::<String>();
     match build["version"].as_str() {
-        Some(version) => format!("v{version} · {short}"),
+        Some(version) => format!("v{version} ({short})"),
         None => format!("Build {short}"),
     }
 }
@@ -127,35 +127,354 @@ fn summary(data: &Value, name: &str) -> (&'static str, bool) {
             ("Quiet", true)
         };
     }
-    ("No events yet", false)
+    // An agent that has not run yet is idle, not unhealthy.
+    ("No events yet", true)
+}
+/// The reachability of one machine from its last check. `None` before any check.
+fn reachability(report: &MachineReport) -> Option<(&'static str, bool)> {
+    let checking = report.job.is_some();
+    Some(
+        match state::inspection(checking, report.failed, !report.data.is_null()) {
+            state::Inspection::Checking if report.job == Some(Job::Installing) => {
+                ("Updating…", true)
+            }
+            state::Inspection::Checking => ("Checking…", true),
+            state::Inspection::Fresh => ("Reachable", true),
+            state::Inspection::Cached => ("Last check failed", false),
+            state::Inspection::Failed => ("Not reachable", false),
+            state::Inspection::Unchecked => return None,
+        },
+    )
+}
+/// The overview lines of one machine card.
+fn machine_lines(report: &MachineReport) -> Vec<String> {
+    let data = &report.data;
+    if data.is_null() {
+        let line = if report.failed {
+            report.message.clone()
+        } else if report.job.is_some() {
+            "Reading agent profiles and tmux status…".to_owned()
+        } else {
+            "Not checked yet. Test Connection reads its status.".to_owned()
+        };
+        return vec![line];
+    }
+    let agent = |name| {
+        if data[name]["available"] == true {
+            summary(data, name).0
+        } else {
+            "Not found"
+        }
+    };
+    let recorder = if data["runtime"] == true {
+        "current"
+    } else {
+        "needs update"
+    };
+    let build = if data["updateAvailable"] == true {
+        format!(
+            "update to {} available",
+            build_label(&data["availableBuild"])
+        )
+    } else {
+        build_label(&data["installedBuild"])
+    };
+    let mut checked = data["checkedAt"]
+        .as_i64()
+        .map(|ts| format!("Last successful check at {}.", clock(ts)))
+        .unwrap_or_default();
+    if report.failed && !report.message.is_empty() {
+        checked = format!("{checked} {}", report.message);
+    }
+    let warnings = diagnosis::machine_findings(data).len() + diagnosis::direct_findings(data).len();
+    if warnings > 0 {
+        checked = format!(
+            "{checked} {warnings} warning{} in Diagnostics.",
+            if warnings == 1 { "" } else { "s" }
+        );
+    }
+    vec![
+        format!(
+            "Claude Code: {}. Codex: {}. tmux sidebar: {}.",
+            agent("claude"),
+            agent("codex"),
+            agent("tmux")
+        ),
+        format!("Recorder and stream helper: {recorder}. Build: {build}."),
+        checked.trim().to_owned(),
+    ]
+}
+/// The agent summary, for the harness.
+pub(super) fn summary_of(data: &Value, name: &str) -> (&'static str, bool) {
+    summary(data, name)
+}
+/// The text under the pairing area, from the server's state and expiry.
+fn pair_note(phone: &Value) -> String {
+    if phone["running"] != true {
+        return phone["error"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Start sharing to show a private pairing code. Anyone with the code can connect. Keep it private.")
+            .to_owned();
+    }
+    let remaining = state::remaining_seconds(
+        phone["pairExpires"].as_u64().unwrap_or_default(),
+        super::now() as u64,
+    );
+    let ttl = phone["pairTtlSeconds"].as_u64().unwrap_or_default();
+    state::pair_message(state::pair_state(phone), remaining, ttl)
+}
+
+/// One line of the health list in Diagnostics, with the action that repairs it.
+#[derive(Clone)]
+pub(super) struct Health {
+    name: &'static str,
+    detail: String,
+    ok: bool,
+    action: Option<(&'static str, Action)>,
+}
+impl Health {
+    fn new(
+        name: &'static str,
+        detail: impl Into<String>,
+        ok: bool,
+        action: Option<(&'static str, Action)>,
+    ) -> Self {
+        Self {
+            name,
+            detail: detail.into(),
+            ok,
+            action,
+        }
+    }
+}
+fn server_health(server: Option<&server::Snapshot>) -> Health {
+    use server::{Action as S, Status};
+    let Some(server) = server else {
+        return Health::new("Web server", "Not read yet.", true, None);
+    };
+    let address = &server.address;
+    let (detail, ok, action) = match server.status {
+        Status::Owned if !server.config_error.is_empty() => (
+            format!(
+                "Running at {address}. The last reload failed: {}",
+                server.config_error
+            ),
+            false,
+            Some(("Open TOML", Action::File)),
+        ),
+        Status::Owned => (format!("Running at {address}."), true, None),
+        Status::External => (
+            format!("An independent server runs at {address}."),
+            true,
+            None,
+        ),
+        Status::Off => (
+            "Stopped. Start it for the web console and phones.".to_owned(),
+            true,
+            Some(("Start Server", Action::Server(S::Start))),
+        ),
+        Status::Occupied => (
+            format!("Another program uses {address}."),
+            false,
+            Some(("Web & Phone", Action::Show(Phone))),
+        ),
+        Status::Unavailable => (
+            "Did not answer. Its state is unknown.".to_owned(),
+            false,
+            Some(("Check Again", Action::Server(S::Inspect))),
+        ),
+    };
+    Health::new("Web server", detail, ok, action)
+}
+fn forwarding_health(server: Option<&server::Snapshot>, phone: &Value) -> Health {
+    let open = Some(("Web & Phone", Action::Show(Phone)));
+    if server.map(|s| s.status) != Some(server::Status::Owned) {
+        return Health::new(
+            "Phone forwarding",
+            "Phone access needs this app’s server.",
+            true,
+            None,
+        );
+    }
+    if let Some(error) = phone["error"].as_str().filter(|e| !e.is_empty()) {
+        return Health::new("Phone forwarding", error, false, open);
+    }
+    let detail = if phone["running"] == true {
+        "Sharing is on."
+    } else {
+        "Sharing is off."
+    };
+    Health::new("Phone forwarding", detail, true, open)
+}
+fn auth_health(server: Option<&server::Snapshot>, devices: &[Value]) -> Health {
+    if server.map(|s| s.status) != Some(server::Status::Owned) {
+        return Health::new(
+            "Authentication",
+            "Device trust is read while this app’s server runs.",
+            true,
+            None,
+        );
+    }
+    Health::new(
+        "Authentication",
+        format!(
+            "{} enrolled, {} connected. Every API call needs a session.",
+            state::enrolled_count(devices),
+            state::connected_count(devices)
+        ),
+        true,
+        None,
+    )
+}
+fn config_health(
+    worker_error: Option<&str>,
+    server: Option<&server::Snapshot>,
+    editor_ok: bool,
+    differs: Vec<&'static str>,
+) -> Health {
+    let open = Some(("Open TOML", Action::File));
+    let server_error = server
+        .map(|s| s.config_error.as_str())
+        .filter(|e| !e.is_empty());
+    if let Some(error) = worker_error.or(server_error) {
+        return Health::new("Configuration", error, false, open);
+    }
+    if !editor_ok {
+        return Health::new("Configuration", "The file cannot be read.", false, open);
+    }
+    if !differs.is_empty() {
+        return Health::new(
+            "Configuration",
+            format!("Saved, not running yet: {}.", differs.join(", ")),
+            false,
+            None,
+        );
+    }
+    Health::new(
+        "Configuration",
+        "The saved file loads without errors.",
+        true,
+        open,
+    )
+}
+fn integration_health(data: &Value) -> Health {
+    let open = Some(("Integrations", Action::Show(Integrations)));
+    if data.is_null() {
+        return Health::new("Integrations", "This Mac is not checked yet.", true, open);
+    }
+    let agents = ["claude", "codex"]
+        .iter()
+        .filter(|name| data[**name]["available"] == true)
+        .map(|name| (title(Details(name)), summary(data, name)))
+        .collect::<Vec<_>>();
+    if agents.is_empty() {
+        return Health::new("Integrations", "No agent found on this Mac.", false, open);
+    }
+    let detail = agents
+        .iter()
+        .map(|(name, (status, _))| format!("{name}: {status}"))
+        .collect::<Vec<_>>()
+        .join(". ");
+    let ok = agents.iter().all(|(_, (_, ok))| *ok);
+    Health::new("Integrations", format!("{detail}."), ok, open)
+}
+/// The steps Guided Setup still needs. Done never marks them complete; only a
+/// check of this Mac does. Other machines and the phone stay optional.
+fn required_steps(data: &Value) -> Vec<String> {
+    if data.is_null() {
+        return vec!["Check this Mac. Open Diagnostics and choose Check Again.".into()];
+    }
+    let agents = ["claude", "codex"]
+        .into_iter()
+        .filter(|name| data[*name]["available"] == true)
+        .collect::<Vec<_>>();
+    if agents.is_empty() {
+        return vec!["Install Claude Code or Codex on this Mac.".into()];
+    }
+    let mut steps = agents
+        .into_iter()
+        .filter_map(|name| {
+            let (status, ok) = summary(data, name);
+            (!ok).then(|| format!("{}: {status}. Choose Set Up…", title(Details(name))))
+        })
+        .collect::<Vec<_>>();
+    if data["runtime"] != true {
+        steps.push("Update the recorder. Open Diagnostics.".into());
+    }
+    steps
 }
 impl<'a> Layout<'a> {
-    pub(super) fn render(c: &'a Controller, w: &'a Window) {
-        let m = c.mtm();
-        let v = view::ListView::make(m);
-        v.setFrame(rect(0., 0., 784., 572.));
-        let l = Self { c, w, v, m };
-        l.box_at(
-            rect(194., 0., 590., 572.),
-            &NSColor::windowBackgroundColor(),
-            0.,
-        );
-        l.sidebar();
-        let page = w.page.get();
-        l.label(title(page), 220., 23., 492., 20., true);
-        let body = Self {
+    fn on(c: &'a Controller, w: &'a Window, v: Retained<view::ListView>, region: Region) -> Self {
+        Self {
             c,
             w,
-            v: view::ListView::make(m),
-            m,
-        };
-        let scroll =
-            NSScrollView::initWithFrame(NSScrollView::alloc(m), rect(220., 68., 552., 451.));
+            v,
+            m: c.mtm(),
+            region,
+        }
+    }
+    /// Build the parts that stay while one page is shown: sidebar, title, scroll view
+    /// and footer. They follow the window size, so the window can grow.
+    pub(super) fn chrome(c: &'a Controller, w: &'a Window) {
+        let m = c.mtm();
+        let size = w
+            .window
+            .contentView()
+            .map(|v| v.frame().size)
+            .filter(|s| s.width >= MIN_SIZE.0 && s.height >= MIN_SIZE.1)
+            .unwrap_or(NSSize::new(MIN_SIZE.0, MIN_SIZE.1));
+        let (width, height) = (size.width, size.height);
+        let l = Self::on(c, w, view::ListView::make(m), Region::Chrome);
+        l.v.setFrame(rect(0., 0., width, height));
+        let grow = NSAutoresizingMaskOptions::ViewWidthSizable
+            | NSAutoresizingMaskOptions::ViewHeightSizable;
+        // The root is flipped, so a flexible minimum Y margin keeps a view on the bottom edge.
+        let bottom = NSAutoresizingMaskOptions::ViewMinYMargin;
+        l.v.setAutoresizingMask(grow);
+        l.box_at(
+            rect(SIDEBAR, 0., width - SIDEBAR, height),
+            &NSColor::windowBackgroundColor(),
+            0.,
+        )
+        .setAutoresizingMask(grow);
+        l.sidebar(height);
+        let page = w.page.get();
+        let title = l.label(title(page), 220., 23., 492., 20., true);
+        title.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        let scroll = NSScrollView::initWithFrame(
+            NSScrollView::alloc(m),
+            rect(220., 68., width - 232., height - 121.),
+        );
         scroll.setHasVerticalScroller(true);
         // A legacy scroller stays drawn, so a user can see that more rows follow below the fold.
         scroll.setScrollerStyle(NSScrollerStyle::Legacy);
         scroll.setAutohidesScrollers(false);
         scroll.setDrawsBackground(false);
+        scroll.setAutoresizingMask(grow);
+        l.v.addSubview(&scroll);
+        let footer = l.note("", 220., height - 50., width - 250., 46.);
+        footer.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | bottom);
+        let status = view::ListView::make(m);
+        status.setFrame(rect(16., height - 51., 170., 40.));
+        status.setAutoresizingMask(bottom);
+        l.v.addSubview(&status);
+        w.window.setContentView(Some(&l.v));
+        w.chrome.replace(Some(Chrome {
+            page,
+            scroll,
+            title,
+            footer,
+            status,
+        }));
+    }
+    /// Build a new page body inside the kept scroll view.
+    pub(super) fn body(c: &'a Controller, w: &'a Window) {
+        w.forget(&[Region::Body, Region::Live]);
+        w.fields.borrow_mut().clear();
+        w.live.replace(Live::default());
+        let body = Self::on(c, w, view::ListView::make(c.mtm()), Region::Body);
+        let page = w.page.get();
         let height = match page {
             General => body.general(),
             Machines => body.machines(),
@@ -166,28 +485,69 @@ impl<'a> Layout<'a> {
             Welcome => body.welcome(),
             Details(name) => body.details(name),
         };
-        body.v.setFrame(rect(0., 0., WIDTH, height.max(451.)));
-        scroll.setDocumentView(Some(&body.v));
-        l.v.addSubview(&scroll);
-        let message = w.message.borrow();
-        let status = if !message.is_empty() {
-            message.clone()
-        } else if page == Phone {
-            l.port_note().unwrap_or_default()
-        } else if page.uses_report() {
-            w.current().footer(&w.machine.borrow())
-        } else {
-            String::new()
+        let chrome = w.chrome.borrow();
+        let Some(chrome) = chrome.as_ref() else {
+            return;
         };
-        let config_error = c.state().config_error.borrow();
-        l.note(
-            config_error.as_deref().unwrap_or(&status),
-            220.,
-            522.,
-            534.,
-            46.,
-        );
-        w.window.setContentView(Some(&l.v));
+        let visible = chrome.scroll.contentSize().height;
+        body.v.setFrame(rect(0., 0., WIDTH, height.max(visible)));
+        chrome.scroll.setDocumentView(Some(&body.v));
+        chrome.title.setStringValue(&ns(title(page)));
+        w.body_builds.set(w.body_builds.get() + 1);
+    }
+    /// The server state in the sidebar and the footer note, set in place.
+    pub(super) fn status(c: &'a Controller, w: &'a Window) {
+        let chrome = w.chrome.borrow();
+        let Some(chrome) = chrome.as_ref() else {
+            return;
+        };
+        let footer = Self::footer_text(c, w);
+        chrome.footer.setStringValue(&ns(&footer));
+        chrome.footer.setToolTip(Some(&ns(&footer)));
+        for old in chrome.status.subviews().iter() {
+            old.removeFromSuperview();
+        }
+        let l = Self::on(c, w, chrome.status.clone(), Region::Chrome);
+        let server = c.state().server_view.borrow();
+        let Some(server) = server.as_ref() else {
+            l.label("Checking server…", 0., 0., 165., 12., false);
+            return;
+        };
+        let (label, ok) = match server.status {
+            server::Status::Owned => ("Server running", true),
+            server::Status::External => ("External server", true),
+            server::Status::Occupied => ("Port in use", false),
+            server::Status::Off => ("Server stopped", false),
+            server::Status::Unavailable => ("Server not responding", false),
+        };
+        l.indicator(label, ok, 0., 0., 165.);
+        l.label(&server.address, 0., 20., 166., 12., false);
+    }
+    pub(super) fn footer_for_check(c: &Controller, w: &Window) -> String {
+        Self::footer_text(c, w)
+    }
+    fn footer_text(c: &Controller, w: &Window) -> String {
+        if let Some(error) = c.state().config_error.borrow().as_ref() {
+            return error.clone();
+        }
+        let message = w.message.borrow();
+        if !message.is_empty() {
+            return message.clone();
+        }
+        if let Some(pending) = w.pending.borrow().as_ref() {
+            return pending.clone();
+        }
+        let page = w.page.get();
+        if page == Phone {
+            return Self::port_note(c, w).unwrap_or_default();
+        }
+        if page == Welcome {
+            return w.report("").footer("");
+        }
+        if page.uses_report() && page != Machines {
+            return w.current().footer(&w.machine.borrow());
+        }
+        String::new()
     }
     fn label(
         &self,
@@ -215,13 +575,19 @@ impl<'a> Layout<'a> {
         self.v.addSubview(&f);
         f
     }
-    fn note(&self, s: &str, x: f64, y: f64, width: f64, h: f64) {
+    fn note(&self, s: &str, x: f64, y: f64, width: f64, h: f64) -> Retained<NSTextField> {
         let f = NSTextField::wrappingLabelWithString(&ns(s), self.m);
         f.setFont(Some(&NSFont::systemFontOfSize(12.)));
         f.setTextColor(Some(&NSColor::secondaryLabelColor()));
         f.setToolTip(Some(&ns(s)));
         f.setFrame(rect(x, y, width, h));
         self.v.addSubview(&f);
+        f
+    }
+    /// A short orange note for a validation message or a conflict.
+    fn warning(&self, s: &str, x: f64, y: f64, width: f64) {
+        self.label(s, x, y, width, 11., false)
+            .setTextColor(Some(&NSColor::systemOrangeColor()));
     }
     fn box_at(&self, frame: NSRect, color: &NSColor, radius: f64) -> Retained<NSBox> {
         let b = NSBox::initWithFrame(NSBox::alloc(self.m), frame);
@@ -235,15 +601,18 @@ impl<'a> Layout<'a> {
         b
     }
     fn group(&self, y: f64, rows: usize) {
+        self.group_rows(y, rows, 66.);
+    }
+    fn group_rows(&self, y: f64, rows: usize, row_height: f64) {
         self.box_at(
-            rect(0., y, WIDTH, 66. * rows as f64),
+            rect(0., y, WIDTH, row_height * rows as f64),
             &NSColor::controlBackgroundColor(),
             12.,
         );
         for i in 1..rows {
             let b = NSBox::initWithFrame(
                 NSBox::alloc(self.m),
-                rect(13., y + i as f64 * 66., WIDTH - 26., 1.),
+                rect(13., y + i as f64 * row_height, WIDTH - 26., 1.),
             );
             b.setBoxType(NSBoxType::Separator);
             self.v.addSubview(&b);
@@ -258,7 +627,7 @@ impl<'a> Layout<'a> {
         self.v.addSubview(&v);
     }
     fn wire(&self, b: &NSControl, action: Action) {
-        b.setTag(self.w.tag(action));
+        b.setTag(self.w.tag(self.region, action));
         // SAFETY: The controller owns this window and implements settingAction: for NSControl.
         unsafe {
             b.setTarget(Some(self.c));
@@ -282,17 +651,25 @@ impl<'a> Layout<'a> {
         b.setTitle(&ns(s));
         b.setFont(Some(&NSFont::systemFontOfSize(12.)));
         b.setBezelStyle(NSBezelStyle::Push);
+        b.setToolTip(Some(&ns(s)));
         self.wire(&b, a);
         self.v.addSubview(&b);
         b
     }
+    /// A text field. Its baseline is the text it is drawn with.
     fn field(&self, key: &'static str, text: &str, label: &str, x: f64, y: f64, width: f64) {
         let f = NSTextField::textFieldWithString(&ns(text), self.m);
         f.setPlaceholderString(Some(&ns(label)));
         f.setAccessibilityLabel(Some(&ns(label)));
         f.setFrame(rect(x, y, width, 25.));
         self.v.addSubview(&f);
-        self.w.fields.borrow_mut().insert(key, f);
+        self.w.fields.borrow_mut().insert(
+            key,
+            Field {
+                control: f,
+                baseline: text.to_owned(),
+            },
+        );
     }
     fn row(&self, y: f64, s: &str, note: &str) {
         self.label(s, 14., y + 13., 360., 13., true);
@@ -310,13 +687,14 @@ impl<'a> Layout<'a> {
         self.wire(&b, a);
         self.v.addSubview(&b);
     }
-    fn sidebar(&self) {
+    fn sidebar(&self, height: f64) {
         let effect = NSVisualEffectView::initWithFrame(
             NSVisualEffectView::alloc(self.m),
-            rect(0., 0., 194., 572.),
+            rect(0., 0., SIDEBAR, height),
         );
         effect.setMaterial(NSVisualEffectMaterial::Sidebar);
         effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        effect.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         self.v.addSubview(&effect);
         let icon = NSImageView::initWithFrame(NSImageView::alloc(self.m), rect(12., 64., 36., 36.));
         let image = NSImage::initWithData(
@@ -351,20 +729,6 @@ impl<'a> Layout<'a> {
             button.setBordered(false);
             button.setTransparent(true);
         }
-        let server = self.c.state().server_view.borrow();
-        let Some(server) = server.as_ref() else {
-            self.label("Checking server…", 16., 521., 165., 12., false);
-            return;
-        };
-        let (label, ok) = match server.status {
-            server::Status::Owned => ("Server running", true),
-            server::Status::External => ("External server", true),
-            server::Status::Occupied => ("Port in use", false),
-            server::Status::Off => ("Server stopped", false),
-            server::Status::Unavailable => ("Server not responding", false),
-        };
-        self.indicator(label, ok, 16., 521., 165.);
-        self.label(&server.address, 16., 541., 166., 12., false);
     }
     fn indicator(&self, label: &str, ok: bool, x: f64, y: f64, width: f64) {
         let color = if ok {
@@ -377,77 +741,175 @@ impl<'a> Layout<'a> {
             .setTextColor(Some(&color));
     }
     fn general(&self) -> f64 {
-        let login = login::state();
-        self.group(4., 3);
+        let login = login::view(login::state());
+        let rows = if login.needs_approval { 3 } else { 2 };
+        self.group(4., rows);
+        self.toggle(4., "Open at Login", login.note, login.on, Action::Login);
+        let mut y = 70.;
+        if login.needs_approval {
+            self.row(
+                y,
+                "Approval Needed",
+                "macOS asks you to allow the login item.",
+            );
+            self.button(
+                "Open System Settings…",
+                311.,
+                y + 17.,
+                210.,
+                Action::LoginSettings,
+            );
+            y += 66.;
+        }
         self.toggle(
-            4.,
-            "Open at Login",
-            login::menu_title(login),
-            login::enabled(login),
-            Action::Login,
-        );
-        self.toggle(
-            70.,
-            "Remember Server State",
-            "Restore the previous on or off state at launch.",
-            !flag("forgetServer"),
-            Action::Flag("forgetServer"),
-        );
-        self.toggle(
-            136.,
+            y,
             "Show Attention Badge",
             "Count sessions that need you in the menu bar.",
             !flag("hideBadge"),
             Action::Flag("hideBadge"),
         );
-        self.group(231., 1);
-        self.row(
-            231.,
-            "Guided Setup",
-            "Detect agents and configure this Mac.",
-        );
-        self.button("Open Setup", 411., 248., 110., Action::Show(Welcome));
+        y += 66. + 29.;
+        self.group(y, 1);
+        let setup = if self.c.setup_flag("onboarded") {
+            "Completed. Open it again to review this Mac."
+        } else if self.c.setup_flag("setupDismissed") {
+            "Closed before Done. Open it to see the remaining steps."
+        } else {
+            "Detect agents and configure this Mac."
+        };
+        self.row(y, "Guided Setup", setup);
+        self.button("Open Setup", 411., y + 17., 110., Action::Show(Welcome));
         self.label(
             &format!("Remote Come Troll version {}", env!("CARGO_PKG_VERSION")),
             1.,
-            312.,
+            y + 81.,
             520.,
             12.,
             false,
         );
-        340.
+        y + 110.
     }
     fn machines(&self) -> f64 {
-        self.note("Use a host alias from ~/.ssh/config. Test checks the SSH connection and reads integration status without changing the other machine.",2.,3.,520.,50.);
-        self.field("alias", "", "SSH alias", 4., 58., 390.);
-        self.button("Add Machine", 399., 54., 128., Action::Add);
-        let machines = self.w.machines();
-        self.group(105., machines.len() + 1);
-        self.row(105., "This Mac", "Local sessions");
-        self.button("Manage", 431., 122., 90., Action::Test(String::new()));
-        let mut y = 171.;
-        for (name, host) in machines {
-            self.row(y, &name, &format!("SSH · {host}"));
-            self.button(
-                "Test & Manage",
-                298.,
-                y + 17.,
-                127.,
-                Action::Test(name.clone()),
-            );
-            let installing = self
-                .w
-                .reports
-                .borrow()
-                .get(&name)
-                .is_some_and(|r| r.job == Some(Job::Installing));
-            self.button("Remove", 427., y + 17., 94., Action::Remove(name))
-                .setEnabled(!installing);
-            y += 66.;
+        self.note("Choose a host alias from ~/.ssh/config, or type one. Test Connection checks SSH and reads status without changing the other machine.",2.,3.,520.,34.);
+        self.field("alias", "", "SSH alias", 4., 46., 250.);
+        let aliases = self.w.ssh_aliases();
+        let picker = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(self.m),
+            rect(259., 44., 136., 28.),
+            false,
+        );
+        picker.addItemWithTitle(&ns(if aliases.is_empty() {
+            "No SSH aliases"
+        } else {
+            "SSH aliases…"
+        }));
+        for alias in &aliases {
+            picker.addItemWithTitle(&ns(alias));
+        }
+        picker.setEnabled(!aliases.is_empty());
+        self.wire(&picker, Action::PickAlias);
+        self.v.addSubview(&picker);
+        self.button("Add Machine", 399., 42., 128., Action::Add);
+        let mut y = self.machine_card("", "This Mac", "", 88.);
+        for (name, ssh) in self.w.machines() {
+            y = self.machine_card(&name, &name, &ssh, y + 10.);
         }
         y + 12.
     }
+    /// One machine: identity, reachability, agents, sidebar, recorder, build and warnings,
+    /// all from the last report, with actions that stay on this page.
+    fn machine_card(&self, key: &str, name: &str, ssh: &str, y: f64) -> f64 {
+        const HEIGHT: f64 = 150.;
+        let report = self.w.report(key);
+        let data = &report.data;
+        self.box_at(
+            rect(0., y, WIDTH, HEIGHT),
+            &NSColor::controlBackgroundColor(),
+            12.,
+        );
+        self.label(name, 14., y + 12., 300., 13., true);
+        let route = if key.is_empty() {
+            "Local sessions".to_owned()
+        } else {
+            format!("SSH: {ssh}")
+        };
+        self.label(&route, 14., y + 32., 300., 12., false);
+        if let Some((text, ok)) = reachability(&report) {
+            self.indicator(text, ok, 330., y + 14., 186.);
+        }
+        for (i, line) in machine_lines(&report).iter().enumerate() {
+            self.label(line, 14., y + 54. + 18. * i as f64, 502., 12., false);
+        }
+        let idle = report.job.is_none();
+        // A check can be outrun: its token makes a late result harmless. An install cannot.
+        let editable = report.job != Some(Job::Installing);
+        let ready = report.can_install();
+        let key = key.to_owned();
+        self.button_sized(
+            "Test Connection",
+            12.,
+            y + 112.,
+            124.,
+            28.,
+            Action::Test(key.clone()),
+        )
+        .setEnabled(idle);
+        self.button_sized(
+            "Integrations…",
+            138.,
+            y + 112.,
+            104.,
+            28.,
+            Action::Manage(key.clone()),
+        );
+        // Buttons run left to right, so an optional one never covers its neighbor.
+        let mut x = 244.;
+        let mut next = |width: f64| {
+            let at = x;
+            x += width + 2.;
+            at
+        };
+        if !key.is_empty() {
+            self.button_sized(
+                "Edit…",
+                next(64.),
+                y + 112.,
+                64.,
+                28.,
+                Action::Edit(key.clone()),
+            )
+            .setEnabled(idle);
+        }
+        self.button_sized(
+            "Repair…",
+            next(74.),
+            y + 112.,
+            74.,
+            28.,
+            Action::MachineInstall(key.clone(), "repair"),
+        )
+        .setEnabled(ready);
+        if data["updateAvailable"] == true {
+            self.button_sized(
+                "Update",
+                next(66.),
+                y + 112.,
+                66.,
+                28.,
+                Action::MachineInstall(key.clone(), "update"),
+            )
+            .setEnabled(ready);
+        }
+        if !key.is_empty() {
+            self.button_sized("Remove", next(66.), y + 112., 66., 28., Action::Remove(key))
+                .setEnabled(editable);
+        }
+        y + HEIGHT
+    }
     fn picker(&self) {
+        self.picker_at(1.);
+    }
+    fn picker_at(&self, y: f64) {
         // Each choice carries the configured name, the identity of the machine.
         let mut machines = vec![("This Mac".to_owned(), String::new())];
         machines.extend(
@@ -463,7 +925,7 @@ impl<'a> Layout<'a> {
         if machines.len() <= 3 {
             let b = NSSegmentedControl::initWithFrame(
                 NSSegmentedControl::alloc(self.m),
-                rect(1., 1., 527., 32.),
+                rect(1., y, 527., 32.),
             );
             b.setSegmentCount(machines.len() as isize);
             for (i, (name, _)) in machines.iter().enumerate() {
@@ -488,7 +950,7 @@ impl<'a> Layout<'a> {
         } else {
             let b = NSPopUpButton::initWithFrame_pullsDown(
                 NSPopUpButton::alloc(self.m),
-                rect(1., 1., 527., 32.),
+                rect(1., y, 527., 32.),
                 false,
             );
             for (name, _) in machines {
@@ -514,9 +976,9 @@ impl<'a> Layout<'a> {
         let available = build_label(&data["availableBuild"]);
         let update = data["updateAvailable"] == true;
         let (status, ok) = diagnosis::build_status(data);
-        self.label(&format!("Installed · {installed}"), 3., y, 372., 13., true);
+        self.label(&format!("Installed: {installed}"), 3., y, 372., 13., true);
         let note = if update {
-            format!("Available · {available}")
+            format!("Available: {available}")
         } else if ok {
             "Matches this app".into()
         } else {
@@ -561,7 +1023,7 @@ impl<'a> Layout<'a> {
                 self.label(title(Details(name)), 58., y + 13., 240., 14., true);
                 let detail = if name == "tmux" {
                     format!(
-                        "{} shared renderer{} · {} windows",
+                        "{} shared renderer{}, {} windows",
                         data[name]["renderers"],
                         if data[name]["renderers"] == 1 {
                             ""
@@ -579,7 +1041,7 @@ impl<'a> Layout<'a> {
                         })
                         .unwrap_or_else(|| "No recent event".into());
                     format!(
-                        "{last} · {} profile{}",
+                        "{last}, {} profile{}",
                         profiles(data, name).len(),
                         if profiles(data, name).len() == 1 {
                             ""
@@ -643,7 +1105,7 @@ impl<'a> Layout<'a> {
                 y,
                 "Shared renderer",
                 &format!(
-                    "{} active · {} windows",
+                    "{} active, {} windows",
                     d[name]["renderers"],
                     d[name]["windows"].as_u64().unwrap_or_default()
                 ),
@@ -704,7 +1166,7 @@ impl<'a> Layout<'a> {
                     row["profile"].as_str().unwrap_or("Profile"),
                     row["error"]
                         .as_str()
-                        .unwrap_or(&format!("{enabled} · {version} · {source}{review}")),
+                        .unwrap_or(&format!("{enabled}, version {version}, {source}{review}")),
                 );
                 y += 66.;
             }
@@ -779,7 +1241,7 @@ impl<'a> Layout<'a> {
                     .rev()
                     .collect::<String>();
                 self.label(
-                    &format!("{pane} · {profile} · {id}"),
+                    &format!("{pane} ({profile}, session {id})"),
                     14.,
                     y + 12.,
                     348.,
@@ -804,8 +1266,161 @@ impl<'a> Layout<'a> {
         }
         y
     }
+    /// One line per part of the system, from data the app already holds.
+    fn health(c: &Controller, w: &Window) -> Vec<Health> {
+        let server = c.state().server_view.borrow().clone();
+        let phone = w.phone.borrow().clone();
+        let devices = phone["devices"].as_array().cloned().unwrap_or_default();
+        let mut rows = vec![server_health(server.as_ref())];
+        rows.push(forwarding_health(server.as_ref(), &phone));
+        rows.push(auth_health(server.as_ref(), &devices));
+        let worker_error = c.state().config_error.borrow().clone();
+        let editor_ok = w.editor.borrow().is_some();
+        rows.push(config_health(
+            worker_error.as_deref(),
+            server.as_ref(),
+            editor_ok,
+            Self::saved_differs(w, server.as_ref()),
+        ));
+        let machines = w.machines();
+        let failed = machines
+            .iter()
+            .filter(|(name, _)| w.report(name).failed)
+            .count();
+        rows.push(Health::new(
+            "Machines",
+            format!(
+                "{} configured, {failed} failed the last check.",
+                machines.len()
+            ),
+            failed == 0,
+            Some(("Machines", Action::Show(Machines))),
+        ));
+        rows.push(integration_health(&w.report("").data));
+        let (sessions, attention) = c.state().snapshot.borrow().as_ref().map_or((0, 0), |s| {
+            (s.groups.iter().map(|g| g.rows.len()).sum(), s.attention)
+        });
+        rows.push(Health::new(
+            "Sessions",
+            format!("{sessions} sessions listed, {attention} need you."),
+            true,
+            None,
+        ));
+        rows
+    }
+    /// The saved fields that the running listener does not use yet.
+    fn saved_differs(w: &Window, server: Option<&server::Snapshot>) -> Vec<&'static str> {
+        let editor = w.editor.borrow();
+        let (Some(editor), Some(running)) =
+            (editor.as_ref(), server.and_then(|s| s.running.as_ref()))
+        else {
+            return Vec::new();
+        };
+        let saved = &editor.config;
+        let mut names = Vec::new();
+        if saved.server.port != running.port {
+            names.push("port");
+        }
+        if saved.agents.discovery_ttl != running.discovery {
+            names.push("discovery interval");
+        }
+        if saved.agents.transcript_idle_interval != running.idle {
+            names.push("idle interval");
+        }
+        if saved.safety.refuse_on_prompt != running.refuse {
+            names.push("prompt protection");
+        }
+        if saved.safety.extra_roots != running.extra_roots {
+            names.push("file preview folders");
+        }
+        names
+    }
+    /// The text that Copy Diagnostic Report puts on the pasteboard, before redaction.
+    /// It holds status only, never transcript text.
+    pub(super) fn report_text(c: &Controller, w: &Window) -> String {
+        let mut lines = vec![format!(
+            "Remote Come Troll {} diagnostic report",
+            env!("CARGO_PKG_VERSION")
+        )];
+        for row in Self::health(c, w) {
+            let mark = if row.ok { "ok" } else { "attention" };
+            lines.push(format!("{}: {} ({mark})", row.name, row.detail));
+        }
+        if let Some(running) = c
+            .state()
+            .server_view
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.running.clone())
+        {
+            lines.push(format!(
+                "Running settings: port {}, discovery {}s, idle {}s, prompt protection {}.",
+                running.port,
+                running.discovery,
+                running.idle,
+                if running.refuse { "on" } else { "off" }
+            ));
+        }
+        let mut machines = vec![(String::new(), "This Mac".to_owned())];
+        machines.extend(
+            w.machines()
+                .into_iter()
+                .map(|(name, _)| (name.clone(), name)),
+        );
+        for (key, name) in machines {
+            let report = w.report(&key);
+            let state = reachability(&report).map_or("Not checked", |(text, _)| text);
+            lines.push(format!("Machine {name}: {state}."));
+            for line in machine_lines(&report) {
+                lines.push(format!("  {line}"));
+            }
+            for finding in diagnosis::machine_findings(&report.data) {
+                lines.push(format!("  {}", finding.text()));
+            }
+        }
+        let home = std::env::var("HOME").unwrap_or_default();
+        let text = lines.join("\n");
+        if home.len() > 1 {
+            text.replace(&home, "~")
+        } else {
+            text
+        }
+    }
     fn diagnostics(&self) -> f64 {
-        self.picker();
+        let rows = Self::health(self.c, self.w);
+        self.label("This Mac and its server", 1., 0., 300., 14., true);
+        self.group_rows(24., rows.len(), 48.);
+        for (i, row) in rows.iter().enumerate() {
+            let y = 24. + 48. * i as f64;
+            self.label(row.name, 14., y + 7., 130., 13., true);
+            self.label(&row.detail, 14., y + 26., 300., 11., false);
+            self.indicator(
+                if row.ok { "OK" } else { "Attention" },
+                row.ok,
+                330.,
+                y + 15.,
+                92.,
+            );
+            if let Some((label, action)) = row.action.clone() {
+                self.button_sized(label, 424., y + 10., 96., 28., action);
+            }
+        }
+        let mut y = 24. + 48. * rows.len() as f64 + 10.;
+        self.button("Copy Diagnostic Report", 0., y, 196., Action::CopyReport);
+        self.note(
+            "Copies status only. Tokens, keys, pairing codes and transcript text are left out.",
+            204.,
+            y + 2.,
+            320.,
+            30.,
+        );
+        y += 52.;
+        self.label("Machine components", 1., y, 300., 14., true);
+        y += 24.;
+        self.machine_diagnostics(y)
+    }
+    fn machine_diagnostics(&self, o: f64) -> f64 {
+        self.picker_at(o);
         let report = self.w.current();
         let d = &report.data;
         if d.is_null() {
@@ -815,33 +1430,39 @@ impl<'a> Layout<'a> {
                 state::Inspection::Failed => report.message.clone(),
                 _ => "Not checked yet. Choose Check Again.".to_owned(),
             };
-            self.note(&text, 2., 65., 520., 48.);
-            self.refresh_button(&report, 120.);
-            return 180.;
+            self.note(&text, 2., o + 45., 520., 48.);
+            self.refresh_button(&report, o + 100.);
+            return o + 160.;
         }
-        self.build_row(&report, 57.);
-        self.group(108., 3);
-        for (i, (key, label, hint)) in [
+        self.build_row(&report, o + 45.);
+        self.group(o + 96., 3);
+        for (i, (key, label, hint, component, verb)) in [
             (
                 "runtime",
                 "Recorder and SSH stream",
                 "Collects events for this machine",
+                "runtime",
+                "Update",
             ),
             (
                 "marketplace",
                 "Plugin marketplace",
                 "Bundled Claude Code and Codex hooks",
+                "repair",
+                "Repair…",
             ),
             (
                 "tmux",
                 "Shared tmux sidebar",
                 "Keeps existing terminal panes open",
+                "tmux",
+                "Restart…",
             ),
         ]
         .iter()
         .enumerate()
         {
-            let y = 108. + i as f64 * 66.;
+            let y = o + 96. + i as f64 * 66.;
             let absent = *key == "tmux" && d["tmux"]["installed"] != true;
             let ok = if *key == "tmux" {
                 d["tmux"]["current"] == true
@@ -858,23 +1479,35 @@ impl<'a> Layout<'a> {
                     "Needs update"
                 },
                 ok || absent,
-                389.,
+                300.,
                 y + 24.,
-                137.,
+                110.,
             );
+            if !absent {
+                self.button_sized(
+                    verb,
+                    420.,
+                    y + 19.,
+                    98.,
+                    28.,
+                    Action::Install(component, false),
+                )
+                .setEnabled(report.can_install());
+            }
         }
-        self.button("Agents", 0., 319., 87., Action::Show(Integrations));
-        self.button("Local Logs", 90., 319., 112., Action::Logs);
-        self.refresh_button(&report, 319.);
+        let y = o + 307.;
+        self.button("Agents", 0., y, 87., Action::Show(Integrations));
+        self.button("Local Logs", 90., y, 112., Action::Logs);
+        self.refresh_button(&report, y);
         self.button(
-            "Repair Components",
+            "Repair Machine…",
             207.,
-            319.,
+            y,
             194.,
             Action::Install("repair", false),
         )
         .setEnabled(report.can_install());
-        let mut y = 364.;
+        let mut y = y + 45.;
         let mut findings = diagnosis::machine_findings(d);
         for agent in ["codex", "claude"] {
             let (status, ok) = summary(d, agent);
@@ -882,12 +1515,12 @@ impl<'a> Layout<'a> {
                 findings.push(diagnosis::Finding::new(
                     format!("{} needs attention.", title(Details(agent))),
                     &format!("Status: {status}."),
-                    "Choose Manage for this machine in Machines to see each profile.",
+                    "Choose Integrations for this machine in Machines to see each profile.",
                 ));
             }
         }
         if findings.is_empty() {
-            self.note("No compatibility issues detected. Repair preserves agent approvals and personal settings.", 2., y, 521., 48.);
+            self.note("No compatibility issues detected. Repair Machine works on the whole machine and keeps agent approvals and personal settings.", 2., y, 521., 48.);
             y += 49.;
         }
         for finding in &findings {
@@ -897,32 +1530,52 @@ impl<'a> Layout<'a> {
         y + 8.
     }
     fn welcome(&self) -> f64 {
-        self.note("Choose the agents you use on this Mac. You can return to Guided Setup in General at any time.",2.,1.,515.,48.);
-        let report = self.w.current();
+        self.note("Choose the agents you use on this Mac. You can return to Guided Setup in General at any time.",2.,1.,515.,32.);
+        let report = self.w.report("");
         let d = &report.data;
-        self.group(59., 3);
+        self.group(40., 3);
         for (i, name) in ["claude", "codex", "tmux"].iter().enumerate() {
-            let y = 59. + 66. * i as f64;
+            let y = 40. + 66. * i as f64;
             let available = d[name]["available"] == true;
+            let optional = if *name == "tmux" { " Optional." } else { "" };
             self.row(
                 y,
                 title(Details(name)),
-                if report.job.is_some() && d.is_null() {
-                    "Checking this Mac…"
+                &if report.job.is_some() && d.is_null() {
+                    "Checking this Mac…".to_owned()
                 } else if available {
-                    summary(d, name).0
+                    format!("{}.{optional}", summary(d, name).0)
                 } else {
-                    "Command-line tool not detected"
+                    format!("Command-line tool not detected.{optional}")
                 },
             );
-            self.button("Set Up…", 429., y + 17., 92., Action::Show(Details(name)))
+            self.button("Set Up…", 429., y + 17., 92., Action::SetUp(name))
                 .setEnabled(available);
         }
-        self.note("To include another machine, add its SSH alias in Machines. Web and phone access are optional.",1.,276.,510.,44.);
-        self.button("Add a Machine…", 1., 342., 150., Action::Show(Machines));
-        self.button("Web & Phone…", 158., 342., 144., Action::Show(Phone));
-        self.button("Done", 435., 342., 90., Action::Finish);
-        400.
+        let mut y = 248.;
+        let steps = if report.job.is_some() && d.is_null() {
+            vec!["Checking this Mac…".to_owned()]
+        } else {
+            required_steps(d)
+        };
+        let heading = if steps.is_empty() {
+            "Every required step is done."
+        } else {
+            "Remaining required steps"
+        };
+        self.label(heading, 1., y, 400., 13., true);
+        y += 22.;
+        for step in &steps {
+            self.label(&format!("• {step}"), 8., y, 512., 12., false);
+            y += 20.;
+        }
+        y += 8.;
+        self.note("Optional: add another machine in Machines, and turn on web and phone access in Web & Phone.",1.,y,510.,32.);
+        y += 42.;
+        self.button("Add a Machine…", 1., y, 150., Action::Show(Machines));
+        self.button("Web & Phone…", 158., y, 144., Action::Show(Phone));
+        self.button("Done", 435., y, 90., Action::Finish);
+        y + 50.
     }
     fn advanced(&self) -> f64 {
         let ed = self.w.editor.borrow();
@@ -930,44 +1583,84 @@ impl<'a> Layout<'a> {
             self.button("Open Configuration File", 0., 12., 210., Action::File);
             return 200.;
         };
+        let running = self
+            .c
+            .state()
+            .server_view
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.running.clone());
         self.group(3., 3);
         let defaults = rc_troll_config::Config::default().agents;
-        self.row(
-            3.,
-            "Agent Discovery",
-            &format!(
-                "Seconds between discovery checks. Default {}. Minimum 0.1.",
-                defaults.discovery_ttl
+        let config = &ed.config;
+        for (key, y, name, label, default, minimum, saved, live) in [
+            (
+                "discovery",
+                3.,
+                "Agent Discovery",
+                "Discovery interval",
+                defaults.discovery_ttl,
+                0.1,
+                config.agents.discovery_ttl,
+                running.as_ref().map(|r| r.discovery),
             ),
-        );
-        self.field(
-            "discovery",
-            &ed.config.agents.discovery_ttl.to_string(),
-            "Discovery interval",
-            415.,
-            23.,
-            96.,
-        );
-        self.row(
-            69.,
-            "Idle Transcript Check",
-            &format!(
-                "Seconds between idle checks. Default {}. Minimum 0.5.",
-                defaults.transcript_idle_interval
+            (
+                "idle",
+                69.,
+                "Idle Transcript Check",
+                "Idle interval",
+                defaults.transcript_idle_interval,
+                0.5,
+                config.agents.transcript_idle_interval,
+                running.as_ref().map(|r| r.idle),
             ),
-        );
-        self.field(
-            "idle",
-            &ed.config.agents.transcript_idle_interval.to_string(),
-            "Idle interval",
-            415.,
-            89.,
-            96.,
-        );
+        ] {
+            let effective = live
+                .filter(|value| *value != saved)
+                .map(|value| format!(" The server runs {value}."))
+                .unwrap_or_default();
+            self.label(name, 14., y + 13., 300., 13., true);
+            self.field(
+                key,
+                &field_value(config, key).unwrap_or_default(),
+                label,
+                415.,
+                y + 20.,
+                96.,
+            );
+            let error = self.w.field_errors.borrow().get(key).cloned();
+            let conflict = self.w.conflicts.borrow().get(key).cloned();
+            if let Some(error) = error {
+                self.warning(&error, 14., y + 35., 300.);
+            } else if let Some(file) = conflict {
+                self.warning(
+                    &format!("The file now says {file}. Apply keeps yours."),
+                    14.,
+                    y + 35.,
+                    300.,
+                );
+                self.button_sized("Revert", 330., y + 19., 80., 28., Action::Revert(key));
+            } else {
+                self.label(
+                    &format!("Seconds. Default {default}. Minimum {minimum}.{effective}"),
+                    14.,
+                    y + 34.,
+                    398.,
+                    12.,
+                    false,
+                );
+            }
+        }
+        let protection = match running.as_ref().map(|r| r.refuse) {
+            Some(live) if live != self.w.refuse.get() => {
+                "Refuse remote input during a pending prompt. Saves now. The server has not applied it yet."
+            }
+            _ => "Refuse remote input during a pending prompt. Saves now.",
+        };
         self.toggle(
             135.,
             "Protect Confirmation Prompts",
-            "Refuse remote input during a pending prompt. Saves now.",
+            protection,
             self.w.refuse.get(),
             Action::Protect,
         );
@@ -979,18 +1672,28 @@ impl<'a> Layout<'a> {
             Action::RestoreAdvancedDefaults,
         );
         self.button("Apply Changes", 388., 214., 140., Action::SaveAdvanced);
-        self.group(274., 2);
-        self.row(274., "Configuration File", &ed.path().display().to_string());
-        self.button("Open TOML", 403., 291., 118., Action::File);
-        self.row(340., "Logs", "Recorder and server logs on this Mac.");
-        self.button("Open Logs", 403., 357., 118., Action::Logs);
+        self.group_rows(262., 1, 86.);
+        self.label("File Previews", 14., 275., 300., 13., true);
+        let mut previews = state::preview_text(&config.safety);
+        if running
+            .as_ref()
+            .is_some_and(|r| r.extra_roots != config.safety.extra_roots)
+        {
+            previews.push_str(" The server still uses the previous folders.");
+        }
+        self.note(&previews, 14., 296., 500., 48.);
+        self.group(360., 2);
+        self.row(360., "Configuration File", &ed.path().display().to_string());
+        self.button("Open TOML", 403., 377., 118., Action::File);
+        self.row(426., "Logs", "Recorder and server logs on this Mac.");
+        self.button("Open Logs", 403., 443., 118., Action::Logs);
         // Rotating removes the pipe identity file, so the address changes. Phones need a new code.
-        self.group(406., 1);
-        self.label("Endpoint Identity", 14., 419., 360., 13., true);
+        self.group(492., 1);
+        self.label("Endpoint Identity", 14., 505., 360., 13., true);
         self.note(
             "Changes the address and disconnects clients. Phones scan a new code. Use only if a key may be exposed.",
             14.,
-            440.,
+            526.,
             360.,
             30.,
         );
@@ -1004,19 +1707,19 @@ impl<'a> Layout<'a> {
         self.button(
             "Rotate Address…",
             380.,
-            423.,
+            509.,
             140.,
             Action::Server(server::Action::Phone(PhoneAction::Rotate)),
         )
         .setEnabled(owned);
-        490.
+        576.
     }
     fn phone(&self) -> f64 {
         use server::{Action as S, Status};
         let ed = self.w.editor.borrow();
         let Some(ed) = ed.as_ref() else { return 0. };
-        let server = self.c.state().server_view.borrow();
-        let Some(server) = server.as_ref() else {
+        let server = self.c.state().server_view.borrow().clone();
+        let Some(server) = server else {
             self.note("Checking the web server…", 2., 8., 514., 36.);
             return 50.;
         };
@@ -1034,10 +1737,18 @@ impl<'a> Layout<'a> {
             return 110.;
         }
         let owned = state == Status::Owned;
-        self.group(3., 3);
-        self.row(3., "Web Server", &server.address);
-        if owned {
-            self.button("Open Console", 263., 20., 130., Action::Server(S::Open));
+        let idle = self.w.pending.borrow().is_none();
+        self.group(3., 4);
+        let address = match state {
+            Status::External => format!("Independent server at {}", server.address),
+            Status::Occupied => format!("Another program uses {}", server.address),
+            _ => server.address.clone(),
+        };
+        self.row(3., "Web Server", &address);
+        if owned || (state == Status::External && server.console.is_none()) {
+            let x = if owned { 263. } else { 390. };
+            self.button("Open Console", x, 20., 130., Action::Server(S::Open))
+                .setEnabled(idle);
         }
         if owned || state == Status::Off {
             self.button(
@@ -1046,18 +1757,35 @@ impl<'a> Layout<'a> {
                 20.,
                 122.,
                 Action::Server(if owned { S::Stop } else { S::Start }),
-            );
-        } else if state == Status::External {
-            self.button("Open Console", 392., 20., 130., Action::Server(S::Open));
+            )
+            .setEnabled(idle);
         }
-        self.row(
-            69.,
-            "Local Port",
-            "Listen on this Mac’s loopback interface.",
-        );
+        self.label("Local Port", 14., 82., 300., 13., true);
+        let error = self.w.field_errors.borrow().get("port").cloned();
+        let conflict = self.w.conflicts.borrow().get("port").cloned();
+        if let Some(error) = error {
+            self.warning(&error, 14., 104., 300.);
+        } else if let Some(file) = conflict {
+            self.warning(
+                &format!("The file now says {file}. Apply keeps yours."),
+                14.,
+                104.,
+                230.,
+            );
+            self.button_sized("Revert", 244., 88., 76., 28., Action::Revert("port"));
+        } else {
+            self.label(
+                "Listen on this Mac’s loopback interface.",
+                14.,
+                103.,
+                300.,
+                12.,
+                false,
+            );
+        }
         self.field(
             "port",
-            &ed.config.server.port.to_string(),
+            &field_value(&ed.config, "port").unwrap_or_default(),
             "Port",
             324.,
             90.,
@@ -1068,33 +1796,107 @@ impl<'a> Layout<'a> {
         self.toggle(
             135.,
             "Share When Server Starts",
-            "Turn on phone access automatically.",
+            "A startup preference. Start Sharing below works now.",
             ed.config.connect.enabled,
             Action::ShareAtLaunch,
         );
-        let card = self.box_at(
-            rect(0., PHONE_CARD_TOP, WIDTH, 0.),
+        self.toggle(
+            201.,
+            "Remember Server State",
+            "Restore this app’s server on or off at launch.",
+            !flag("forgetServer"),
+            Action::Flag("forgetServer"),
+        );
+        let (card, height) = Self::build_live(self.c, self.w, PHONE_CARD_TOP);
+        self.v.addSubview(&card);
+        self.w.live.borrow_mut().parent = Some(self.v.clone());
+        PHONE_CARD_TOP + height
+    }
+    /// Build the phone card at `top` and record its parts for in-place updates.
+    fn build_live(c: &'a Controller, w: &'a Window, top: f64) -> (Retained<view::ListView>, f64) {
+        w.forget(&[Region::Live]);
+        w.live.replace(Live {
+            top,
+            digest: state::phone_digest(&w.phone.borrow()),
+            ..Live::default()
+        });
+        let l = Self::on(c, w, view::ListView::make(c.mtm()), Region::Live);
+        let card = l.box_at(
+            rect(0., 0., WIDTH, 0.),
             &NSColor::controlBackgroundColor(),
             12.,
         );
-        self.label("Phone access", 14., 225., 250., 14., true);
+        let height = l.phone_card();
+        card.setFrame(rect(0., 0., WIDTH, height));
+        l.v.setFrame(rect(0., top, WIDTH, height));
+        w.live.borrow_mut().view = Some(l.v.clone());
+        w.live_builds.set(w.live_builds.get() + 1);
+        (l.v.clone(), height)
+    }
+    /// Replace the phone card alone. The fields above it and the scroll offset stay.
+    pub(super) fn live(c: &'a Controller, w: &'a Window) {
+        let (old, parent, top) = {
+            let live = w.live.borrow();
+            (live.view.clone(), live.parent.clone(), live.top)
+        };
+        let (Some(old), Some(parent)) = (old, parent) else {
+            return;
+        };
+        let (card, height) = Self::build_live(c, w, top);
+        old.removeFromSuperview();
+        parent.addSubview(&card);
+        w.live.borrow_mut().parent = Some(parent.clone());
+        let visible = w
+            .chrome
+            .borrow()
+            .as_ref()
+            .map_or(0., |chrome| chrome.scroll.contentSize().height);
+        let mut frame = parent.frame();
+        frame.size.height = (top + height).max(visible);
+        parent.setFrame(frame);
+    }
+    /// The phone state that the drawn card shows, without device ages.
+    pub(super) fn live_digest(_: &Controller, w: &Window) -> Value {
+        w.live.borrow().digest.clone()
+    }
+    /// Set the countdown and the device ages in place. Nothing is rebuilt.
+    pub(super) fn live_texts(_: &Controller, w: &Window) {
+        let phone = w.phone.borrow();
+        let live = w.live.borrow();
+        if let Some(note) = &live.note {
+            let text = pair_note(&phone);
+            note.setStringValue(&ns(&text));
+            note.setToolTip(Some(&ns(&text)));
+        }
+        for device in phone["devices"].as_array().into_iter().flatten() {
+            let Some(label) = state::device_id(device).and_then(|id| live.rows.get(id)) else {
+                continue;
+            };
+            label.setStringValue(&ns(&state::device_row_text(device)));
+        }
+    }
+    /// The phone card in its own coordinates. Returns its height.
+    fn phone_card(&self) -> f64 {
+        use server::{Action as S, Status};
+        self.label("Phone access", 14., 17., 250., 14., true);
+        let server = self.c.state().server_view.borrow().clone();
+        let status = server.as_ref().map(|s| s.status);
+        if status != Some(Status::Owned) {
+            let text = match status {
+                Some(Status::External) => server
+                    .as_ref()
+                    .and_then(|s| s.console.clone())
+                    .map(|guidance| format!("An independent server is running. Manage its devices in its web console. {guidance}"))
+                    .unwrap_or_else(|| "An independent server is running. Manage its devices in its web console.".into()),
+                Some(Status::Occupied) => "Another program uses this port. Choose another port above, then start the server.".into(),
+                _ => "Start this app’s server to pair your phone.".into(),
+            };
+            self.note(&text, 14., 48., 502., 64.);
+            return 122.;
+        }
         let phone = self.w.phone.borrow();
         let active = phone["running"] == true;
-        if !owned {
-            self.note(
-                if state == Status::External {
-                    "An independent server is running. Manage its devices in the web console."
-                } else {
-                    "Start this app’s server to pair your phone."
-                },
-                14.,
-                256.,
-                502.,
-                55.,
-            );
-            size_phone_card(&card, 330.);
-            return 330.;
-        }
+        let idle = self.w.pending.borrow().is_none();
         let a = if active {
             PhoneAction::Stop
         } else {
@@ -1107,18 +1909,15 @@ impl<'a> Layout<'a> {
                 "Start Sharing"
             },
             380.,
-            220.,
+            12.,
             140.,
             Action::Server(S::Phone(a)),
-        );
+        )
+        .setEnabled(idle);
         // A QR code exists only for a live code. The server sends an empty link until then.
-        let now_secs = super::now() as u64;
-        let pair = state::pair_state(&phone);
-        let remaining =
-            state::remaining_seconds(phone["pairExpires"].as_u64().unwrap_or_default(), now_secs);
-        let live = pair == state::PairState::Live && remaining.is_some();
-        if let Some(uri) = state::live_uri(&phone, now_secs) {
-            self.qr(uri);
+        let live = state::live_uri(&phone, super::now() as u64);
+        if let Some(uri) = live {
+            self.qr(uri, QR_TOP);
         }
         // The device list shows whenever the web server runs, even with remote access off.
         let devices = phone["devices"].as_array().map_or(&[][..], Vec::as_slice);
@@ -1128,65 +1927,57 @@ impl<'a> Layout<'a> {
                 state::enrolled_count(devices),
             ),
             212.,
-            252.,
+            44.,
             176.,
             13.,
             true,
         );
-        let note = if active {
-            let ttl = phone["pairTtlSeconds"].as_u64().unwrap_or_default();
-            state::pair_message(pair, remaining, ttl)
-        } else {
-            phone["error"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Start sharing to show a private pairing code. Anyone with the code can connect. Keep it private.")
-                .to_owned()
-        };
-        self.note(&note, 212., 292., 308., 40.);
+        let note = self.note(&pair_note(&phone), 212., 84., 308., 40.);
+        self.w.live.borrow_mut().note = Some(note);
         let mut y: f64 = if active {
             // Only the owner's explicit action issues a code. The label names the replacement.
             self.button(
-                state::pair_button_label(live),
+                state::pair_button_label(live.is_some()),
                 212.,
-                340.,
+                132.,
                 150.,
                 Action::Server(S::Phone(PhoneAction::Pair)),
-            );
-            self.button("Refresh", 396., 340., 124., Action::Server(S::Inspect));
-            384.
+            )
+            .setEnabled(idle);
+            self.button("Refresh", 396., 132., 124., Action::Server(S::Inspect));
+            176.
         } else {
-            340.
+            132.
         };
         // A live code draws its QR code down the left column, so the device list starts below it.
-        if live {
-            y = y.max(PHONE_QR_BOTTOM + 12.);
+        if live.is_some() {
+            y = y.max(QR_TOP + QR_SIZE + 12.);
         }
         for device in devices {
-            self.device_row(device, y);
+            self.device_row(device, y, idle);
             y += 26.;
         }
         // Revoke all comes last, below the list it affects.
         if state::any_enrolled(devices) {
             self.button(
                 "Revoke all devices",
-                396.,
+                376.,
                 y + 6.,
-                124.,
+                144.,
                 Action::Server(S::Revoke(None)),
-            );
+            )
+            .setEnabled(idle);
             y += 38.;
         }
-        size_phone_card(&card, y);
-        y
+        y + 8.
     }
-    /// One device row: the key and its state, then Revoke for an enrolled device.
-    fn device_row(&self, device: &serde_json::Value, y: f64) {
+    /// One device row: the label and fingerprint, its state, then Revoke for an enrolled device.
+    fn device_row(&self, device: &Value, y: f64, idle: bool) {
         use server::Action as S;
         let revoke = state::device_id(device).filter(|_| state::can_revoke(device));
         // The text stops before Revoke when there is one, and runs to the card edge when not.
-        let width = if revoke.is_some() { 406. } else { 506. };
-        self.label(
+        let width = if revoke.is_some() { 420. } else { 506. };
+        let label = self.label(
             &state::device_row_text(device),
             14.,
             y + 6.,
@@ -1194,6 +1985,10 @@ impl<'a> Layout<'a> {
             12.,
             false,
         );
+        if let Some(id) = state::device_id(device) {
+            label.setToolTip(Some(&ns(id)));
+            self.w.live.borrow_mut().rows.insert(id.to_owned(), label);
+        }
         if let Some(id) = revoke {
             self.button_sized(
                 "Revoke",
@@ -1202,29 +1997,36 @@ impl<'a> Layout<'a> {
                 76.,
                 24.,
                 Action::Server(S::Revoke(Some(id.to_owned()))),
-            );
+            )
+            .setEnabled(idle);
         }
     }
-    /// The apply stage of the port, shown in the footer of Web & Phone.
-    fn port_note(&self) -> Option<String> {
-        let saved = self.w.editor.borrow().as_ref()?.config.server.port;
-        let server = self.c.state().server_view.borrow().clone()?;
-        let config_error = self.c.state().config_error.borrow().clone();
+    /// The apply stage of the port, shown in the footer of Web & Phone. The worker's
+    /// parse error comes first, then the reload error of the running server.
+    fn port_note(c: &Controller, w: &Window) -> Option<String> {
+        let saved = w.editor.borrow().as_ref()?.config.server.port;
+        let server = c.state().server_view.borrow().clone()?;
+        let config_error = c
+            .state()
+            .config_error
+            .borrow()
+            .clone()
+            .or_else(|| Some(server.config_error.clone()).filter(|e| !e.is_empty()));
         let view = state::PortView {
             saved,
-            edited: self.w.text("port").parse::<u16>().ok(),
+            edited: w.text("port").parse::<u16>().ok(),
             runtime: Some(&server),
             config_error: config_error.as_deref(),
-            waiting: self.w.port_save.get().map(|at| at.elapsed()),
+            waiting: w.port_save.get().map(|at| at.elapsed()),
         };
         Some(state::port_message(state::port_stage(&view), &view))
     }
-    fn qr(&self, uri: &str) {
+    fn qr(&self, uri: &str, top: f64) {
         let Ok(code) = qrcode::QrCode::new(uri) else {
             return;
         };
         let n = code.width();
-        let step = (184. / (n + 8) as f64).floor().max(1.);
+        let step = (QR_SIZE / (n + 8) as f64).floor().max(1.);
         let width = (n + 8) as f64 * step;
         let draw = RcBlock::new(move |_: NSRect| {
             NSColor::whiteColor().setFill();
@@ -1247,7 +2049,10 @@ impl<'a> Layout<'a> {
         });
         let img =
             NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(width, width), false, &draw);
-        let v = NSImageView::initWithFrame(NSImageView::alloc(self.m), rect(14., 251., 184., 184.));
+        let v = NSImageView::initWithFrame(
+            NSImageView::alloc(self.m),
+            rect(14., top, QR_SIZE, QR_SIZE),
+        );
         v.setImage(Some(&img));
         self.v.addSubview(&v);
     }
@@ -1267,5 +2072,38 @@ mod tests {
         assert_eq!(summary(&data, "claude"), ("Quiet", true));
         data["claude"]["possibleMiss"] = json!(true);
         assert_eq!(summary(&data, "claude"), ("Possible gap", false));
+    }
+
+    #[test]
+    fn an_idle_agent_is_not_unhealthy() {
+        let data = json!({"runtime":true,"claude":{"available":true,"profiles":[{"profile":".claude","current":true,"enabled":true}]}});
+        assert_eq!(summary(&data, "claude"), ("No events yet", true));
+        assert!(required_steps(&data).is_empty());
+    }
+
+    #[test]
+    fn setup_lists_what_a_check_found_and_keeps_others_optional() {
+        assert_eq!(required_steps(&Value::Null).len(), 1);
+        assert!(required_steps(&json!({"runtime":true}))[0].contains("Install"));
+        let pending = json!({"runtime":false,"codex":{"available":true,"profiles":[{"profile":".codex","enabled":false}]}});
+        let steps = required_steps(&pending);
+        assert!(
+            steps.iter().any(|s| s.starts_with("Codex: Setup needed")),
+            "{steps:?}"
+        );
+        assert!(steps.iter().any(|s| s.contains("recorder")), "{steps:?}");
+        assert!(
+            !steps
+                .iter()
+                .any(|s| s.contains("tmux") || s.contains("phone"))
+        );
+    }
+
+    #[test]
+    fn a_build_label_uses_parentheses() {
+        assert_eq!(
+            build_label(&json!({"version":"0.2.1","sha256":"9afa4f394204"})),
+            "v0.2.1 (9afa4f39)"
+        );
     }
 }

@@ -247,6 +247,66 @@ fn profile_name(row: &Value) -> String {
     row["profile"].as_str().unwrap_or("A profile").to_owned()
 }
 
+/// Remove secrets from a diagnostic report before it leaves the app. The report is
+/// built from status data and never holds transcript text. This pass is a second
+/// line: it hides pairing links, tokens, codes, keys and sensitive variables.
+pub(super) fn redact(text: &str) -> String {
+    text.lines().map(redact_line).collect::<Vec<_>>().join("\n")
+}
+
+fn redact_line(line: &str) -> String {
+    let mut words = Vec::new();
+    let mut hide_next = false;
+    for word in line.split(' ') {
+        if hide_next && !word.is_empty() {
+            words.push("[redacted]".to_owned());
+            hide_next = false;
+            continue;
+        }
+        hide_next = word.eq_ignore_ascii_case("bearer");
+        words.push(redact_word(word));
+    }
+    words.join(" ")
+}
+
+const SECRET_NAMES: [&str; 6] = ["TOKEN", "SECRET", "KEY", "PASS", "AUTH", "COOKIE"];
+const SECRET_PARAMETERS: [&str; 5] = ["token=", "code=", "ticket=", "secret=", "key="];
+
+fn redact_word(word: &str) -> String {
+    if word.contains("://pair") || word.starts_with("remote-come-troll:") {
+        return "[pairing link]".into();
+    }
+    if let Some(at) = SECRET_PARAMETERS
+        .iter()
+        .filter_map(|p| word.to_ascii_lowercase().find(p).map(|i| i + p.len()))
+        .min()
+    {
+        return format!("{}[redacted]", &word[..at]);
+    }
+    if let Some((name, _)) = word.split_once('=')
+        && SECRET_NAMES
+            .iter()
+            .any(|secret| name.to_ascii_uppercase().contains(secret))
+    {
+        return format!("{name}=[redacted]");
+    }
+    if long_secret_run(word) {
+        return "[redacted]".into();
+    }
+    word.to_owned()
+}
+
+/// A key, token or digest: 16 or more hex digits, or 32 or more URL-safe characters.
+fn long_secret_run(word: &str) -> bool {
+    let run = |accept: fn(u8) -> bool, length: usize| {
+        word.as_bytes()
+            .split(|b| !accept(*b))
+            .any(|part| part.len() >= length)
+    };
+    run(|b| b.is_ascii_hexdigit(), 16)
+        || run(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_', 32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +396,25 @@ mod tests {
             "compatibility": {"cache": "missing", "terminalClients": 1}
         });
         assert_eq!(machine_findings(&data).len(), 4);
+    }
+
+    #[test]
+    fn a_diagnostic_report_hides_secrets_and_keeps_status() {
+        let key = "a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718";
+        let report = format!(
+            "Server: running at 127.0.0.1:8787\nDevice {key} connected\nLink remote-come-troll://pair?v=3&code=XYZ\nOpen http://127.0.0.1:8787/#token=abc123\nRC_TROLL_TOKEN=s3cr3t HOME=/Users/me\nAuthorization: Bearer tok3n\nCode code=4711 expires\nBuild v0.2.1 (9afa4f39)"
+        );
+        let clean = redact(&report);
+        for secret in [key, "XYZ", "abc123", "s3cr3t", "tok3n", "4711"] {
+            assert!(!clean.contains(secret), "{secret} leaked: {clean}");
+        }
+        for kept in [
+            "Server: running at 127.0.0.1:8787",
+            "HOME=/Users/me",
+            "Build v0.2.1 (9afa4f39)",
+            "[pairing link]",
+        ] {
+            assert!(clean.contains(kept), "{kept} missing: {clean}");
+        }
     }
 }
