@@ -15,7 +15,16 @@ remain visible as read-only until it reconnects.
 Stopping that listener leaves the store and discovery running.
 An independent `rc-troll serve` process uses the same code.
 
-Each row has a host and session ID. The app checks processes and tmux panes
+Each row has a host, a runtime and a session ID, and those three together name
+one session. Two machines can report the same ID, and so can Claude Code and
+Codex. Each stays its own row with its own transcript, draft, attachments and
+terminal target. Two reports of the same host, runtime and ID are one session,
+and the newer report wins. The checkpoint keys a session by host and ID. If two
+runtimes ever report one ID on one host, neither row becomes a terminal target.
+A request that names an ID without a host works only while exactly one row has
+that ID.
+
+The app checks processes and tmux panes
 every ten seconds by default. Between checks, local file changes and streamed
 remote events wake the menu worker. It reads complete records and updates the
 status and age of existing rows without waiting for SSH. Opening the panel
