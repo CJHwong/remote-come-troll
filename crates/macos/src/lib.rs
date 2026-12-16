@@ -282,9 +282,16 @@ impl Controller {
             Status::Unavailable => "Server not responding",
         };
         add("Remote Come Troll", None, "", "");
-        add(&format!("{label}  ·  {address}"), None, "", "circle.fill");
+        add(&format!("{label} ({address})"), None, "", "circle.fill");
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        if matches!(server, Status::Owned | Status::External) {
+        // An independent server that failed verification gets no item that would fail.
+        let console_blocked = self
+            .state()
+            .server_view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.console.is_some());
+        if server == Status::Owned || (server == Status::External && !console_blocked) {
             add(
                 "Open Web Console",
                 Some(sel!(openConsole:)),
@@ -391,6 +398,7 @@ impl Controller {
             }
             s.config_error.replace(error);
             self.draw();
+            self.settings_config_notice();
         }
     }
     fn error(&self, message: String) {

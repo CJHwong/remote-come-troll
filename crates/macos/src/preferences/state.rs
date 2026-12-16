@@ -231,25 +231,96 @@ pub(super) fn last_seen_text(seconds: u64) -> String {
     }
 }
 
-fn device_state_text(device: &serde_json::Value) -> String {
-    let label = device_label(device);
-    let seen = device["seen"].as_u64().unwrap_or_default();
-    if device["state"] == "connected" || seen == 0 {
-        return label.to_owned();
-    }
-    format!("{label}, last seen {} ago", last_seen_text(seen))
+/// The wall-clock time of the last report, or `None` when the server has not seen
+/// the device since it started. The log starts a device at 0 before its first report.
+pub(super) fn last_seen_ms(device: &serde_json::Value) -> Option<u64> {
+    device["lastSeen"].as_u64().filter(|ms| *ms > 0)
 }
 
-/// One row of the device list: a short key, then the state in parentheses.
-/// The full key stays in the row tooltip, as the label holds it.
+fn device_state_text(device: &serde_json::Value) -> String {
+    let label = device_label(device);
+    if device["state"] == "connected" {
+        return label.to_owned();
+    }
+    // A null age means the server has no record. That is unknown, not "just now".
+    match device["seen"].as_u64() {
+        Some(seen) if last_seen_ms(device).is_some() => {
+            format!("{label}, last seen {} ago", last_seen_text(seen))
+        }
+        _ => format!("{label}, last seen unknown"),
+    }
+}
+
+/// A key fingerprint long enough to tell two phones apart: 16 hex digits in groups of 4.
+pub(super) fn fingerprint(id: &str) -> String {
+    let head = id.chars().take(16).collect::<Vec<_>>();
+    let groups = head
+        .chunks(4)
+        .map(|group| group.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if id.chars().count() > 16 {
+        format!("{groups}…")
+    } else {
+        groups
+    }
+}
+
+/// One row of the device list: a label when the server sends one, the key
+/// fingerprint, then the state in parentheses. The full key stays in the tooltip.
 pub(super) fn device_row_text(device: &serde_json::Value) -> String {
     let id = device["id"].as_str().unwrap_or_default();
     let key = if id.is_empty() {
         "unknown".to_owned()
     } else {
-        format!("{}…", id.chars().take(12).collect::<String>())
+        fingerprint(id)
     };
-    format!("{key} ({})", device_state_text(device))
+    let name = ["label", "name"]
+        .iter()
+        .find_map(|field| device[*field].as_str().filter(|s| !s.trim().is_empty()));
+    match name {
+        Some(name) => format!("{name}: {key} ({})", device_state_text(device)),
+        None => format!("{key} ({})", device_state_text(device)),
+    }
+}
+
+/// The parts of the phone status that change what Settings draws. `seen` is an age
+/// and changes on every read, so it is left out. Rows are compared in key order.
+pub(super) fn phone_digest(phone: &serde_json::Value) -> serde_json::Value {
+    let mut digest = phone.clone();
+    if let Some(devices) = digest["devices"].as_array_mut() {
+        for device in devices.iter_mut() {
+            if let Some(fields) = device.as_object_mut() {
+                fields.remove("seen");
+            }
+        }
+        devices.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    }
+    digest
+}
+
+/// The result of merging a reloaded file value into a text field.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Merge {
+    /// The text the field shows after the merge.
+    pub text: String,
+    /// The value the field is now compared against.
+    pub baseline: String,
+    /// The file value that conflicts with an unsaved edit.
+    pub conflict: Option<String>,
+}
+
+/// A field is edited only when its text differs from the value it was drawn with.
+/// An untouched field takes the new file value. An edit stays. When the file
+/// changed the same value, the edit stays and the new file value is a conflict.
+pub(super) fn merge_field(baseline: &str, current: &str, file: &str) -> Merge {
+    let edited = current != baseline;
+    let conflict = (edited && file != baseline && file != current).then(|| file.to_owned());
+    Merge {
+        text: if edited { current } else { file }.to_owned(),
+        baseline: file.to_owned(),
+        conflict,
+    }
 }
 
 /// The full device key that a revoke request names. Empty keys never reach the server.
@@ -315,6 +386,45 @@ pub(super) fn prompt_for(action: &crate::server::Action) -> Option<Prompt> {
     }
 }
 
+/// The sentence shown while a server action runs. Inspect is a silent read.
+pub(super) fn progress_for(action: &crate::server::Action) -> Option<&'static str> {
+    use crate::server::Action as S;
+    use rc_troll_server::PhoneAction as P;
+    Some(match action {
+        S::Start => "Starting the web server…",
+        S::Stop => "Stopping the web server…",
+        S::Open => "Opening the web console…",
+        S::Phone(P::Start) => "Starting phone sharing…",
+        S::Phone(P::Stop) => "Stopping phone sharing…",
+        S::Phone(P::Pair) => "Making a pairing code…",
+        S::Phone(P::Rotate) => "Rotating the address…",
+        S::Revoke(_) => "Revoking access…",
+        _ => return None,
+    })
+}
+
+/// What file previews may open, as the Advanced page states it.
+pub(super) fn preview_text(safety: &rc_troll_config::SafetyConfig) -> String {
+    let roots = if safety.extra_roots.is_empty() {
+        "none".to_owned()
+    } else {
+        safety.extra_roots.join(", ")
+    };
+    format!(
+        "Session folders and the attachment store are always allowed. Extra folders: {roots}. Files up to {} KB, images up to {:.1} MB. Edit [safety] extra_roots in the file.",
+        safety.max_file_bytes / 1024,
+        safety.max_image_bytes as f64 / 1_000_000.
+    )
+}
+
+/// Read a seconds field. The message names the field and its minimum.
+pub(super) fn seconds(text: &str, minimum: f64, name: &str) -> Result<f64, String> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && *value >= minimum)
+        .ok_or_else(|| format!("Enter {name} seconds, at least {minimum}."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,27 +468,101 @@ mod tests {
     }
 
     #[test]
-    fn device_rows_show_a_short_key_and_the_web_wording() {
+    fn device_rows_show_a_fingerprint_and_the_web_wording() {
         let key = "a".repeat(64);
-        let paired = serde_json::json!({"id":key,"state":"paired","seen":90,"enrolled":true});
+        let paired = serde_json::json!({"id":key,"state":"paired","seen":90,"lastSeen":1_700_000_000_000u64,"enrolled":true});
         assert_eq!(
             device_row_text(&paired),
-            format!(
-                "{}… (Paired, not connected, last seen 2m ago)",
-                "a".repeat(12)
-            )
+            "aaaa aaaa aaaa aaaa… (Paired, not connected, last seen 2m ago)"
         );
-        let connected = serde_json::json!({"id":"abc","state":"connected","seen":0});
-        assert_eq!(device_row_text(&connected), "abc… (Connected)");
-        let seen = serde_json::json!({"id":"abc","state":"seen","seen":30});
+        let connected = serde_json::json!({"id":"abc","state":"connected","seen":0,"lastSeen":5});
+        assert_eq!(device_row_text(&connected), "abc (Connected)");
+        let seen = serde_json::json!({"id":"abc","state":"seen","seen":30,"lastSeen":5});
         assert_eq!(
             device_row_text(&seen),
-            "abc… (Seen, not paired, last seen 30s ago)"
+            "abc (Seen, not paired, last seen 30s ago)"
         );
         assert_eq!(
             device_row_text(&serde_json::json!({"state":"revoked"})),
-            "unknown (Revoked)"
+            "unknown (Revoked, last seen unknown)"
         );
+        let named = serde_json::json!({"id":"abcd1234","label":"Pixel","state":"connected"});
+        assert_eq!(device_row_text(&named), "Pixel: abcd 1234 (Connected)");
+    }
+
+    /// The server sends null for a device it has not seen since it started.
+    /// A zero age or a zero wall time must not read as "just now".
+    #[test]
+    fn an_unknown_last_contact_is_shown_as_unknown() {
+        for device in [
+            serde_json::json!({"id":"ab","state":"paired","seen":null,"lastSeen":null}),
+            serde_json::json!({"id":"ab","state":"paired","seen":0,"lastSeen":0}),
+            serde_json::json!({"id":"ab","state":"paired"}),
+        ] {
+            assert_eq!(
+                device_row_text(&device),
+                "ab (Paired, not connected, last seen unknown)"
+            );
+        }
+    }
+
+    #[test]
+    fn an_age_tick_alone_does_not_change_the_phone_digest() {
+        let first = serde_json::json!({"running":true,"devices":[
+            {"id":"b","state":"paired","seen":10,"lastSeen":1000},
+            {"id":"a","state":"connected","seen":0,"lastSeen":2000}]});
+        let aged = serde_json::json!({"running":true,"devices":[
+            {"id":"a","state":"connected","seen":5,"lastSeen":2000},
+            {"id":"b","state":"paired","seen":15,"lastSeen":1000}]});
+        assert_eq!(phone_digest(&first), phone_digest(&aged));
+        let reported = serde_json::json!({"running":true,"devices":[
+            {"id":"a","state":"connected","seen":0,"lastSeen":2000},
+            {"id":"b","state":"paired","seen":0,"lastSeen":9000}]});
+        assert_ne!(phone_digest(&first), phone_digest(&reported));
+        let moved = serde_json::json!({"running":true,"devices":[
+            {"id":"a","state":"paired","seen":0,"lastSeen":2000},
+            {"id":"b","state":"paired","seen":10,"lastSeen":1000}]});
+        assert_ne!(phone_digest(&first), phone_digest(&moved));
+    }
+
+    #[test]
+    fn seconds_fields_name_their_minimum() {
+        assert_eq!(seconds("2.5", 0.1, "discovery"), Ok(2.5));
+        assert!(
+            seconds("0.05", 0.1, "discovery")
+                .unwrap_err()
+                .contains("at least 0.1")
+        );
+        assert!(seconds("fast", 0.5, "idle").unwrap_err().contains("idle"));
+        assert!(seconds("NaN", 0.5, "idle").is_err());
+    }
+
+    #[test]
+    fn a_running_action_names_its_progress_and_a_read_does_not() {
+        use crate::server::Action as S;
+        assert_eq!(
+            progress_for(&S::Phone(rc_troll_server::PhoneAction::Pair)),
+            Some("Making a pairing code…")
+        );
+        assert_eq!(progress_for(&S::Inspect), None);
+    }
+
+    #[test]
+    fn an_untouched_field_follows_the_file_and_an_edit_stays() {
+        let untouched = merge_field("8787", "8787", "9191");
+        assert_eq!(untouched.text, "9191");
+        assert_eq!(untouched.conflict, None);
+        let edited = merge_field("2.0", "3.5", "2.0");
+        assert_eq!(edited.text, "3.5");
+        assert_eq!(edited.baseline, "2.0");
+        assert_eq!(edited.conflict, None);
+        let conflict = merge_field("8787", "9191", "9292");
+        assert_eq!(conflict.text, "9191");
+        assert_eq!(conflict.baseline, "9292");
+        assert_eq!(conflict.conflict.as_deref(), Some("9292"));
+        let same = merge_field("8787", "9191", "9191");
+        assert_eq!(same.text, "9191");
+        assert_eq!(same.conflict, None);
     }
 
     #[test]
@@ -478,10 +662,7 @@ mod tests {
     }
 
     fn snapshot(status: Status, address: &str) -> Snapshot {
-        Snapshot {
-            status,
-            address: address.into(),
-        }
+        Snapshot::new(status, address)
     }
 
     fn view<'a>(

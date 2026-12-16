@@ -3,7 +3,9 @@ use super::MenuOptions;
 use objc2::AnyThread;
 use objc2_foundation::{NSString, NSUserDefaults};
 use sha2::{Digest, Sha256};
+use std::os::unix::ffi::OsStringExt;
 use std::{
+    collections::HashSet,
     io::{self, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     process::Command,
@@ -11,21 +13,197 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum Status {
     Off,
     Owned,
     External,
     Occupied,
     /// The listener did not answer in time. This is not the same as Off.
+    #[default]
     Unavailable,
 }
 
+/// The settings the embedded listener runs now. Settings shows them next to the
+/// saved file when the two differ.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub(super) struct Running {
+    pub port: u16,
+    pub discovery: f64,
+    pub idle: f64,
+    pub refuse: bool,
+    pub extra_roots: Vec<String>,
+    pub max_file_bytes: usize,
+    pub max_image_bytes: usize,
+}
+
+impl Running {
+    fn from_config(config: &rc_troll_config::Config) -> Self {
+        Self {
+            port: config.server.port,
+            discovery: config.agents.discovery_ttl,
+            idle: config.agents.transcript_idle_interval,
+            refuse: config.safety.refuse_on_prompt,
+            extra_roots: config.safety.extra_roots.clone(),
+            max_file_bytes: config.safety.max_file_bytes,
+            max_image_bytes: config.safety.max_image_bytes,
+        }
+    }
+}
+
 /// One reading of the live listener shared by the menu and Settings.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(super) struct Snapshot {
     pub status: Status,
     pub address: String,
+    /// The last reload error of the embedded listener. Empty when the reload worked.
+    pub config_error: String,
+    /// The settings the embedded listener runs. `None` when this app runs no listener.
+    pub running: Option<Running>,
+    /// Why Open Console cannot work for an independent server. `None` when it can.
+    pub console: Option<String>,
+}
+
+impl Snapshot {
+    pub(super) fn new(status: Status, address: &str) -> Self {
+        Self {
+            status,
+            address: address.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// The text shown when the console of an independent server cannot be opened from here.
+pub(super) const EXTERNAL_GUIDANCE: &str = "This web server was started outside the app. Run `rc-troll serve --open` in its terminal to open its console.";
+
+/// One process that listens on the server port, as the kernel reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ListenerProcess {
+    pub pid: i32,
+    pub uid: u32,
+    pub executable: Option<std::path::PathBuf>,
+}
+
+/// The owner token goes only to a listener that this user runs from an rc-troll
+/// binary. This stops a mistake, such as another app on the port, not an attacker:
+/// a process of this user can read `owner.token` directly, and the port can change
+/// hands between this check and the request. Unprivileged `lsof` may also omit
+/// another user's listener, so an empty list is refused rather than trusted.
+pub(super) fn verify_listener(processes: &[ListenerProcess], uid: u32) -> Result<(), String> {
+    if processes.is_empty() {
+        return Err("No process could be found listening on the server port.".into());
+    }
+    for process in processes {
+        if process.uid != uid {
+            return Err(format!(
+                "The process listening on the server port (pid {}) belongs to another user.",
+                process.pid
+            ));
+        }
+        let named_rc_troll = process
+            .executable
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .is_some_and(|name| name == "rc-troll");
+        if !named_rc_troll {
+            return Err(format!(
+                "The process listening on the server port (pid {}) is not an rc-troll binary.",
+                process.pid
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Read the answer of `POST /api/auth/launch`. Only a 200 with a code opens the console.
+pub(super) fn launch_outcome(status: u16, body: &[u8]) -> Result<String, String> {
+    match status {
+        200 => serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v["code"].as_str().map(str::to_owned))
+            .filter(|code| !code.is_empty())
+            .ok_or_else(|| format!("The server sent no launch code. {EXTERNAL_GUIDANCE}")),
+        401 | 403 => Err(format!(
+            "The server does not accept this app's owner token. It may use another state folder. {EXTERNAL_GUIDANCE}"
+        )),
+        404 => Err(format!(
+            "The server is an older version without app launch. {EXTERNAL_GUIDANCE}"
+        )),
+        other => Err(format!(
+            "The server answered HTTP {other}. {EXTERNAL_GUIDANCE}"
+        )),
+    }
+}
+
+/// The kernel's list of processes that listen on a TCP port. `lsof` reads the socket
+/// table, so the answer does not depend on what the listener says about itself.
+fn listening_processes(port: u16) -> Result<Vec<ListenerProcess>, String> {
+    let output = Command::new("/usr/sbin/lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpu"])
+        .output()
+        .map_err(|e| format!("Could not run lsof: {e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut processes = Vec::new();
+    for line in text.lines() {
+        if let Some(pid) = line.strip_prefix('p').and_then(|v| v.parse().ok()) {
+            processes.push(ListenerProcess {
+                pid,
+                uid: u32::MAX,
+                executable: executable_of(pid),
+            });
+        } else if let Some(uid) = line.strip_prefix('u').and_then(|v| v.parse().ok())
+            && let Some(last) = processes.last_mut()
+        {
+            last.uid = uid;
+        }
+    }
+    Ok(processes)
+}
+
+fn executable_of(pid: i32) -> Option<std::path::PathBuf> {
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: The buffer is writable and its length is passed with it.
+    let length =
+        unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if length <= 0 {
+        return None;
+    }
+    buffer.truncate(length as usize);
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(
+        buffer,
+    )))
+}
+
+/// Read the owner token from the private state folder. The file must be a regular
+/// file of this user with no access for others, and never a symbolic link.
+fn read_owner_token(state_dir: &std::path::Path) -> Result<String, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let path = state_dir.join("owner.token");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| format!("Cannot read this app's owner token: {e}. {EXTERNAL_GUIDANCE}"))?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    // SAFETY: getuid takes no arguments and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(format!(
+            "This app's owner token file is not private. {EXTERNAL_GUIDANCE}"
+        ));
+    }
+    let mut token = String::new();
+    file.take(256)
+        .read_to_string(&mut token)
+        .map_err(|e| e.to_string())?;
+    let token = token.trim().to_owned();
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "This app's owner token is invalid. {EXTERNAL_GUIDANCE}"
+        ));
+    }
+    Ok(token)
 }
 
 pub(super) struct Server {
@@ -34,6 +212,8 @@ pub(super) struct Server {
     pending_address: Option<rc_troll_config::ServerConfig>,
     preference_key: String,
     options: MenuOptions,
+    /// Independent listeners whose launch already failed. Open Console stays hidden for them.
+    refused_launch: HashSet<i32>,
 }
 
 impl Server {
@@ -65,6 +245,7 @@ impl Server {
             desktop,
             pending_address: None,
             options,
+            refused_launch: HashSet::new(),
         })
     }
 
@@ -131,14 +312,22 @@ impl Server {
     }
 
     fn get(&self, path: &str) -> io::Result<Vec<u8>> {
+        let (status, body) = self.request(&format!(
+            "GET {path} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            self.authority()
+        ))?;
+        if status != 200 {
+            return Err(io::Error::other("Unexpected HTTP status"));
+        }
+        Ok(body)
+    }
+
+    /// Send one raw request and read the status code and body, within half a second.
+    fn request(&self, head: &str) -> io::Result<(u16, Vec<u8>)> {
         let timeout = Duration::from_millis(500);
         let mut stream = self.connect(timeout)?;
         stream.set_write_timeout(Some(timeout))?;
-        write!(
-            stream,
-            "GET {path} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n",
-            self.authority()
-        )?;
+        stream.write_all(head.as_bytes())?;
         let mut data = Vec::new();
         let deadline = Instant::now() + timeout;
         let mut buf = [0; 4096];
@@ -154,14 +343,17 @@ impl Server {
             }
             data.extend_from_slice(&buf[..count]);
         }
-        if !data.starts_with(b"HTTP/1.1 200 ") && !data.starts_with(b"HTTP/1.0 200 ") {
-            return Err(io::Error::other("Unexpected HTTP status"));
-        }
+        let status = std::str::from_utf8(data.get(..12).unwrap_or_default())
+            .ok()
+            .filter(|line| line.starts_with("HTTP/1."))
+            .and_then(|line| line.get(9..12))
+            .and_then(|code| code.parse().ok())
+            .ok_or_else(|| io::Error::other("Invalid HTTP status line"))?;
         let end = data
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
             .ok_or_else(|| io::Error::other("Invalid HTTP headers"))?;
-        Ok(data.split_off(end + 4))
+        Ok((status, data.split_off(end + 4)))
     }
 
     fn probe(&self) -> Status {
@@ -255,20 +447,86 @@ impl Server {
     }
 
     pub(super) fn open(&mut self) -> Result<(), String> {
-        if !matches!(self.status()?, Status::Owned | Status::External)
-            || self.probe() != Status::External
-        {
+        let status = self.status()?;
+        if !matches!(status, Status::Owned | Status::External) || self.probe() != Status::External {
             return Err("The web server is unavailable.".into());
         }
-        let fragment = self.desktop.bootstrap_fragment();
-        let status = Command::new("/usr/bin/open")
-            .arg(format!("http://{}/#token={fragment}", self.authority()))
+        let code = if status == Status::Owned {
+            self.desktop.bootstrap_fragment()
+        } else {
+            self.external_launch_code()?
+        };
+        let opened = Command::new("/usr/bin/open")
+            .arg(format!("http://{}/#token={code}", self.authority()))
             .status()
             .map_err(|e| e.to_string())?;
-        if status.success() {
+        if opened.success() {
             Ok(())
         } else {
-            Err(format!("Could not open the web console ({status})."))
+            Err(format!("Could not open the web console ({opened})."))
+        }
+    }
+
+    /// Check who listens before any secret leaves this process.
+    fn verified_listener(&self) -> Result<Vec<i32>, String> {
+        let processes = listening_processes(self.options.port)?;
+        // SAFETY: getuid takes no arguments and cannot fail.
+        verify_listener(&processes, unsafe { libc::getuid() })
+            .map_err(|reason| format!("{reason} {EXTERNAL_GUIDANCE}"))?;
+        Ok(processes.iter().map(|p| p.pid).collect())
+    }
+
+    /// Why Open Console cannot work for the independent server on the port, or `None`.
+    /// No secret is sent here.
+    fn console_guidance(&self) -> Option<String> {
+        let pids = match self.verified_listener() {
+            Ok(pids) => pids,
+            Err(reason) => return Some(reason),
+        };
+        if pids.iter().any(|pid| self.refused_launch.contains(pid)) {
+            return Some(format!(
+                "Opening this server's console failed before. {EXTERNAL_GUIDANCE}"
+            ));
+        }
+        read_owner_token(&self.state_dir()).err()
+    }
+
+    fn state_dir(&self) -> std::path::PathBuf {
+        self.desktop.running_config(None).0.agents.state_dir
+    }
+
+    /// Ask a verified, same-user rc-troll server for a one-time console code.
+    fn external_launch_code(&mut self) -> Result<String, String> {
+        let pids = self.verified_listener()?;
+        let token = read_owner_token(&self.state_dir())?;
+        let authority = self.authority();
+        let head = format!(
+            "POST /api/auth/launch HTTP/1.0\r\nHost: {authority}\r\nOrigin: http://{authority}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let result = self
+            .request(&head)
+            .map_err(|e| format!("The server did not answer: {e}. {EXTERNAL_GUIDANCE}"))
+            .and_then(|(status, body)| launch_outcome(status, &body));
+        if result.is_err() {
+            self.refused_launch.extend(pids);
+        }
+        result
+    }
+
+    /// The reading that the menu and Settings draw from.
+    fn snapshot(&self, status: Status) -> Snapshot {
+        let (config, error) = self.desktop.running_config(self.listener.as_ref());
+        Snapshot {
+            status,
+            address: self.authority(),
+            config_error: error,
+            running: self
+                .listener
+                .as_ref()
+                .map(|_| Running::from_config(&config)),
+            console: (status == Status::External)
+                .then(|| self.console_guidance())
+                .flatten(),
         }
     }
 
@@ -402,6 +660,14 @@ impl Control {
             .name("rc-troll-menu-server".into())
             .spawn(move || {
                 for action in rx {
+                    let user_action = matches!(
+                        action,
+                        Action::Phone(_)
+                            | Action::Revoke(_)
+                            | Action::Start
+                            | Action::Stop
+                            | Action::Open
+                    );
                     let refresh = matches!(
                         action,
                         Action::Inspect
@@ -430,10 +696,7 @@ impl Control {
                                     .map(|_| ())
                             }),
                         Action::Status => server.status().map(|status| {
-                            let snapshot = Snapshot {
-                                status,
-                                address: server.authority(),
-                            };
+                            let snapshot = server.snapshot(status);
                             super::on_main(move |c| {
                                 c.server_updated(snapshot, None);
                                 c.show_menu(status);
@@ -452,7 +715,7 @@ impl Control {
                         Action::Open => server.open(),
                     };
                     if refresh && let Ok(state) = server.status() {
-                        let address = server.authority();
+                        let snapshot = server.snapshot(state);
                         let phone = server
                             .listener
                             .as_ref()
@@ -463,15 +726,12 @@ impl Control {
                                     .ok()
                             })
                             .unwrap_or_default();
-                        super::on_main(move |c| {
-                            c.server_updated(
-                                Snapshot {
-                                    status: state,
-                                    address,
-                                },
-                                Some(phone),
-                            )
-                        });
+                        super::on_main(move |c| c.server_updated(snapshot, Some(phone)));
+                    }
+                    // Only an action that shows progress ends it. A poll must not clear it.
+                    if user_action {
+                        let failed = result.is_err();
+                        super::on_main(move |c| c.server_action_done(failed));
                     }
                     if let Err(error) = result {
                         super::on_main(move |c| {
@@ -504,5 +764,223 @@ impl Control {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn process(pid: i32, uid: u32, path: &str) -> ListenerProcess {
+        ListenerProcess {
+            pid,
+            uid,
+            executable: Some(path.into()),
+        }
+    }
+
+    #[test]
+    fn only_a_same_user_rc_troll_listener_may_receive_the_owner_token() {
+        let ours = process(10, 501, "/opt/homebrew/bin/rc-troll");
+        assert!(verify_listener(std::slice::from_ref(&ours), 501).is_ok());
+        assert!(
+            verify_listener(std::slice::from_ref(&ours), 502)
+                .unwrap_err()
+                .contains("another user")
+        );
+        let stranger = process(11, 501, "/usr/local/bin/python3");
+        assert!(
+            verify_listener(&[ours.clone(), stranger], 501)
+                .unwrap_err()
+                .contains("not an rc-troll binary")
+        );
+        let lookalike = process(12, 501, "/tmp/rc-troll-evil");
+        assert!(verify_listener(&[lookalike], 501).is_err());
+        let unknown = ListenerProcess {
+            pid: 13,
+            uid: 501,
+            executable: None,
+        };
+        assert!(verify_listener(&[unknown], 501).is_err());
+        assert!(verify_listener(&[], 501).is_err());
+    }
+
+    #[test]
+    fn only_a_launch_code_opens_the_console_and_failures_give_guidance() {
+        assert_eq!(launch_outcome(200, br#"{"code":"abc"}"#).unwrap(), "abc");
+        for (status, body) in [
+            (200, &b"{}"[..]),
+            (401, &b""[..]),
+            (403, &b""[..]),
+            (404, &b""[..]),
+            (500, &b""[..]),
+        ] {
+            let error = launch_outcome(status, body).unwrap_err();
+            assert!(error.contains("rc-troll serve --open"), "{status}: {error}");
+        }
+    }
+
+    /// A stranger answers health as rc-troll. The app refuses before it sends
+    /// the owner token: the listener never receives an Authorization header.
+    #[test]
+    fn a_lookalike_listener_never_receives_the_owner_token() {
+        use std::net::TcpListener;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let token = "ab".repeat(32);
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(state.join("owner.token"))
+                .unwrap();
+            file.write_all(token.as_bytes()).unwrap();
+        }
+        assert_eq!(read_owner_token(&state).unwrap(), token);
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let config = dir.path().join("config.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[server]\nport = {port}\n[agents]\nstate_dir = \"{}\"\n",
+                state.display()
+            ),
+        )
+        .unwrap();
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = received.clone();
+        thread::spawn(move || {
+            for stream in socket.incoming().flatten() {
+                let mut stream = stream;
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(300)))
+                    .unwrap();
+                let mut buf = [0; 4096];
+                let count = stream.read(&mut buf).unwrap_or(0);
+                log.lock().unwrap().extend_from_slice(&buf[..count]);
+                let body = r#"{"ok":true,"service":"rc-troll","protocol":1}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let mut server = Server::new(MenuOptions {
+            host: "127.0.0.1".into(),
+            port,
+            config: Some(config),
+            check: false,
+            port_override: None,
+        })
+        .unwrap();
+        assert_eq!(server.probe(), Status::External);
+        let guidance = server.snapshot(Status::External).console.unwrap();
+        assert!(guidance.contains("not an rc-troll binary"), "{guidance}");
+        let refused = server.external_launch_code().unwrap_err();
+        assert!(refused.contains("rc-troll serve --open"), "{refused}");
+        let bytes = received.lock().unwrap().clone();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(&token), "the token left the app");
+        assert!(!text.to_ascii_lowercase().contains("authorization"));
+    }
+
+    #[test]
+    fn a_shared_or_linked_token_file_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.token");
+        std::fs::write(&path, "ab".repeat(32)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            read_owner_token(dir.path())
+                .unwrap_err()
+                .contains("not private")
+        );
+        let linked = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(&path, linked.path().join("owner.token")).unwrap();
+        assert!(read_owner_token(linked.path()).is_err());
+    }
+
+    /// A real run against `rc-troll serve`. Set RC_TROLL_SERVE_BINARY to the built
+    /// executable and run with `--ignored`. It uses temporary state and a free port.
+    #[test]
+    #[ignore]
+    fn a_real_cli_server_opens_its_console_only_with_the_shared_owner_token() {
+        let binary = std::env::var("RC_TROLL_SERVE_BINARY").expect("RC_TROLL_SERVE_BINARY");
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let write_config = |name: &str, state: &std::path::Path| {
+            let path = dir.path().join(name);
+            std::fs::write(
+                &path,
+                format!(
+                    "[server]\nport = {port}\n[agents]\nstate_dir = \"{}\"\nclaude_config_dirs = []\ncodex_home = \"{}\"\n",
+                    state.display(),
+                    dir.path().join("codex").display()
+                ),
+            )
+            .unwrap();
+            path
+        };
+        let shared = dir.path().join("state");
+        let other = dir.path().join("other-state");
+        let config = write_config("serve.toml", &shared);
+        let mut child = Command::new(&binary)
+            .args(["serve", "--no-connect", "--config"])
+            .arg(&config)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let options = |config: std::path::PathBuf| MenuOptions {
+            host: "127.0.0.1".into(),
+            port,
+            config: Some(config),
+            check: false,
+            port_override: None,
+        };
+        let mut app = Server::new(options(config.clone())).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while app.probe() != Status::External {
+            assert!(Instant::now() < until, "rc-troll serve did not start");
+            thread::sleep(Duration::from_millis(100));
+        }
+        let outcome = (|| {
+            assert_eq!(app.snapshot(Status::External).console, None);
+            let code = app.external_launch_code()?;
+            let body = format!("{{\"token\":\"{code}\"}}");
+            let authority = app.authority();
+            let (status, _) = app
+                .request(&format!(
+                    "POST /api/auth HTTP/1.0\r\nHost: {authority}\r\nOrigin: http://{authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(status, 200, "the launch code opens a session");
+            let mut stranger = Server::new(options(write_config("other.toml", &other))).unwrap();
+            std::fs::create_dir_all(&other).unwrap();
+            rc_troll_server::Desktop::new(
+                rc_troll_config::Config::load(Some(&dir.path().join("other.toml"))).unwrap(),
+                true,
+            )
+            .unwrap();
+            let refused = stranger.external_launch_code().unwrap_err();
+            assert!(refused.contains("another state folder"), "{refused}");
+            let guidance = stranger.snapshot(Status::External).console.unwrap();
+            assert!(guidance.contains("failed before"), "{guidance}");
+            Ok::<_, String>(())
+        })();
+        let _ = child.kill();
+        let _ = child.wait();
+        outcome.unwrap();
     }
 }

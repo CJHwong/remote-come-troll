@@ -10,12 +10,42 @@ pub fn enabled(status: Status) -> bool {
     status == Status::Enabled
 }
 
-pub fn menu_title(status: Status) -> &'static str {
-    if status == Status::RequiresApproval {
-        "Start at login (approve in System Settings)"
-    } else {
-        "Start at login"
+/// What General shows for the login item. Waiting for approval is its own state,
+/// so it never looks the same as Off.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LoginView {
+    pub on: bool,
+    pub note: &'static str,
+    pub needs_approval: bool,
+}
+
+pub fn view(status: Status) -> LoginView {
+    let (on, note, needs_approval) = match status {
+        Status::Enabled => (true, "Starts when you log in.", false),
+        Status::RequiresApproval => (
+            false,
+            "Registered, waiting for your approval in System Settings.",
+            true,
+        ),
+        Status::NotFound => (
+            false,
+            "Off. The registered app copy is missing. Turn on to register this one.",
+            false,
+        ),
+        Status::NotRegistered => (false, "Off. Turn on to start when you log in.", false),
+        _ => (false, "The login item state is unknown.", false),
+    };
+    LoginView {
+        on,
+        note,
+        needs_approval,
     }
+}
+
+/// Open the login items pane of System Settings.
+pub fn open_settings() {
+    // SAFETY: The call opens the login items pane and takes no pointers.
+    unsafe { SMAppService::openSystemSettingsLoginItems() };
 }
 
 fn description(status: Status) -> &'static str {
@@ -44,8 +74,7 @@ fn set(enabled: bool) -> Result<(), String> {
 pub fn toggle() -> Result<(), String> {
     let status = state();
     if status == Status::RequiresApproval {
-        // SAFETY: The call opens the login items pane and takes no pointers.
-        unsafe { SMAppService::openSystemSettingsLoginItems() };
+        open_settings();
         Ok(())
     } else {
         set(!enabled(status))
@@ -70,12 +99,28 @@ mod tests {
     #[test]
     fn approval_opens_settings_and_registered_state_shows_a_checkmark() {
         assert!(!enabled(Status::RequiresApproval));
-        assert!(menu_title(Status::RequiresApproval).contains("System Settings"));
+        assert!(
+            view(Status::RequiresApproval)
+                .note
+                .contains("System Settings")
+        );
         assert!(enabled(Status::Enabled));
-        assert_eq!(menu_title(Status::Enabled), "Start at login");
         assert_eq!(
             description(Status::NotRegistered),
             "does not start at login"
         );
+    }
+
+    #[test]
+    fn approval_pending_is_neither_on_nor_plain_off() {
+        let pending = view(Status::RequiresApproval);
+        assert!(!pending.on && pending.needs_approval);
+        assert!(pending.note.contains("approval"));
+        let on = view(Status::Enabled);
+        assert!(on.on && !on.needs_approval);
+        let off = view(Status::NotRegistered);
+        assert!(!off.on && !off.needs_approval);
+        assert_ne!(off.note, pending.note);
+        assert!(view(Status::NotFound).note.contains("missing"));
     }
 }

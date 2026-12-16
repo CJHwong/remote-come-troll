@@ -202,6 +202,10 @@ impl Sources {
             options.port_override,
             &[],
         )?;
+        if keeps_running_settings(&config) {
+            on_main(|c| c.config_error(Some(EMPTY_SETTINGS_NOTICE.into())));
+            return Ok(());
+        }
         let old = crate::settings().ok_or("Missing menu settings")?;
         let root_changed = self.model.events != config.agents.state_dir;
         // Open all new resources first. A bad path keeps the current streams and state.
@@ -228,9 +232,20 @@ impl Sources {
         on_main(move |c| {
             c.config_error(None);
             c.server_action(crate::server::Action::Address(Box::new(config)));
+            c.config_changed();
         });
         Ok(())
     }
+}
+
+/// The notice for an empty settings file. The server uses the same rule.
+const EMPTY_SETTINGS_NOTICE: &str =
+    "The settings file is empty. The app keeps its running settings.";
+
+/// An empty file is most often a save in progress, so the running routes and
+/// state folder stay. A missing default file is an intentional reset to defaults.
+fn keeps_running_settings(config: &rc_troll_config::Config) -> bool {
+    config.blank_source && !config.missing_source
 }
 fn run(
     rx: Receiver<Request>,
@@ -360,5 +375,32 @@ fn run(
             Err(RecvTimeoutError::Timeout) => Request::Changed,
             Err(RecvTimeoutError::Disconnected) => return,
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_file_keeps_running_settings_and_a_written_file_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, " \n").unwrap();
+        let empty = rc_troll_config::Config::load_with(Some(&path), None, &[]).unwrap();
+        assert!(keeps_running_settings(&empty));
+        std::fs::write(&path, "[server]\nport = 9191\n").unwrap();
+        let written = rc_troll_config::Config::load_with(Some(&path), None, &[]).unwrap();
+        assert!(!keeps_running_settings(&written));
+    }
+
+    #[test]
+    fn a_missing_default_file_applies_the_defaults() {
+        let missing = rc_troll_config::Config {
+            blank_source: true,
+            missing_source: true,
+            ..Default::default()
+        };
+        assert!(!keeps_running_settings(&missing));
     }
 }
