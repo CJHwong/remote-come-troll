@@ -9,7 +9,7 @@ publish = false
 axum = { version = "0.8", features = ["multipart"] }
 image = { version = "0.25", default-features = false, features = ["jpeg","png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "net", "time", "sync", "signal", "fs"] }
-tower-http = { version = "0.6", features = ["compression-gzip", "catch-panic"] }
+tower-http = { version = "0.7", features = ["compression-gzip", "catch-panic"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio","service"] }
 async-stream = "0.3"
