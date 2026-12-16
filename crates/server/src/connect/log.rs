@@ -14,6 +14,8 @@ use super::Devices;
 
 struct Device {
     last: Instant,
+    /// The wall-clock time of `last`, in milliseconds.
+    at: u64,
     open: usize,
     via: String,
 }
@@ -29,10 +31,13 @@ impl Log {
             .map(|(key, d)| {
                 let age = d.last.elapsed().as_secs_f64();
                 let active = d.open > 0 || age < 30.0;
+                // `seen` is an age and changes on every read. `lastSeen` is the wall-clock
+                // time of the last report, so two reads compare equal until it changes.
+                let last_seen = d.at;
                 (
                     active,
                     age.round() as u64,
-                    json!({"id":key,"active":active,"seen":age.round() as u64,"via":d.via}),
+                    json!({"id":key,"active":active,"seen":age.round() as u64,"lastSeen":last_seen,"via":d.via}),
                 )
             })
             .collect();
@@ -48,10 +53,12 @@ impl Log {
         let now = Instant::now();
         let device = self.devices.entry(id.into()).or_insert_with(|| Device {
             last: now,
+            at: 0,
             open: 0,
             via: String::new(),
         });
         device.last = now;
+        device.at = super::now_ms();
         device.open = usize::from(state == "active");
         device.via = "dumbpipe".into();
     }

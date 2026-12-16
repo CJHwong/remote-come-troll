@@ -268,6 +268,10 @@ pub(super) fn claude_rows(
             transcript_path: transcript,
             seen: pane.seen.clone(),
             started_at: start,
+            process_started: procs
+                .get(&pid)
+                .map(|p| p.started.clone())
+                .unwrap_or_default(),
             updated_at: updated,
             config_dir: origin.config.into(),
             host: origin.host.into(),
@@ -364,6 +368,7 @@ pub(super) fn codex_rows(
                 agent_pid: e.pid,
                 transcript_path: String::new(),
                 started_at: None,
+                process_started: procs[&e.pid].started.clone(),
                 updated_at: (e.ts != 0.).then_some((e.ts * 1000.) as i64),
                 config_dir: origin.config.into(),
                 host: origin.host.into(),

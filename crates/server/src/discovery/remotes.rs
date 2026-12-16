@@ -18,6 +18,8 @@ use std::{
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
+const BACKLOG_PER_POLL: u64 = 4 * 1024 * 1024;
+
 #[derive(Default)]
 struct State {
     // The stream writes to the verified hostname, which can differ from
@@ -64,6 +66,15 @@ impl Remote {
             state: Mutex::default(),
             probe: AsyncMutex::default(),
         })
+    }
+    /// Test seam: a finished, connected probe with these rows.
+    #[cfg(test)]
+    pub(crate) fn seed(&self, rows: Vec<Session>) {
+        let mut state = self.state.lock().unwrap();
+        state.next = Some(Instant::now() + Duration::from_secs(3600));
+        state.loaded = true;
+        state.error.clear();
+        state.rows = rows;
     }
     pub fn info(&self) -> (String, bool) {
         let s = self.state.lock().unwrap();
@@ -259,12 +270,16 @@ impl EventTail {
  *) :;;
  esac
  [ "$off" -eq "$size" ] && continue
+ if [ "$off" -ge 0 ] && [ "$((size-off))" -gt {cap} ]; then size=$((off+{cap})); fi
  printf '%s\0%s\0' "$name" "$size"
- if [ "$off" -lt 0 ] || [ "$off" -gt "$size" ]; then head -c "$size" "$f" | tail -n 400; else tail -c "+$((off+1))" "$f" | head -c "$((size-off))"; fi || exit 1
+ if [ "$off" -lt 0 ] || [ "$off" -gt "$size" ]; then head -c "$size" "$f" | tail -n 400 | tail -c {cap}; else tail -c "+$((off+1))" "$f" | head -c "$((size-off))"; fi || exit 1
  printf '\0'
 done
 :"#,
-            remote_path_expr(base)
+            remote_path_expr(base),
+            // One poll reads at most this much per file, so a long backlog arrives over
+            // several polls and never meets the subprocess output limit.
+            cap = BACKLOG_PER_POLL,
         );
         let bytes = script(host, &body, 15).await?;
         let mut fields = bytes.split(|b| *b == 0);

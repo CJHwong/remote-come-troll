@@ -20,7 +20,8 @@ use iroh::{
 use iroh_tickets::endpoint::EndpointTicket;
 use jni::EnvUnowned;
 use jni::objects::JObject;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 mod log;
@@ -28,6 +29,17 @@ mod protocol;
 mod relay;
 
 use protocol::{ALPN, HANDSHAKE, Hello, Reply, transport};
+
+/// Any app on the phone can open loopback connections. Each one holds a task
+/// and an iroh stream, so the count is bounded like the desktop side.
+const MAX_LOCAL_CONNECTIONS: usize = 64;
+
+/// Take a slot for an accepted connection. When none is free the socket is
+/// dropped at once, so the asker sees a close and the accept loop never waits.
+fn admit(tcp: TcpStream, slots: &Arc<Semaphore>) -> Option<(TcpStream, OwnedSemaphorePermit)> {
+    let permit = Arc::clone(slots).try_acquire_owned().ok()?;
+    Some((tcp, permit))
+}
 
 struct Pipe {
     token: CancellationToken,
@@ -39,6 +51,36 @@ static INIT: Once = Once::new();
 /// The device token issued by the studio on enrollment. Dart reads it once the
 /// first probe has crossed the tunnel, then stores it in secure storage.
 static DEVICE_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+
+/// The studio's last refusal of this device, such as "device not enrolled".
+/// Dart reads it when the console stops answering, so a revoked phone is not
+/// shown as merely offline. A greeting the studio accepts clears it.
+static REFUSAL: Mutex<Option<String>> = Mutex::new(None);
+
+fn record_refusal(reply: &Reply) {
+    let mut slot = REFUSAL.lock().unwrap_or_else(|p| p.into_inner());
+    *slot = (!reply.ok).then(|| reply.error.clone());
+}
+
+/// Copy the last refusal text into `output`. Returns its byte length, 0 when
+/// there is none, and -1 on bad arguments. A longer text is cut at `length`.
+///
+/// # Safety
+/// `output` must be valid for `length` bytes when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rct_pipe_refusal(output: *mut u8, length: usize) -> c_int {
+    if output.is_null() || length == 0 {
+        return -1;
+    }
+    let refusal = REFUSAL.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let Some(text) = refusal else {
+        return 0;
+    };
+    let count = text.len().min(length).min(c_int::MAX as usize);
+    // SAFETY: the caller guarantees `length` writable bytes and count <= length.
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), output, count) };
+    count as c_int
+}
 
 /// Return the device public key as 64 hexadecimal bytes.
 ///
@@ -63,6 +105,41 @@ pub unsafe extern "C" fn rct_pipe_device_key(secret: *const c_char, output: *mut
     // SAFETY: the output holds 64 bytes, the key is 64 bytes, and they do not overlap.
     unsafe { std::ptr::copy_nonoverlapping(key.as_ptr(), output, key.len()) };
     0
+}
+
+/// Copy the endpoint id of `ticket` into `output` as 64 hexadecimal bytes.
+/// Returns 0 on success, -1 on bad arguments, -2 for text that is not UTF-8,
+/// and -3 for text that is not an endpoint ticket. The phone keys a device
+/// token by this id, because the ticket text changes with relays and addresses
+/// while the computer stays the same.
+///
+/// # Safety
+/// `ticket` must be null-terminated, and `output` must be valid for `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rct_ticket_endpoint(
+    ticket: *const c_char,
+    output: *mut u8,
+    length: usize,
+) -> c_int {
+    if ticket.is_null() || output.is_null() || length < 64 {
+        return -1;
+    }
+    // SAFETY: the caller passes a null-terminated ticket string.
+    let Ok(text) = (unsafe { CStr::from_ptr(ticket) }).to_str() else {
+        return -2;
+    };
+    let Some(id) = ticket_endpoint(text) else {
+        return -3;
+    };
+    // SAFETY: the caller guarantees `length` >= 64 writable bytes and the id is 64 bytes.
+    unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), output, 64) };
+    0
+}
+
+fn ticket_endpoint(text: &str) -> Option<String> {
+    let ticket = text.parse::<EndpointTicket>().ok()?;
+    let id = ticket.endpoint_addr().id.to_string();
+    (id.len() == 64).then_some(id)
 }
 
 /// Store the Java VM and application context that iroh's Android resolver needs.
@@ -221,6 +298,9 @@ pub extern "C" fn rct_pipe_stop() {
     if let Ok(mut slot) = DEVICE_TOKEN.lock() {
         *slot = None;
     }
+    if let Ok(mut slot) = REFUSAL.lock() {
+        *slot = None;
+    }
 }
 
 async fn run(
@@ -250,6 +330,9 @@ async fn run(
             ticking.awake.tick(now_ms());
         }
     });
+    let slots = Arc::new(Semaphore::new(MAX_LOCAL_CONNECTIONS));
+    // Log the first refusal of a run of them, so a flood does not fill the log.
+    let mut refusing = false;
     // A listener that keeps failing would spin a core while the studio is unreachable.
     let mut failures: u32 = 0;
     loop {
@@ -276,8 +359,17 @@ async fn run(
                 continue;
             }
         };
+        let Some((tcp, permit)) = admit(tcp, &slots) else {
+            if !refusing {
+                log::line("refusing local connections: too many are open");
+            }
+            refusing = true;
+            continue;
+        };
+        refusing = false;
         let studio = Arc::clone(&studio);
         tokio::spawn(async move {
+            let _permit = permit;
             // A forward ends when either side closes. The cause is kept as one line, with
             // no ticket or prompt in it.
             match forward(tcp, &studio).await {
@@ -459,6 +551,7 @@ async fn forward(tcp: tokio::net::TcpStream, studio: &Studio) -> Result<()> {
     )
     .await?;
     let reply: Reply = serde_json::from_slice(&protocol::read_greeting(&mut recv).await?)?;
+    record_refusal(&reply);
     if !reply.ok {
         anyhow::bail!("the studio did not accept this device: {}", reply.error);
     }
@@ -473,8 +566,111 @@ async fn forward(tcp: tokio::net::TcpStream, studio: &Studio) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ALPN, Awake, CancellationToken, PAUSED_AFTER_MS, TcpListener, asker_left, run, transport,
+        ALPN, Awake, CancellationToken, MAX_LOCAL_CONNECTIONS, PAUSED_AFTER_MS, TcpListener, admit,
+        asker_left, run, transport,
     };
+
+    #[tokio::test]
+    async fn connections_past_the_limit_are_closed_at_once() {
+        use std::sync::Arc;
+        use tokio::io::AsyncReadExt;
+        use tokio::sync::Semaphore;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let slots = Arc::new(Semaphore::new(MAX_LOCAL_CONNECTIONS));
+        let mut held = Vec::new();
+        let mut clients = Vec::new();
+        for _ in 0..MAX_LOCAL_CONNECTIONS {
+            clients.push(
+                tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap(),
+            );
+            let (tcp, _) = listener.accept().await.unwrap();
+            held.push(admit(tcp, &slots).expect("a slot is free"));
+        }
+        let mut extra = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let (tcp, _) = listener.accept().await.unwrap();
+        assert!(admit(tcp, &slots).is_none());
+        let mut byte = [0u8; 1];
+        let read = tokio::time::timeout(std::time::Duration::from_secs(2), extra.read(&mut byte))
+            .await
+            .expect("the refused socket closes promptly");
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        // A finished forward returns its slot.
+        held.pop();
+        let _next = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let (tcp, _) = listener.accept().await.unwrap();
+        assert!(admit(tcp, &slots).is_some());
+        drop(clients);
+    }
+
+    /// Two tickets for one computer with different addresses share one id, so a
+    /// token keyed by that id survives a relay or address change.
+    #[test]
+    fn a_ticket_endpoint_ignores_addresses() {
+        use iroh::{EndpointAddr, SecretKey, TransportAddr};
+        use iroh_tickets::endpoint::EndpointTicket;
+        use std::str::FromStr;
+
+        let key = SecretKey::from_str(&"07".repeat(32)).expect("a valid test key");
+        let bare = EndpointTicket::new(EndpointAddr::new(key.public())).to_string();
+        let addressed = EndpointTicket::new(EndpointAddr::from_parts(
+            key.public(),
+            [TransportAddr::Ip(
+                "192.0.2.1:4433".parse().expect("an address"),
+            )],
+        ))
+        .to_string();
+        assert_ne!(bare, addressed);
+        let id = super::ticket_endpoint(&bare).expect("the bare ticket parses");
+        assert_eq!(id, key.public().to_string());
+        assert_eq!(super::ticket_endpoint(&addressed), Some(id.clone()));
+        assert_eq!(super::ticket_endpoint("endpointnot-a-ticket"), None);
+
+        let text = std::ffi::CString::new(bare).expect("no interior null");
+        let mut output = [0u8; 64];
+        // SAFETY: the ticket is null-terminated and the output holds 64 bytes.
+        let result =
+            unsafe { super::rct_ticket_endpoint(text.as_ptr(), output.as_mut_ptr(), output.len()) };
+        assert_eq!(result, 0);
+        assert_eq!(std::str::from_utf8(&output).expect("hex"), id);
+        // SAFETY: a short buffer is refused before any write.
+        let short = unsafe { super::rct_ticket_endpoint(text.as_ptr(), output.as_mut_ptr(), 10) };
+        assert_eq!(short, -1);
+    }
+
+    /// A refusal stays readable until an accepted greeting clears it.
+    #[test]
+    fn a_refusal_is_kept_until_a_greeting_succeeds() {
+        use super::{Reply, rct_pipe_refusal, record_refusal};
+        let read = |length: usize| {
+            let mut output = vec![0u8; length];
+            // SAFETY: the output holds `length` bytes.
+            let count = unsafe { rct_pipe_refusal(output.as_mut_ptr(), length) };
+            output.truncate(count.max(0) as usize);
+            (count, String::from_utf8(output).expect("utf-8"))
+        };
+        record_refusal(&Reply {
+            ok: false,
+            error: "device not enrolled".into(),
+            ..Reply::default()
+        });
+        assert_eq!(read(256), (19, "device not enrolled".into()));
+        assert_eq!(read(6), (6, "device".into()));
+        record_refusal(&Reply {
+            ok: true,
+            ..Reply::default()
+        });
+        assert_eq!(read(256).0, 0);
+        // SAFETY: a null output is refused before any write.
+        assert_eq!(unsafe { rct_pipe_refusal(std::ptr::null_mut(), 8) }, -1);
+    }
 
     #[test]
     fn a_gap_between_ticks_marks_one_pause() {

@@ -45,7 +45,7 @@ fn roots(c: &Config, s: &Session) -> Vec<PathBuf> {
     roots
         .into_iter()
         .filter_map(|p| p.canonicalize().ok())
-        .filter(|p| p != Path::new("/"))
+        .filter(|p| crate::safe_file::usable_root(p))
         .collect()
 }
 /// Return the authorized root, the canonical file and its path under the root.
@@ -118,6 +118,11 @@ async fn remote(c: &Config, s: &Session, payload: Value) -> Result<Value> {
     }
 }
 pub async fn exist(c: &Config, s: &Session, paths: &[String]) -> Result<Value> {
+    if s.host != "Local" && s.cwd == "/" {
+        let files: serde_json::Map<_, _> =
+            paths.iter().map(|p| (p.clone(), false.into())).collect();
+        return Ok(json!({"files":files}));
+    }
     if s.host != "Local" && !s.cwd.is_empty() {
         return remote(c, s, json!({"root":s.cwd,"paths":paths})).await;
     }
@@ -169,6 +174,13 @@ pub async fn read(c: &Config, s: &Session, path: &str) -> Result<Value> {
         .map_or(path, |m| m.as_str());
     if path.is_empty() || path.contains('\0') || s.cwd.is_empty() {
         return Err(ApiError::new(400, "path", "invalid file path"));
+    }
+    if s.host != "Local" && s.cwd == "/" {
+        return Err(ApiError::new(
+            403,
+            "outside",
+            "the file is outside the session folder",
+        ));
     }
     if s.host != "Local" {
         let image = image_type(Path::new(path));
@@ -228,24 +240,30 @@ fn render(mut v: Value, image: Option<&str>, bytes: &[u8]) -> Value {
 fn peer_request(v: &Value) -> std::io::Result<Value> {
     use std::io::{Error, ErrorKind, Read};
     let invalid = || Error::new(ErrorKind::InvalidInput, "invalid file request");
+    if v["tail"].is_u64() {
+        return peer_tail(v);
+    }
     let root = Path::new(v["root"].as_str().ok_or_else(invalid)?);
     if !root.is_absolute() {
         return Err(invalid());
     }
-    let roots = [root.canonicalize()?];
+    let root = root.canonicalize()?;
+    let usable = crate::safe_file::usable_root(&root);
+    let roots = [root];
     if let Some(paths) = v["paths"].as_array() {
         let mut files = serde_json::Map::new();
         for p in paths {
             let path = p.as_str().ok_or_else(invalid)?;
-            files.insert(
-                path.into(),
-                Value::Bool(resolve(&roots, clean(path)).is_ok()),
-            );
+            let found = usable && resolve(&roots, clean(path)).is_ok();
+            files.insert(path.into(), Value::Bool(found));
         }
         return Ok(json!({"files":files}));
     }
     let path = v["path"].as_str().ok_or_else(invalid)?;
     let limit = v["limit"].as_u64().ok_or_else(invalid)?;
+    if !usable {
+        return Ok(json!({"error":"outside"}));
+    }
     let (root, _, relative) = match resolve(&roots, path) {
         Ok(found) => found,
         Err(e) => return Ok(json!({"error":e.code})),
@@ -263,6 +281,59 @@ fn peer_request(v: &Value) -> std::io::Result<Value> {
         &bytes,
     ))
 }
+
+/// The helper resolves `~/` itself, because the server never learns the
+/// remote home directory.
+fn peer_root(text: &str) -> Option<PathBuf> {
+    let path = match text.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        None => PathBuf::from(text),
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    let real = path.canonicalize().ok()?;
+    crate::safe_file::usable_root(&real).then_some(real)
+}
+
+/// Read the last `tail` bytes of a task output file under one of `roots`.
+/// Size and content come from the one descriptor `safe_file::open` returns,
+/// so a rename between the check and the read cannot change the file.
+fn peer_tail(v: &Value) -> std::io::Result<Value> {
+    use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
+    let invalid = || Error::new(ErrorKind::InvalidInput, "invalid task output request");
+    let tail = v["tail"].as_u64().ok_or_else(invalid)?;
+    let path = v["path"].as_str().ok_or_else(invalid)?;
+    if !Path::new(path).is_absolute() || path.contains('\0') {
+        return Ok(json!({"error":"outside"}));
+    }
+    let roots: Vec<PathBuf> = v["roots"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter_map(|root| peer_root(root.as_str()?))
+        .collect();
+    if roots.is_empty() {
+        return Ok(json!({"error":"outside"}));
+    }
+    let (root, _, relative) = match resolve(&roots, path) {
+        Ok(found) => found,
+        Err(e) => return Ok(json!({"error":e.code})),
+    };
+    let Ok(mut file) = crate::safe_file::open(&root, &relative) else {
+        return Ok(json!({"error":"outside"}));
+    };
+    let size = file.metadata()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(tail)))?;
+    let mut bytes = Vec::new();
+    file.take(tail).read_to_end(&mut bytes)?;
+    Ok(json!({
+        "text": String::from_utf8_lossy(&bytes),
+        "truncated": size > tail,
+        "size": size,
+    }))
+}
+
 pub fn remote_files() -> std::result::Result<(), String> {
     let v: Value = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
     let response = peer_request(&v).map_err(|e| e.to_string())?;
@@ -315,4 +386,78 @@ fn remote_previews_obey_root_type_and_byte_limits() {
         found["files"],
         json!({"text":true,"link":false,"missing":false})
     );
+    let whole_disk = peer_request(&json!({"root":"/","path":"etc/hosts","limit":10_000})).unwrap();
+    assert_eq!(whole_disk["error"], "outside");
+    let whole_disk = peer_request(&json!({"root":"/","paths":["etc/hosts"]})).unwrap();
+    assert_eq!(whole_disk["files"], json!({"etc/hosts":false}));
+}
+
+#[test]
+fn remote_task_output_is_read_through_one_descriptor_under_a_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let tasks = base.join("work/tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    std::fs::write(tasks.join("t1.output"), b"0123456789").unwrap();
+    let outside = base.join("outside/tasks");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("t2.output"), b"private").unwrap();
+    std::os::unix::fs::symlink(outside.join("t2.output"), tasks.join("link.output")).unwrap();
+    std::os::unix::fs::symlink(&outside, base.join("work/linked")).unwrap();
+    let work = base.join("work");
+    let tail = |roots: Value, path: &Path, tail: u64| {
+        peer_request(&json!({"roots":roots,"path":path,"tail":tail})).unwrap()
+    };
+    let whole = tail(json!([work]), &tasks.join("t1.output"), 100);
+    assert_eq!(whole["text"], "0123456789");
+    assert_eq!(whole["truncated"], false);
+    let end = tail(json!([work]), &tasks.join("t1.output"), 4);
+    assert_eq!(
+        (end["text"].as_str(), end["truncated"].as_bool()),
+        (Some("6789"), Some(true))
+    );
+    assert_eq!(end["size"], 10);
+    for path in [
+        tasks.join("link.output"),
+        base.join("work/linked/t2.output"),
+        outside.join("t2.output"),
+    ] {
+        assert_eq!(
+            tail(json!([work]), &path, 100)["error"],
+            "outside",
+            "{path:?}"
+        );
+    }
+    let whole_disk = tail(json!(["/"]), &tasks.join("t1.output"), 100);
+    assert_eq!(whole_disk["error"], "outside");
+    // A root given through a symlinked ancestor still works: the helper
+    // canonicalizes it before the descriptor walk.
+    std::os::unix::fs::symlink(&base, base.join("alias")).unwrap();
+    let aliased = tail(
+        json!([base.join("alias/work")]),
+        &tasks.join("t1.output"),
+        100,
+    );
+    assert_eq!(aliased["text"], "0123456789");
+    assert_eq!(
+        tail(json!([work]), &tasks.join("none.output"), 100)["error"],
+        "missing"
+    );
+}
+
+#[tokio::test]
+async fn a_remote_session_at_the_disk_root_is_refused_before_ssh() {
+    // No remote is configured. Reaching the ssh path would give 409 `host`.
+    let config = Config::default();
+    let session = Session {
+        host: "spark".into(),
+        cwd: "/".into(),
+        ..Default::default()
+    };
+    let error = read(&config, &session, "etc/hosts").await.unwrap_err();
+    assert_eq!((error.status, error.code.as_str()), (403, "outside"));
+    let found = exist(&config, &session, &["etc/hosts".into()])
+        .await
+        .unwrap();
+    assert_eq!(found["files"], json!({"etc/hosts":false}));
 }

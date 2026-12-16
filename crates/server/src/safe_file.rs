@@ -14,42 +14,70 @@
 //! inode came from. A mount point inside the root is treated as part of it.
 
 use rustix::fs::{Mode, OFlags, openat};
-use std::{ffi::OsStr, fs::File, io, os::fd::OwnedFd, path::Path};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io,
+    os::fd::OwnedFd,
+    path::{Component, Path},
+};
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-/// Open `root/relative` without following a symlink in any component.
+/// A root that grants the whole disk is never a containment boundary.
+pub fn usable_root(root: &Path) -> bool {
+    root.is_absolute() && root != Path::new("/")
+}
+
+/// Only plain names. A root, prefix, `.` or `..` would let `openat` leave the
+/// directory it was given.
+fn names(path: &Path) -> io::Result<Vec<&OsStr>> {
+    path.components()
+        .map(|component| match component {
+            Component::Normal(name) => Ok(name),
+            _ => Err(invalid("the path contains a non-plain component")),
+        })
+        .collect()
+}
+
+fn directory(parent: &OwnedFd, name: &OsStr) -> io::Result<OwnedFd> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(openat(parent, name, flags, Mode::empty())?)
+}
+
+/// Walk from `/` so a symlink swapped into an ancestor of the root cannot
+/// move the walk into another tree. The caller passes a canonical root.
+fn open_root(root: &Path) -> io::Result<OwnedFd> {
+    if !usable_root(root) {
+        return Err(invalid("the root is not a usable absolute directory"));
+    }
+    let relative = root
+        .strip_prefix("/")
+        .map_err(|_| invalid("the root is not absolute"))?;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut current = rustix::fs::open("/", flags, Mode::empty())?;
+    for name in names(relative)? {
+        current = directory(&current, name)?;
+    }
+    Ok(current)
+}
+
+/// Open `root/relative` without following a symlink in any component of
+/// either part.
 pub fn open(root: &Path, relative: &Path) -> io::Result<File> {
-    let root = rustix::fs::open(
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    let components: Vec<&OsStr> = relative
-        .components()
-        .map(|component| component.as_os_str())
-        .collect();
-    if components.is_empty() {
+    let components = names(relative)?;
+    let Some((last, parents)) = components.split_last() else {
         return Err(invalid("the path names the root directory"));
+    };
+    let mut current = open_root(root)?;
+    for name in parents {
+        current = directory(&current, name)?;
     }
-    let mut current: OwnedFd = root;
-    for (index, name) in components.iter().enumerate() {
-        if *name == "." || *name == ".." {
-            return Err(invalid("the path contains a traversal component"));
-        }
-        let last = index + 1 == components.len();
-        let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        flags |= if last {
-            // A FIFO opened for reading blocks until a writer appears.
-            OFlags::NONBLOCK
-        } else {
-            OFlags::DIRECTORY
-        };
-        current = openat(&current, *name, flags, Mode::empty())?;
-    }
-    let file = File::from(current);
+    // A FIFO opened for reading blocks until a writer appears.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = File::from(openat(&current, *last, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {
         return Err(invalid("the path is not a regular file"));
     }
@@ -64,7 +92,8 @@ mod tests {
     #[test]
     fn ordinary_files_and_inside_links_are_readable() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("work");
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("work");
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("sub")).unwrap();
         fs::write(root.join("sub/file"), b"ok").unwrap();
@@ -81,14 +110,30 @@ mod tests {
     #[test]
     fn traversal_symlinks_and_special_files_are_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("work");
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("work");
         fs::create_dir(&root).unwrap();
-        let outside = dir.path().join("outside");
+        let outside = base.join("outside");
         fs::write(&outside, b"private").unwrap();
         symlink(&outside, root.join("link")).unwrap();
-        for path in ["../outside", "link", ".", ""] {
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("file"), b"inside").unwrap();
+        let absolute_inside = root.join("file");
+        let absolute_inside = absolute_inside.to_str().unwrap();
+        for path in [
+            "../outside",
+            "link",
+            ".",
+            "",
+            "/etc/hosts",
+            absolute_inside,
+            "sub/../file",
+            "./file",
+        ] {
             assert!(open(&root, Path::new(path)).is_err(), "{path}");
         }
+        assert!(open(Path::new("/"), Path::new("etc/hosts")).is_err());
+        assert!(open(Path::new("relative"), Path::new("file")).is_err());
         let fifo = root.join("fifo");
         let status = std::process::Command::new("mkfifo")
             .arg(&fifo)
@@ -96,5 +141,20 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert!(open(&root, Path::new("fifo")).is_err());
+    }
+
+    #[test]
+    fn a_symlink_in_an_ancestor_of_the_root_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        for (tree, text) in [("real", "real"), ("alt", "alt")] {
+            fs::create_dir_all(base.join(tree).join("work")).unwrap();
+            fs::write(base.join(tree).join("work/file"), text).unwrap();
+        }
+        assert!(open(&base.join("real/work"), Path::new("file")).is_ok());
+        symlink(base.join("real"), base.join("link")).unwrap();
+        // A canonical root never holds a symlink, so meeting one means an
+        // ancestor changed after the caller resolved it.
+        assert!(open(&base.join("link/work"), Path::new("file")).is_err());
     }
 }

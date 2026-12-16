@@ -28,6 +28,10 @@ pub struct LiveRow {
     pub agent_pid: i32,
     pub transcript_path: String,
     pub started_at: Option<i64>,
+    /// The agent's process start time as `ps -o lstart` printed it during the scan.
+    /// Discovery and the terminal check read the same table on the same host, so
+    /// an exact match ties a target to the process discovery saw.
+    pub process_started: String,
     pub updated_at: Option<i64>,
     pub config_dir: String,
     pub host: String,
@@ -249,7 +253,20 @@ impl Store {
                 // A successful discovery is a replacement, including an empty result.
                 self.live
                     .retain(|key, _| key.split_once('/').is_none_or(|(name, _)| name != host));
+                // The checkpoint keys a session by host and id. Two runtimes that report one
+                // id on one host would share that key, so neither becomes a live target.
+                let mut runtimes: BTreeMap<&str, &str> = BTreeMap::new();
+                let mut clashing = std::collections::BTreeSet::new();
+                for row in &rows {
+                    let seen = runtimes.entry(&row.session_id).or_insert(&row.runtime);
+                    if *seen != row.runtime {
+                        clashing.insert(row.session_id.clone());
+                    }
+                }
                 for row in rows {
+                    if clashing.contains(&row.session_id) {
+                        continue;
+                    }
                     let key = format!("{host}/{}", row.session_id);
                     let session = self.sessions.entry(key.clone()).or_default();
                     // The event phase is needed for the next event, even while the
@@ -350,6 +367,27 @@ mod tests {
             updated_at: Some(1_000_000),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn two_runtimes_with_one_id_on_one_host_are_never_live_targets() {
+        let mut store = Store::default();
+        let codex = LiveRow {
+            runtime: "codex".into(),
+            pane_id: "%2".into(),
+            ..live("dup", "busy", false)
+        };
+        store.reduce(Action::Live(
+            "office".into(),
+            vec![
+                live("dup", "busy", false),
+                codex,
+                live("solo", "idle", false),
+            ],
+        ));
+        // The shared checkpoint key cannot tell them apart, so neither row may bind a pane.
+        assert!(!store.live.contains_key("office/dup"));
+        assert!(store.live.contains_key("office/solo"));
     }
 
     #[test]

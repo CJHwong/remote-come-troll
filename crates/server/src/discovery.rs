@@ -36,7 +36,8 @@ pub use rc_troll_session::LiveRow as Session;
 pub enum Lookup {
     Found(Box<Session>),
     Missing,
-    /// Two machines have this id, and the caller named no host (rule 12).
+    /// More than one row has this id on the named host, or on any host when the
+    /// caller named none. An operation never guesses (rule 12).
     Ambiguous,
 }
 
@@ -212,11 +213,32 @@ impl Discovery {
         if let Some(row) = select_row(&rows, id, host) {
             return Lookup::Found(Box::new(row.clone()));
         }
-        let shared = rows.iter().filter(|s| s.session_id == id).count() > 1;
-        if shared && host.is_none_or(str::is_empty) {
+        let host = host.filter(|h| !h.is_empty());
+        let matching = rows
+            .iter()
+            .filter(|s| s.session_id == id && host.is_none_or(|h| s.host == h))
+            .count();
+        if matching > 1 {
             Lookup::Ambiguous
         } else {
             Lookup::Missing
+        }
+    }
+    /// Test seam: fixed scan results for this machine and for each named remote. Everything
+    /// after the scan (event overlay, checkpoint, merge, view) still runs for real.
+    #[cfg(test)]
+    pub(crate) async fn seed(&self, local: Vec<Session>, remote: &[(&str, Vec<Session>)]) {
+        let mut state = self.local.lock().await;
+        state.scanned = Some(Instant::now());
+        state.rows = local;
+        drop(state);
+        for (name, rows) in remote {
+            let source = self
+                .remotes
+                .iter()
+                .find(|r| r.config.name == *name)
+                .unwrap();
+            source.seed(rows.clone());
         }
     }
     async fn local_rows(&self, force: bool) -> Vec<Session> {
@@ -502,6 +524,8 @@ impl Discovery {
         Err("Could not verify the current Claude session status.".into())
     }
 }
+/// One row per (host, runtime, session id). Two observations of one session keep the newest.
+/// The same id on two machines, or under two runtimes, is two sessions (rule 12).
 fn merge(rows: Vec<Session>) -> Vec<Session> {
     let mut panes = HashMap::new();
     let mut threads = HashMap::new();
@@ -512,23 +536,28 @@ fn merge(rows: Vec<Session>) -> Vec<Session> {
                 .or_insert(0) += 1;
         }
         if s.runtime == "codex" {
-            *threads.entry(s.session_id.clone()).or_insert(0) += 1;
+            *threads
+                .entry((s.host.clone(), s.session_id.clone()))
+                .or_insert(0) += 1;
         }
     }
-    let mut unique: HashMap<String, Session> = HashMap::new();
+    let mut unique: HashMap<(String, String, String), Session> = HashMap::new();
     for mut s in rows {
         if panes
             .get(&(s.host.clone(), s.pane_id.clone()))
             .is_some_and(|n| *n > 1)
-            || threads.get(&s.session_id).is_some_and(|n| *n > 1)
+            || threads
+                .get(&(s.host.clone(), s.session_id.clone()))
+                .is_some_and(|n| *n > 1)
         {
             s.codex_thread_verified = false;
         }
+        let key = (s.host.clone(), s.runtime.clone(), s.session_id.clone());
         if unique
-            .get(&s.session_id)
+            .get(&key)
             .is_none_or(|old| old.updated_at.unwrap_or(0) <= s.updated_at.unwrap_or(0))
         {
-            unique.insert(s.session_id.clone(), s);
+            unique.insert(key, s);
         }
     }
     let mut rows: Vec<_> = unique.into_values().collect();
@@ -545,6 +574,8 @@ fn merge(rows: Vec<Session>) -> Vec<Session> {
             std::cmp::Reverse(s.updated_at.unwrap_or(0)),
             s.title.to_lowercase(),
             s.session_id.clone(),
+            s.host.clone(),
+            s.runtime.clone(),
         )
     });
     rows
@@ -792,13 +823,53 @@ mod tests {
             updated_at: Some(100),
             ..row.clone()
         };
+        // Two local rows claim pane %0, so neither may deliver. The office row is another
+        // machine's session with the same id: it stays a separate row and keeps delivery.
         let result = merge(vec![row, other, remote]);
-        assert_eq!(result.len(), 2);
-        assert!(result.iter().all(|s| !s.codex_thread_verified));
-        assert_eq!(
-            result.iter().find(|s| s.session_id == "a").unwrap().host,
-            "office"
-        );
+        assert_eq!(result.len(), 3);
+        let on = |host: &str, id: &str| {
+            result
+                .iter()
+                .find(|s| s.host == host && s.session_id == id)
+                .unwrap()
+        };
+        assert!(!on("Local", "a").codex_thread_verified);
+        assert!(!on("Local", "b").codex_thread_verified);
+        assert!(on("office", "a").codex_thread_verified);
+    }
+    #[test]
+    fn merge_keeps_one_id_apart_by_host_and_runtime() {
+        let base = Session {
+            runtime: "claude".into(),
+            session_id: "dup".into(),
+            host: "Local".into(),
+            updated_at: Some(10),
+            ..Default::default()
+        };
+        let newer = Session {
+            updated_at: Some(20),
+            title: "newer".into(),
+            ..base.clone()
+        };
+        let office = Session {
+            host: "office".into(),
+            ..base.clone()
+        };
+        let codex = Session {
+            runtime: "codex".into(),
+            ..base.clone()
+        };
+        let result = merge(vec![base, newer, office, codex]);
+        // Two observations of Local/claude/dup collapse to the newest one.
+        assert_eq!(result.len(), 3);
+        let local: Vec<_> = result
+            .iter()
+            .filter(|s| s.host == "Local" && s.runtime == "claude")
+            .collect();
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].title, "newer");
+        assert!(result.iter().any(|s| s.host == "office"));
+        assert!(result.iter().any(|s| s.runtime == "codex"));
     }
 }
 

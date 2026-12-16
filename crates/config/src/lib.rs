@@ -54,6 +54,10 @@ pub struct Config {
     /// A load like that must not count as a removal of any configured key.
     #[serde(skip)]
     pub blank_source: bool,
+    /// True when the optional default file does not exist. Deleting it selects the
+    /// defaults; an empty file is more likely a save in progress.
+    #[serde(skip)]
+    pub missing_source: bool,
     #[serde(default = "version")]
     pub version: u32,
     #[serde(default)]
@@ -212,6 +216,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             blank_source: false,
+            missing_source: false,
             version: version(),
             routes: BTreeMap::new(),
             server: ServerConfig::default(),
@@ -292,6 +297,7 @@ impl Config {
             }
             Err(e) if !explicit && e.kind() == io::ErrorKind::NotFound => Self {
                 blank_source: true,
+                missing_source: true,
                 ..Self::default()
             },
             Err(e) => return Err(format!("{}: {e}", path.display())),

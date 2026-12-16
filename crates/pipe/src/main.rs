@@ -90,6 +90,8 @@ struct Control {
     waiting: Mutex<HashMap<u64, oneshot::Sender<Answer>>>,
     reload: Notify,
     admissions: Mutex<Admissions>,
+    /// The allowlist the studio writes. An admission is checked against it again.
+    allow_file: Option<PathBuf>,
 }
 
 impl Control {
@@ -329,7 +331,10 @@ async fn listen(
     let next_connection = Arc::new(AtomicU64::new(1));
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let streams = Arc::new(Semaphore::new(MAX_CONCURRENT_STREAMS));
-    let control = Arc::new(Control::default());
+    let control = Arc::new(Control {
+        allow_file: allow_file.clone(),
+        ..Control::default()
+    });
     let shutdown = Arc::new(Notify::new());
     if let Some(path) = allow_file.clone() {
         tokio::spawn(watch_allowlist(
@@ -484,9 +489,13 @@ async fn forward_stream(
         }
         Admission::Ask => match control.enroll(peer, &greeting.code).await {
             Ok(token) => {
-                // The studio wrote the allow file before it answered, so this
-                // admission matches the file.
-                admit(&allowed, peer);
+                // The studio wrote the allow file before it answered. A revocation
+                // that landed after the answer has already rewritten the file, so
+                // a late answer cannot admit a peer the file no longer names.
+                if !admit(&allowed, control.allow_file.as_deref(), peer) {
+                    refuse(&mut send, "device not enrolled").await?;
+                    bail!("the enrollment answer arrived after a revocation");
+                }
                 token
             }
             Err(error) => {
@@ -522,12 +531,18 @@ fn is_admitted(allowed: &Mutex<HashSet<String>>, peer: &str) -> bool {
         .contains(peer)
 }
 
-/// Add a peer after the studio acknowledged it. Nothing else adds a peer.
-fn admit(allowed: &Mutex<HashSet<String>>, peer: &str) {
-    allowed
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(peer.to_owned());
+/// Add a peer after the studio acknowledged it. Nothing else adds a peer. With an
+/// allow file, the peer must still be in it, because the studio rewrites the file
+/// before a revocation completes. Returns whether the peer was admitted.
+fn admit(allowed: &Mutex<HashSet<String>>, allow_file: Option<&Path>, peer: &str) -> bool {
+    // Hold the set across the read and the insert. The watcher replaces the set under
+    // the same lock, so a revocation it reads lands after this insert, never before it.
+    let mut allowed = allowed.lock().unwrap_or_else(|p| p.into_inner());
+    if allow_file.is_some_and(|path| !read_keys(path).contains(peer)) {
+        return false;
+    }
+    allowed.insert(peer.to_owned());
+    true
 }
 
 async fn refuse(send: &mut iroh::endpoint::SendStream, error: &str) -> Result<()> {
@@ -760,6 +775,21 @@ mod tests {
         assert_eq!(admission(false, "", "c"), Admission::Ask);
         assert_eq!(admission(false, "t", ""), Admission::Refuse);
         assert_eq!(admission(false, "", ""), Admission::Refuse);
+    }
+
+    /// A late enrollment answer must not admit a peer the allowlist already dropped.
+    #[test]
+    fn a_late_answer_does_not_admit_a_revoked_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("connect-allow.txt");
+        let peer = "d".repeat(64);
+        let allowed = Mutex::new(HashSet::new());
+        std::fs::write(&file, "").unwrap();
+        assert!(!admit(&allowed, Some(&file), &peer));
+        assert!(!is_admitted(&allowed, &peer));
+        std::fs::write(&file, format!("{peer}\n")).unwrap();
+        assert!(admit(&allowed, Some(&file), &peer));
+        assert!(is_admitted(&allowed, &peer));
     }
 
     #[test]

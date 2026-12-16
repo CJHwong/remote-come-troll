@@ -58,7 +58,25 @@ impl Listeners {
         // The optional default file can disappear to select the zero-config defaults.
         // An explicitly selected file must exist on startup and on every reload.
         let next = load(args)?;
+        // An empty file is most often a save in progress. Keep every running setting
+        // until it has content. A missing default file is a reset to the defaults, and
+        // even that never revokes a configured key.
+        if next.blank_source && !next.missing_source {
+            return Err(
+                "The settings file is empty. The server keeps its running settings.".into(),
+            );
+        }
         let previous = app.runtime.borrow().clone();
+        // A missing default file keeps the running pipe and its keys (see Connect::reconfigure),
+        // so publish those, not the defaults, and Settings shows what really runs.
+        let next = if next.blank_source {
+            Config {
+                connect: previous.config.connect.clone(),
+                ..next
+            }
+        } else {
+            next
+        };
         if next == previous.config {
             return Ok(());
         }
@@ -78,31 +96,21 @@ impl Listeners {
             let addr = socket.local_addr().map_err(|e| e.to_string())?;
             Some((socket, addr))
         };
+        // The new socket is bound but not serving yet. The pipe moves to it in one
+        // restart. If that fails, the new socket is dropped and nothing is published,
+        // so the old listener, the old pipe and the old runtime still agree.
+        let forward = new_socket.as_ref().map_or(self.bound, |(_, addr)| *addr);
+        app.sharing.lock().await.reconfigure(&next, forward).await?;
         let discovery = previous.discovery.reconfigured(&next);
-        app.sharing
-            .lock()
-            .await
-            .reconfigure(&previous.config, &next, !args.no_connect)
-            .await?;
+        if let Some((socket, addr)) = new_socket {
+            self.bound = addr;
+            super::auth::set_bound_port(&app.bound_port, addr);
+            self.replace(socket, app.clone());
+        }
         app.runtime.send_replace(Arc::new(Runtime {
             config: next,
             discovery,
         }));
-        if let Some((socket, addr)) = new_socket {
-            self.bound = addr;
-            super::auth::set_bound_port(&app.bound_port, addr);
-            // The pipe forwards to one concrete loopback address. A host
-            // change (for example 127.0.0.1 to ::1) must move the target too,
-            // or every remote request stops at the old address.
-            let mut sharing = app.sharing.lock().await;
-            sharing.connect.forward_to(&addr.ip().to_string());
-            if sharing.connect.running() {
-                sharing.connect.stop().await.map_err(|e| e.message)?;
-                sharing.connect.start().await.map_err(|e| e.message)?;
-            }
-            drop(sharing);
-            self.replace(socket, app.clone());
-        }
         Ok(())
     }
 }
@@ -161,6 +169,11 @@ mod tests {
     use clap::Parser;
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
     use tokio::sync::Mutex;
+
+    /// The address the test controllers forward to, the default the controller starts with.
+    fn forward() -> SocketAddr {
+        "127.0.0.1:8787".parse().unwrap()
+    }
 
     #[tokio::test]
     async fn occupied_port_preserves_runtime_until_a_valid_edit() {
@@ -227,6 +240,99 @@ mod tests {
         drop(listeners);
         fs::remove_dir_all(root).unwrap();
     }
+    /// T05, T06 and F09 on a real listener and a running fake pipe. A port change whose
+    /// pipe restart fails keeps the old listener, pipe and runtime together. The next good
+    /// edit moves all three. An empty file then changes nothing.
+    #[tokio::test]
+    async fn a_port_change_moves_listener_and_pipe_together_or_not_at_all() {
+        let root = std::env::temp_dir().join(format!("rct-move-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let identity = root.join("identity");
+        fs::write(&identity, "a".repeat(64)).unwrap();
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
+        let good = root.join("pipe");
+        let broken = root.join("broken");
+        let args_file = root.join("pipe-args");
+        script(
+            &good,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho \"$@\" > {}\necho endpointfixture\nexec sleep 40\n",
+                args_file.display()
+            ),
+        );
+        script(&broken, "#!/bin/sh\nexit 1\n");
+        let file = root.join("settings.toml");
+        let first = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let old_port = first.local_addr().unwrap().port();
+        let spare = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let new_port = spare.local_addr().unwrap().port();
+        drop(spare);
+        let args = Args::parse_from(["server", "--config", file.to_str().unwrap()]);
+        let settings = |port: u16, pipe: &Path| {
+            format!(
+                "version=1\n[agents]\nstate_dir = \"{}\"\n[server]\nport={port}\n[connect]\npipe_path = \"{}\"\npipe_identity = \"{}\"\n",
+                root.display(),
+                pipe.display(),
+                identity.display()
+            )
+        };
+        fs::write(&file, settings(old_port, &good)).unwrap();
+        let cfg = load(&args).unwrap();
+        let trust = Arc::new(crate::auth::Trust::open(&cfg.agents.state_dir).unwrap());
+        let mut connect = Connect::new(&cfg, true, trust.clone());
+        connect.forward_to("127.0.0.1");
+        connect.start().await.unwrap();
+        let app = Arc::new(App {
+            runtime: watch::channel(Arc::new(Runtime {
+                config: cfg.clone(),
+                discovery: crate::Discovery::new(cfg.clone()),
+            }))
+            .0,
+            config_error: watch::channel(String::new()).0,
+            transcripts: Default::default(),
+            sharing: Mutex::new(Sharing::new(connect)),
+            stop: watch::channel(false).1,
+            trust,
+            bound_port: std::sync::atomic::AtomicU16::new(0),
+            streams: Arc::new(tokio::sync::Semaphore::new(4)),
+            ticks: watch::channel(0u64).1,
+        });
+        let mut listeners = Listeners::start(first, app.clone()).unwrap();
+        let health = |port: u16| async move {
+            tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok()
+        };
+        let forwarded = || fs::read_to_string(&args_file).unwrap_or_default();
+        assert!(forwarded().contains(&format!("--port {old_port}")));
+
+        // The new pipe cannot start. Nothing moves.
+        fs::write(&file, settings(new_port, &broken)).unwrap();
+        assert!(listeners.apply(&args, &app).await.is_err());
+        assert_eq!(app.runtime.borrow().config.server.port, old_port);
+        assert!(health(old_port).await);
+        assert!(!health(new_port).await, "the new socket was left open");
+        assert!(app.sharing.lock().await.connect.running());
+        assert!(forwarded().contains(&format!("--port {old_port}")));
+
+        // A good edit moves the listener and the pipe together, and publishes last.
+        fs::write(&file, settings(new_port, &good)).unwrap();
+        listeners.apply(&args, &app).await.unwrap();
+        assert_eq!(app.runtime.borrow().config.server.port, new_port);
+        assert!(health(new_port).await);
+        assert!(forwarded().contains(&format!("--port {new_port}")));
+
+        // An empty file is a save in progress. The running settings stay.
+        fs::write(&file, "").unwrap();
+        let error = listeners.apply(&args, &app).await.unwrap_err();
+        assert!(error.contains("empty"), "{error}");
+        assert_eq!(app.runtime.borrow().config.server.port, new_port);
+        assert!(app.sharing.lock().await.connect.running());
+        app.sharing.lock().await.connect.stop().await.unwrap();
+        drop(listeners);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn script(path: &Path, source: &str) {
         fs::write(path, source).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -254,20 +360,57 @@ mod tests {
 
         let mut on = cfg.clone();
         on.connect.enabled = true;
-        sharing.reconfigure(&cfg, &on, true).await.unwrap();
+        sharing.reconfigure(&on, forward()).await.unwrap();
         assert!(
             !sharing.connect.running(),
             "turning the preference on started a share"
         );
 
         sharing.connect.start().await.unwrap();
+        let pid = sharing.connect.pipe_pid();
+        sharing.connect.pair().await.unwrap();
+        let code = sharing.connect.pairing_code();
+        assert!(pid.is_some() && code.is_some());
         let mut off = on.clone();
         off.connect.enabled = false;
-        sharing.reconfigure(&on, &off, true).await.unwrap();
-        assert!(
-            sharing.connect.running(),
-            "turning the preference off stopped a share"
+        sharing.reconfigure(&off, forward()).await.unwrap();
+        // T11: the same pipe process keeps running and the code on screen stays valid.
+        assert_eq!(sharing.connect.pipe_pid(), pid, "the pipe restarted");
+        assert_eq!(
+            sharing.connect.pairing_code(),
+            code,
+            "the pairing code changed"
         );
+        // A settings change outside [connect] and a new allow list also keep the process.
+        let mut other = off.clone();
+        other.safety.max_message_bytes += 1;
+        other.connect.allow.push("c".repeat(64));
+        sharing.reconfigure(&other, forward()).await.unwrap();
+        assert_eq!(sharing.connect.pipe_pid(), pid, "the pipe restarted");
+        let allowed = fs::read_to_string(root.join("connect-allow.txt")).unwrap();
+        assert!(allowed.contains(&"c".repeat(64)), "{allowed}");
+        // A new forwarding port moves the pipe in one restart and keeps the code.
+        sharing
+            .reconfigure(&other, "127.0.0.1:9191".parse().unwrap())
+            .await
+            .unwrap();
+        assert_ne!(sharing.connect.pipe_pid(), pid);
+        assert_eq!(sharing.connect.forward_port(), 9191);
+        assert_eq!(sharing.connect.pairing_code(), code);
+        // A save that adds a key and breaks the pipe fails whole. The key is not admitted,
+        // the old pipe runs again, and the code on screen stays valid.
+        let broken = root.join("broken");
+        script(&broken, "#!/bin/sh\nexit 1\n");
+        let mut bad = other.clone();
+        bad.connect.allow.push("d".repeat(64));
+        bad.connect.pipe_path = broken.to_string_lossy().into_owned();
+        let forward_9191 = "127.0.0.1:9191".parse().unwrap();
+        assert!(sharing.reconfigure(&bad, forward_9191).await.is_err());
+        let allowed = fs::read_to_string(root.join("connect-allow.txt")).unwrap();
+        assert!(!allowed.contains(&"d".repeat(64)), "{allowed}");
+        assert!(allowed.contains(&"c".repeat(64)), "{allowed}");
+        assert!(sharing.connect.running());
+        assert_eq!(sharing.connect.pairing_code(), code);
         sharing.connect.stop().await.unwrap();
         fs::remove_dir_all(root).unwrap();
     }
@@ -308,14 +451,14 @@ mod tests {
         blank.connect.allow.clear();
         blank.connect.pipe_path = broken.to_string_lossy().into_owned();
         blank.blank_source = true;
-        sharing.reconfigure(&cfg, &blank, true).await.unwrap();
+        sharing.reconfigure(&blank, forward()).await.unwrap();
         assert!(!trust.revoked_peers().contains(&peer));
         assert!(sharing.connect.runs_keys(std::slice::from_ref(&peer)));
 
         // The owner then writes an explicit empty list. Its settings equal the blank file's.
         let mut empty = blank.clone();
         empty.blank_source = false;
-        assert!(sharing.reconfigure(&blank, &empty, true).await.is_err());
+        assert!(sharing.reconfigure(&empty, forward()).await.is_err());
         assert!(trust.revoked_peers().contains(&peer));
         let allowed = fs::read_to_string(root.join("connect-allow.txt")).unwrap();
         assert!(!allowed.contains(&peer), "{allowed}");
@@ -354,7 +497,7 @@ mod tests {
         let mut dropped = cfg.clone();
         dropped.connect.allow.clear();
         dropped.connect.pipe_path = broken.to_string_lossy().into_owned();
-        assert!(sharing.reconfigure(&cfg, &dropped, true).await.is_err());
+        assert!(sharing.reconfigure(&dropped, forward()).await.is_err());
         assert!(trust.revoked_peers().contains(&peer));
         let allowed = fs::read_to_string(root.join("connect-allow.txt")).unwrap();
         assert!(!allowed.contains(&peer), "{allowed}");
@@ -387,19 +530,16 @@ mod tests {
         sharing.connect.start().await.unwrap();
         let mut routine = cfg.clone();
         routine.safety.max_message_bytes += 1;
-        sharing.reconfigure(&cfg, &routine, true).await.unwrap();
+        sharing.reconfigure(&routine, forward()).await.unwrap();
         assert!(sharing.connect.running());
         let mut invalid = cfg.clone();
         invalid.connect.pipe_path = broken.to_string_lossy().into_owned();
-        assert!(sharing.reconfigure(&routine, &invalid, true).await.is_err());
+        assert!(sharing.reconfigure(&invalid, forward()).await.is_err());
         assert_eq!(sharing.connect.status().await["address"], "endpointfixture");
         sharing.connect.stop().await.unwrap();
         let mut disabled = routine.clone();
         disabled.connect.allow = vec!["b".repeat(64)];
-        sharing
-            .reconfigure(&routine, &disabled, false)
-            .await
-            .unwrap();
+        sharing.reconfigure(&disabled, forward()).await.unwrap();
         assert!(!sharing.connect.running());
         fs::remove_dir_all(root).unwrap();
     }
