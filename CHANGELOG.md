@@ -18,6 +18,9 @@ release.
 - The phone renews an expired session with its device token, and keeps a saved
   pairing until a new one connects.
 - Settings redraws in place, and checks that the console server it starts is its own.
+- A reload that cannot save the allowlist or the trust file keeps the running keys.
+  The next reload saves again, even with the same or the previous settings. A
+  failed rollback is reported with the original error.
 
 ### Changed
 
