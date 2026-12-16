@@ -2,9 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'browser_page.dart';
+import 'connections.dart';
+import 'console_state.dart';
 import 'palette.dart';
 import 'pairing.dart';
 import 'probe.dart';
@@ -12,23 +13,56 @@ import 'scanner.dart';
 import 'transport.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.transport, this.probe});
+  const HomePage({
+    super.key,
+    this.transport,
+    this.probe,
+    this.store,
+    this.checkToken,
+    this.console,
+    this.scanner,
+  });
 
   final PipeTransport? transport;
   final Future<bool> Function(int)? probe;
+
+  /// Where saved connections live. Tests pass a map-backed store.
+  final SecretStore? store;
+
+  /// Asks the computer whether a device token works. Returns the HTTP status.
+  final Future<int> Function(int port, String token)? checkToken;
+
+  /// Wraps the console page. Tests replace the WebView with plain widgets.
+  final Widget Function(BrowserPage page)? console;
+
+  /// Reads a pairing link. Tests replace the camera.
+  final Future<String?> Function(BuildContext context)? scanner;
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
-  static const _storage = FlutterSecureStorage();
-  static const _key = 'pairing';
-  static const _tokenKey = 'device_token';
+/// A connection attempt that must not be saved. The message is for the person.
+class _Refused implements Exception {
+  const _Refused(this.message);
 
+  final String message;
+}
+
+class _HomePageState extends State<HomePage> {
   late final DumbpipeTransport _dumbpipe = DumbpipeTransport();
+  late final ConnectionStore _store = ConnectionStore(
+    widget.store ?? const SecureSecretStore(),
+    endpointOf: _pipe.endpointId,
+  );
   int _connectionVersion = 0;
-  Pairing? _pairing;
+  Connections _connections = const Connections();
+
+  /// The pairing being opened, or the last one that failed.
+  Pairing? _attempt;
+
+  /// The working connection kept after a new pairing failed.
+  SavedConnection? _fallback;
   bool _loading = true;
   bool _busy = false;
   bool _connected = false;
@@ -44,135 +78,240 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _load() async {
-    Pairing? pairing;
     try {
-      final raw = await _storage.read(key: _key);
-      pairing = raw == null ? null : Pairing.parse(raw);
-    } on Object {
-      pairing = null;
+      _connections = await _store.load();
+    } on Object catch (error) {
+      if (kDebugMode) debugPrint('Saved connections unreadable: $error');
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _problem = 'Could not read the saved connections.';
+        _detail = error is TransportError
+            ? error.message
+            : 'Scan a pairing code to connect again.';
+      });
+      return;
     }
     if (!mounted) return;
-    setState(() {
-      _pairing = pairing;
-      _loading = false;
-    });
-    if (pairing != null) await _connect(pairing, open: true);
+    setState(() => _loading = false);
+    final current = _connections.current;
+    if (current != null) await _connect(current.pairing, open: true);
   }
 
   bool _current(int version) => mounted && version == _connectionVersion;
 
+  /// Open [pairing]. A scanned pairing is only a candidate: its link and
+  /// token are saved together, in one write, after the computer accepts the
+  /// token. Until then the previous connection stays saved and active.
   Future<void> _connect(Pairing pairing, {bool open = false}) async {
     final version = ++_connectionVersion;
+    final previous = _connections.current;
     setState(() {
+      _attempt = pairing;
       _busy = true;
       _connected = false;
       _problem = '';
       _detail = '';
     });
     try {
-      var token = await _storedToken(pairing);
-      await _pipe.start(
-        pairing.ticket,
-        pairing.port,
-        token: token,
-        code: pairing.code,
-      );
-      if (!_current(version)) return;
-      final reachable =
-          await (widget.probe?.call(pairing.port) ??
-              waitForPage(pairing.port, current: () => _current(version)));
-      if (!_current(version)) return;
-      if (!reachable) throw StateError('The page did not answer.');
-      final enrolled = await _pipe.enrolledToken();
-      var saved = pairing;
-      if (enrolled != null) {
-        await _storage.write(
-          key: _tokenKey,
-          value: DeviceToken.encode(pairing.ticket, enrolled),
-        );
-        token = enrolled;
-        // The pairing code is single-use. Keep the way back, not the code.
-        await _storage.write(key: _key, value: pairing.toStoredUri());
-        saved = Pairing.parse(pairing.toStoredUri()) ?? pairing;
-        if (mounted) setState(() => _pairing = saved);
-      }
-      if (token == null) {
-        throw StateError(
-          'The computer did not issue a device token. Scan a new code.',
-        );
-      }
-      if (!_current(version)) return;
-      setState(() => _connected = true);
-      if (open) await _pushBrowser(saved, token);
-    } on TransportError catch (error) {
-      if (!_current(version)) return;
-      await _pipe.stop();
+      final entry = await _establish(pairing, version);
+      if (entry == null || !_current(version)) return;
+      final saved = await _store.commit(_connections, entry);
+      // Promoted. A kill before this delete leaves a staged copy of the
+      // saved token, which the next start skips.
+      await _store.dropStaged();
       if (!_current(version)) return;
       setState(() {
-        _connected = false;
-        _problem = error.message.contains('code -3')
-            ? 'The saved ticket is no longer valid.'
-            : 'Could not reach the computer.';
-        _detail = error.message;
+        _connections = saved;
+        _attempt = entry.pairing;
+        _fallback = null;
+        _connected = true;
       });
+      if (open) await _pushBrowser(entry);
     } on Object catch (error) {
       if (!_current(version)) return;
       if (kDebugMode) debugPrint('Connect failed: $error');
       await _pipe.stop();
       if (!_current(version)) return;
-      setState(() {
-        _connected = false;
-        _problem = 'Could not reach the computer.';
-        _detail = error is StateError
-            ? error.message
-            : 'The connection did not answer.';
-      });
+      _showFailure(pairing, previous, error);
     } finally {
       if (_current(version)) setState(() => _busy = false);
     }
   }
 
-  Future<void> _pushBrowser(Pairing pairing, String? token) async {
-    if (!mounted) return;
-    final action = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => BrowserPage(
-          port: pairing.port,
-          token: token,
-          restart: () => _restart(pairing),
-          pairingUri: pairing.toUri(),
-        ),
-      ),
-    );
-    if (!mounted) return;
-    if (action == 'scan') {
-      await _scan(resume: pairing);
-    } else if (action == 'disconnect') {
-      await _forget();
-    } else if (action == 'offline' || action == null) {
-      await _lost();
+  /// Start the forward and prove the token. Returns the entry to save, or
+  /// null when a newer attempt replaced this one.
+  Future<SavedConnection?> _establish(Pairing pairing, int version) async {
+    if (pairing.code.isNotEmpty &&
+        pairing.expires > 0 &&
+        pairing.expires < DateTime.now().millisecondsSinceEpoch) {
+      throw const _Refused(
+        'This pairing code expired. Show a new code on the computer.',
+      );
     }
-  }
-
-  /// The token for this computer only. A token issued for another ticket
-  /// stays in storage and is never sent here.
-  Future<String?> _storedToken(Pairing pairing) async {
-    try {
-      final raw = await _storage.read(key: _tokenKey);
-      return DeviceToken.forTicket(raw, pairing.ticket);
-    } on Object {
-      return null;
+    final endpoint = await _pipe.endpointId(pairing.ticket);
+    if (endpoint == null) {
+      throw const _Refused('This pairing link is not valid. Scan it again.');
     }
-  }
-
-  Future<void> _restart(Pairing pairing) async {
-    final token = await _storedToken(pairing);
+    // A new code asks for a new token. Otherwise use this computer's token.
+    final stored = _connections.entries[endpoint]?.token;
+    final token = pairing.code.isEmpty ? stored : null;
+    if (token == null && pairing.code.isEmpty) {
+      throw const _Refused(
+        'This phone has no token for this computer. Scan a new code.',
+      );
+    }
     await _pipe.start(
       pairing.ticket,
       pairing.port,
       token: token,
       code: pairing.code,
     );
+    if (!_current(version)) return null;
+    final reachable =
+        await (widget.probe?.call(pairing.port) ??
+            waitForPage(pairing.port, current: () => _current(version)));
+    if (!_current(version)) return null;
+    if (!reachable) {
+      final refused = refusalState(await _pipe.refusal());
+      if (refused != null) throw _Refused(refusalMessage(refused));
+      throw StateError('The page did not answer.');
+    }
+    final issued = await _pipe.enrolledToken() ?? token;
+    if (issued == null) {
+      throw const _Refused(
+        'The computer did not issue a device token. Scan a new code.',
+      );
+    }
+    // Write the new token down before anything can fail. The saved one stays
+    // until the computer confirms the new one.
+    if (pairing.code.isNotEmpty) await _store.stage(endpoint, issued);
+    final accepted = await _acceptedToken(
+      pairing.port,
+      pairing.code.isNotEmpty ? [issued] : await _candidates(endpoint, issued),
+    );
+    if (accepted == null || !_current(version)) return null;
+    return SavedConnection(
+      endpoint: endpoint,
+      // The pairing code is single-use. Keep the way back, not the code.
+      pairing: Pairing(ticket: pairing.ticket, port: pairing.port),
+      token: accepted,
+    );
+  }
+
+  /// The tokens to try for a saved computer: a staged one first, because an
+  /// interrupted re-pair may have made the saved one dead on the computer.
+  Future<List<String>> _candidates(String endpoint, String saved) async {
+    final staged = await _store.staged(endpoint);
+    return [if (staged != null && staged != saved) staged, saved];
+  }
+
+  /// The first token the computer accepts. A refused staged token is dropped.
+  /// Any answer other than 200, 401 or 403 keeps the staged token for the
+  /// next start and fails this attempt.
+  Future<String?> _acceptedToken(int port, List<String> tokens) async {
+    final check = widget.checkToken ?? checkDeviceToken;
+    for (final candidate in tokens) {
+      final status = await check(port, candidate);
+      if (status == 200) return candidate;
+      if (status != 401 && status != 403) {
+        throw StateError('The computer did not confirm.');
+      }
+      if (candidate != tokens.last) await _store.dropStaged();
+    }
+    await _store.dropStaged();
+    throw const _Refused(
+      'The computer refused this phone. Scan a new code to pair again.',
+    );
+  }
+
+  void _showFailure(Pairing pairing, SavedConnection? previous, Object error) {
+    final String problem;
+    final String detail;
+    if (error is _Refused) {
+      problem = 'Could not connect with this pairing.';
+      detail = error.message;
+    } else if (error is TransportError) {
+      problem = error.message.contains('code -3')
+          ? 'The saved ticket is no longer valid.'
+          : 'Could not reach the computer.';
+      detail = error.message;
+    } else {
+      problem = 'Could not reach the computer.';
+      detail = error is StateError
+          ? error.message
+          : 'The connection did not answer.';
+    }
+    final kept = previous != null && previous.pairing.ticket != pairing.ticket
+        ? previous
+        : null;
+    setState(() {
+      _connected = false;
+      _fallback = kept;
+      _problem = kept == null ? problem : 'Could not pair with this computer.';
+      _detail = kept == null
+          ? detail
+          : '$detail Your connection to ${kept.label} is unchanged.';
+    });
+  }
+
+  Future<void> _pushBrowser(SavedConnection entry) async {
+    if (!mounted) return;
+    final page = BrowserPage(
+      port: entry.pairing.port,
+      token: () => _tokenFor(entry.endpoint),
+      restart: () => _restart(entry.endpoint),
+      pairingUri: entry.pairing.toStoredUri(),
+      refusal: _pipe.refusal,
+      saved: [
+        for (final other in _connections.others())
+          SavedTarget(other.endpoint, other.label),
+      ],
+    );
+    final action = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => widget.console?.call(page) ?? page),
+    );
+    if (!mounted) return;
+    await _afterConsole(entry, action);
+  }
+
+  Future<void> _afterConsole(SavedConnection entry, String? action) async {
+    if (action == 'scan') {
+      await _scan(resume: entry.pairing);
+    } else if (action == 'disconnect') {
+      await _forget();
+    } else if (action == 'reconnect') {
+      await _connect(entry.pairing, open: true);
+    } else if (action != null && action.startsWith('switch:')) {
+      await _open(action.substring('switch:'.length));
+    } else {
+      await _lost();
+    }
+  }
+
+  /// Read from storage at each use, so a token replaced by a new pairing for
+  /// the same computer reaches the console. A token for another computer is
+  /// never returned here.
+  Future<String?> _tokenFor(String endpoint) async {
+    final connections = await _store.load();
+    return connections.entries[endpoint]?.token;
+  }
+
+  Future<void> _restart(String endpoint) async {
+    final entry = _connections.entries[endpoint];
+    if (entry == null) throw StateError('This computer is no longer saved.');
+    await _pipe.start(
+      entry.pairing.ticket,
+      entry.pairing.port,
+      token: await _tokenFor(endpoint),
+      code: '',
+    );
+  }
+
+  Future<void> _open(String endpoint) async {
+    final entry = _connections.entries[endpoint];
+    if (entry == null) return;
+    await _connect(entry.pairing, open: true);
   }
 
   Future<void> _lost() async {
@@ -198,9 +337,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _scan({Pairing? resume}) async {
-    final raw = await Navigator.of(
-      context,
-    ).push<String>(MaterialPageRoute(builder: (_) => const ScannerPage()));
+    final scanner = widget.scanner;
+    final raw = scanner != null
+        ? await scanner(context)
+        : await Navigator.of(context).push<String>(
+            MaterialPageRoute(builder: (_) => const ScannerPage()),
+          );
     if (!mounted) return;
     if (raw != null) {
       await _acceptCode(raw);
@@ -236,6 +378,8 @@ class _HomePageState extends State<HomePage> {
     if (mounted && raw != null) await _acceptCode(raw);
   }
 
+  /// A scanned or pasted link. Nothing is saved here: [_connect] saves it
+  /// only after the computer accepts this phone.
   Future<void> _acceptCode(String raw) async {
     final pairing = Pairing.parse(raw);
     if (pairing == null) {
@@ -247,24 +391,26 @@ class _HomePageState extends State<HomePage> {
       });
       return;
     }
-    await _storage.write(key: _key, value: pairing.toUri());
-    if (!mounted) return;
-    setState(() => _pairing = pairing);
     await _connect(pairing, open: true);
   }
 
+  /// Forget the active computer only. Other saved computers stay, and the
+  /// button says so.
   Future<void> _forget() async {
     _connectionVersion++;
+    final active = _connections.active;
     setState(() {
-      _pairing = null;
+      _attempt = null;
+      _fallback = null;
       _busy = false;
       _connected = false;
       _problem = '';
       _detail = '';
     });
     await _pipe.stop();
-    await _storage.delete(key: _key);
-    await _storage.delete(key: _tokenKey);
+    if (active == null) return;
+    final next = await _store.remove(_connections, active);
+    if (mounted) setState(() => _connections = next);
   }
 
   @override
@@ -355,6 +501,11 @@ class _HomePageState extends State<HomePage> {
                       onPressed: _busy ? null : _paste,
                       child: const Text('Paste a pairing link'),
                     ),
+                    for (final saved in _connections.others())
+                      TextButton(
+                        onPressed: _busy ? null : () => _open(saved.endpoint),
+                        child: Text('Open ${saved.label}'),
+                      ),
                   ],
                 ),
               ),
@@ -490,6 +641,43 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// Every way out of a failed connection, from the most likely first.
+  List<Widget> _recoveryActions() {
+    final fallback = _fallback;
+    final attempt = _attempt;
+    final others = _connections.others().where(
+      (saved) => saved.endpoint != fallback?.endpoint,
+    );
+    return [
+      if (fallback != null)
+        FilledButton(
+          onPressed: _busy ? null : () => _open(fallback.endpoint),
+          child: Text('Return to ${fallback.label}'),
+        )
+      else
+        FilledButton(
+          onPressed: _busy || attempt == null
+              ? null
+              : () => _connect(attempt, open: true),
+          child: const Text('Retry'),
+        ),
+      const SizedBox(height: 10),
+      OutlinedButton(
+        onPressed: _busy ? null : () => _scan(),
+        child: const Text('Scan a new code'),
+      ),
+      for (final saved in others)
+        TextButton(
+          onPressed: _busy ? null : () => _open(saved.endpoint),
+          child: Text('Switch to ${saved.label}'),
+        ),
+      TextButton(
+        onPressed: _busy ? null : _forget,
+        child: const Text('Remove this computer'),
+      ),
+    ];
+  }
+
   Widget _errorView() {
     final theme = Theme.of(context);
     return _scaffold(
@@ -534,21 +722,7 @@ class _HomePageState extends State<HomePage> {
                       ),
                     ),
                     const SizedBox(height: 20),
-                    FilledButton(
-                      onPressed: _busy || _pairing == null
-                          ? null
-                          : () => _connect(_pairing!, open: true),
-                      child: const Text('Retry'),
-                    ),
-                    const SizedBox(height: 10),
-                    OutlinedButton(
-                      onPressed: _busy ? null : () => _scan(),
-                      child: const Text('Scan a new code'),
-                    ),
-                    TextButton(
-                      onPressed: _busy ? null : _forget,
-                      child: const Text('Disconnect'),
-                    ),
+                    ..._recoveryActions(),
                   ],
                 ),
               ),
@@ -576,7 +750,9 @@ class _HomePageState extends State<HomePage> {
         ),
       );
     }
-    if (_pairing == null) return _onboarding();
+    if (_connections.current == null && _attempt == null) {
+      return _onboarding();
+    }
     if (_busy || _connected) return _connecting();
     return _errorView();
   }

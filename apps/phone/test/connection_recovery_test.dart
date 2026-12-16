@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_come_troll_phone/connection_recovery.dart';
+import 'package:remote_come_troll_phone/probe.dart';
+
+const _up = Health(pid: 1, protocol: 1);
 
 void main() {
   testWidgets('pauses in background and recovers without leaving the page', (
@@ -17,7 +20,7 @@ void main() {
           body: ConnectionRecovery(
             probe: () async {
               probes++;
-              return online;
+              return online ? _up : null;
             },
             restart: () async {
               restarts++;
@@ -58,7 +61,8 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: ConnectionRecovery(
-            probe: () => ++calls == 1 ? pending.future : Future.value(true),
+            probe: () async =>
+                ++calls == 1 ? (await pending.future ? _up : null) : _up,
             restart: () async {
               restarts++;
             },
