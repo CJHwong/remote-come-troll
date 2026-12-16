@@ -6,6 +6,19 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A session, event stream, pairing code or delivery is checked against the trust,
+  identity and remote that are current, so a revoked or replaced one stops working.
+- The phone renews an expired session with its device token, and keeps a saved
+  pairing until a new one connects.
+- Settings redraws in place, and checks that the console server it starts is its own.
+
+### Changed
+
+- Releases are published by hand to the Homebrew tap. The Release workflow is
+  disabled until the signing secrets exist. See `docs/releasing.md`.
+
 ## [0.2.1] - 2026-12-15
 
 Update the Mac app and the phone app together. The phone app changed in this
