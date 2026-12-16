@@ -51,6 +51,9 @@ pub struct Connect {
     /// False when the config came from a missing or empty file. Such a load
     /// never revokes a key, so the saved list of configured keys stays put.
     reconcile: bool,
+    /// True after a key change whose allowlist or trust save failed. The files may then
+    /// lag memory, so the next reload writes them again, even with the same settings.
+    unsynced: bool,
 }
 
 /// The effective allowlist is derived, never guessed: configured keys minus
@@ -323,6 +326,7 @@ impl Connect {
             log: Arc::default(),
             replies: None,
             reconcile: !config.blank_source,
+            unsynced: false,
         }
     }
 
@@ -793,11 +797,8 @@ impl Connect {
     ) -> std::result::Result<(), String> {
         // A missing or blank file never removes a key (rule 10 keeps the list authoritative).
         let previous_keys = self.configured.clone();
-        if !next.blank_source && !self.runs_keys(&next.connect.allow) {
-            self.reconcile = true;
-            let result = self.set_configured(next.connect.allow.clone());
-            // A dropped key is denied before any restart can fail (rule 10).
-            result.and(self.reconcile_configured().map(|_| ()))?;
+        if !next.blank_source && (self.unsynced || !self.runs_keys(&next.connect.allow)) {
+            self.apply_keys(next.connect.allow.clone(), &previous_keys)?;
         }
         let current = (
             self.pipe_path.clone(),
@@ -847,21 +848,63 @@ impl Connect {
         // The reload failed, so the server keeps running the previous config. A key this
         // config added must not stay admitted, or the allowlist would name a key no running
         // config lists. A dropped key stays denied; that is the safe direction.
-        if !self.runs_keys(&previous_keys) {
-            let _ = self.set_configured(previous_keys);
+        let mut message = error.message;
+        if !self.runs_keys(&previous_keys)
+            && let Err(undo) = self.restore_keys(previous_keys)
+        {
+            message = format!("{message}; {undo}");
         }
         self.set_pipe(current);
         if !self.running()
             && let Err(restore) = self.start().await
         {
             return Err(format!(
-                "{}; previous remote access could not restart: {}",
-                error.message, restore.message
+                "{message}; previous remote access could not restart: {}",
+                restore.message
             ));
         }
         // The old pipe runs again with the same identity, so the code on screen still works.
         self.restore_pairing(pairing);
-        Err(error.message)
+        Err(message)
+    }
+
+    /// Run with `keys`: write the allowlist, then deny each enrolled device the list
+    /// dropped. The denial holds in memory even when a save fails. On a failure the
+    /// previous keys come back, so a key that only these settings add is never admitted.
+    /// The next reload saves again, even with the same settings.
+    fn apply_keys(
+        &mut self,
+        keys: Vec<String>,
+        previous: &[String],
+    ) -> std::result::Result<(), String> {
+        self.reconcile = true;
+        let written = self.set_configured(keys);
+        // A dropped key is denied before any restart can fail (rule 10), so this runs
+        // even when the write failed.
+        let reconciled = self.reconcile_configured().map(|_| ());
+        let Err(error) = written.and(reconciled) else {
+            self.unsynced = false;
+            return Ok(());
+        };
+        self.unsynced = true;
+        match self.restore_keys(previous.to_vec()) {
+            Ok(()) => Err(error),
+            Err(undo) => Err(format!("{error}; {undo}")),
+        }
+    }
+
+    /// Put the previous keys back after a failed reload. A failed write marks the
+    /// files unsynced, so the next reload retries it.
+    fn restore_keys(&mut self, keys: Vec<String>) -> std::result::Result<(), String> {
+        self.set_configured(keys).map_err(|undo| {
+            self.unsynced = true;
+            format!("the previous allowlist could not be restored: {undo}")
+        })
+    }
+
+    /// True while a failed save leaves the allowlist or trust file behind memory.
+    pub(crate) fn unsynced(&self) -> bool {
+        self.unsynced
     }
 
     /// Run with these configured keys and rewrite the allowlist the pipe rereads live.
