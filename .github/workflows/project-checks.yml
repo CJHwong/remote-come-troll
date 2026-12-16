@@ -105,6 +105,38 @@ jobs:
           npm install --global --ignore-scripts --no-audit --no-fund @playwright/cli@0.1.23
           python3 tests/terminal-keyboard-probe.py target/debug/rc-troll
           python3 tests/terminal-keyboard-probe.py --images target/debug/rc-troll
+          python3 tests/phone-auth-probe.py target/debug/rc-troll
+      # The connect panel needs the pipe binary. Pairing codes and their countdown run
+      # against the real server and pipe, not a mocked stream.
+      - name: Exercise the connect panel and the pairing code rules
+        if: matrix.arch == 'x64'
+        run: |
+          cargo build --locked -p rc-troll-pipe --bin rc-troll-pipe
+          python3 tests/connect-panel-probe.py target/debug/rc-troll target/debug/rc-troll-pipe
+
+  # A real phone enrollment over iroh needs the n0 relay, a service outside this
+  # repository. It runs as its own job, so a relay outage shows as this job alone
+  # and never hides inside the deterministic checks. It is not a required check.
+  enrollment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain and tmux
+        run: |
+          rustup toolchain install --no-self-update
+          command -v tmux || sudo apt-get install -y tmux
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Enroll, use and revoke a device through the real pipe
+        run: |
+          npm install --global --ignore-scripts --no-audit --no-fund @playwright/cli@0.1.23
+          cargo build --locked -p rc-troll --bin rc-troll -p rc-troll-pipe --bin rc-troll-pipe
+          python3 tests/enrollment-live-probe.py target/debug/rc-troll target/debug/rc-troll-pipe
 
   phone:
     runs-on: ubuntu-24.04

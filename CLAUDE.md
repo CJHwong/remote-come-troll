@@ -28,6 +28,7 @@ changing the code. Keep that split.
 | `rc-troll setup --remote HOST` | Inspect the remote installation over SSH. |
 | `python3 tests/live-probe.py` | Launch both clients in a disposable home. Review the Codex hooks in the interactive prompt. |
 | `python3 tests/connect-panel-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Connect panel in Playwright, and the pairing code rules over HTTP, on an isolated server and pipe. |
+| `python3 tests/phone-auth-probe.py target/debug/rc-troll` | The phone view renews its session after a server restart without a reload, and a removed device gets `auth-failed`, on a real isolated server. |
 | `python3 tests/enrollment-live-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Enroll a phone through the real server and pipe over iroh, then revoke it while its console is open. Needs n0 relay access. |
 | `python3 tests/close-probe.py [claude\|codex]` | What a closed session reports, under a real pty. |
 | `python3 scripts/demo-events.py /tmp/demo` | A synthetic events tree covering every state, plus a second machine. |
@@ -42,8 +43,9 @@ changing the code. Keep that split.
 | `native` | macOS workspace Clippy, tests, signed app build and recorder verification |
 | `linux-x64` and `linux-arm64` | CLI build and Rust tests for the executable and server |
 | `phone` | Locked Flutter dependencies, analysis, tests and an ARM64 Android debug APK |
+| `enrollment` | A real phone enrollment, console stream and revocation over the Iroh pipe. It needs the n0 relay, so it is not a required check |
 
-The x64 Linux job also runs the two browser probes with Chrome and `@playwright/cli@0.1.23`. Run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll` for offline, keyboard and reconnect checks. Add `--images` for attachments. Both use an isolated tmux server.
+The x64 Linux job also runs the connect panel probe against the real pipe, and the two browser probes with Chrome and `@playwright/cli@0.1.23`. Run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll` for offline, keyboard and reconnect checks. Add `--images` for attachments. Both use an isolated tmux server.
 
 ## Rules that are not style
 
@@ -85,8 +87,8 @@ The x64 Linux job also runs the two browser probes with Chrome and `@playwright/
     `openat` with `O_NOFOLLOW` and requires a regular file. Do not replace it
     with `canonicalize` followed by `File::open`. Task output paths come from
     untrusted transcripts and need the same containment.
-12. **A session identity is the pair (host, session id).** The same id can
-    exist on two machines. Transcript tailers, revocations, and terminal
+12. **A session identity is (host, runtime, session id).** The same id can
+    exist on two machines, or under two runtimes. Transcript tailers, revocations, and terminal
     targets are scoped by host. Reads carry the host the panel shows, and the
     server fails closed when the row is ambiguous or its host is offline.
 13. **The server owns trust decisions.** Enrollment, revocation and pairing-code

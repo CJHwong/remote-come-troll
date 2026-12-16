@@ -124,3 +124,30 @@ Not executed:
 - Task output outside the workspace or runtime profile is no longer readable.
 - A session started in the home directory still grants previews of that
   directory. Prefer a narrower session workspace or explicit roots.
+
+## v0.2.1 follow-up
+
+The follow-up after 0.2.1 changed these trust rules. Details are in
+[security.md](security.md).
+
+- A session is identified by host, runtime, and session id. A row that is
+  ambiguous on one host is never a terminal target.
+- A device session stores its token digest. Each request and each event stream
+  frame checks the ledger, so a revoked or replaced token ends every older
+  session. Logins concurrent with a revocation are tested in
+  `concurrent_logins_and_a_revocation_leave_no_live_session`.
+- The pipe admits a peer only if the allowlist still names it at the moment of
+  admission (`a_late_answer_does_not_admit_a_revoked_peer`).
+- A failed reload rolls back keys it added and keeps the pairing code. An empty
+  settings file changes nothing.
+- A terminal target must match the process start time the scan recorded, and
+  the screen route checks it before capture.
+- Each send reports sent, not sent, or uncertain, and a repeated request id
+  never pastes twice.
+- `/` is never a preview root. Remote task output is read through one open file
+  on the remote host, with no shell fallback.
+- The Android console renews its session with the saved device token. Pairing
+  with another computer is a candidate until that computer accepts it.
+
+The phone scenarios ran on an isolated Android 15 emulator, not on a physical
+device. SEC-02, SEC-03 and SEC-11 still await a run on a physical device.

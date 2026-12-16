@@ -53,14 +53,30 @@ in `[connect] allow`.
 Browser sessions live in memory and expire after twelve hours. Restarting the
 server ends them. Open the panel again from the app. A new pairing code needs
 Pair New Device in the panel. The long-lived owner and device tokens are not
-affected.
+affected. One device holds at most 8 browser sessions and the server at most
+256. A new session over a limit ends the oldest one.
+
+A device session belongs to the exact device token that opened it. The server
+creates the session while it holds the same lock a revocation takes, so a
+revocation either comes first and refuses the token, or comes after and removes
+the new session. Every request also checks that the ledger still holds that
+token for the device. A revoked device, or a device whose token was replaced by
+a new grant, loses every older session at its next request.
 
 An open event stream (`/api/events`) keeps the credential that admitted it. It
-re-checks that credential at least every 30 seconds and when the server state
-changes. It ends when the session expires, or when the device is revoked.
-EventSource then retries and receives 401. The web page does not yet
-re-authenticate on its own; the phone app must reconnect. This is a known
-limitation.
+re-checks that credential when device trust changes, when the server state
+changes, and at least every 30 seconds. A revocation ends the stream within a
+moment of the denial, not at the next timer.
+EventSource then retries and receives 401.
+
+In the phone app, the page then asks the app for a new session. The page posts
+`auth-expired`, or `auth-missing` when it started with no session at all. The
+app sends the saved device token to `POST /api/auth` through
+`window.rcTrollAuthenticate`, only on the console origin. On success the page
+resumes without a reload and keeps any draft. Only a token that `POST /api/auth`
+refuses with 401 marks the phone as removed. A 403 or 429 waits for a retry. A
+pipe greeting refused with "device not enrolled" also marks the phone as removed.
+A removed phone never renews by itself; it needs a new code from the computer.
 
 ## Pairing and revocation
 
@@ -109,9 +125,14 @@ is denied, and its open connections close. The denial stays after a restart.
 Putting the key back into the config does not restore access. The phone must
 pair again with a new code.
 
-A blank config file, zero length or only whitespace, is not an edit. It changes
-nothing: the running settings, the saved list and the allowlist stay as they
-were. To remove every key, write `allow = []` in the file.
+A blank config file, zero length or only whitespace, is not an edit. Editors
+often write one for a moment during a save. It changes nothing: the running
+settings, the listener, the pipe, the saved list and the allowlist stay as they
+were, and the server reports "The settings file is empty. The server keeps its
+running settings." Deleting the default file is different: the server returns to
+the default settings, but it still keeps the configured keys and the pipe
+identity, so no phone loses access. To remove every key, write `allow = []` in
+the file.
 
 A key that was never enrolled is not revoked, so adding it back still works. A
 device that only a pairing enrolled is not affected by config edits. An edit made
@@ -126,6 +147,18 @@ Enrolled device keys stay enrolled; they need the new ticket.
 
 Every `/api/` route except `/api/health` and `POST /api/auth` requires a
 session cookie or a bearer token. The check fails closed.
+
+`POST /api/auth/launch` returns a new launch code to a caller with the owner
+token. The desktop app uses it to open the console of a server it did not start,
+such as `rc-troll serve` in a terminal. The app first checks that the process
+holding the port runs as the same user and is an rc-troll binary, so it never
+sends the owner token to an unrelated program. A device token gets 403.
+
+The session cookie is named `rc_troll_session` and is scoped to the host, not
+the port, as browsers do for every cookie. Two rc-troll servers on one machine
+therefore share one cookie slot, and signing in to one replaces the other's
+cookie. A process of the same user can read `owner.token` anyway, so the cookie
+adds no boundary between local processes of one user.
 
 A bearer token is the owner token or a device token. A launch code opens one
 owner session at `POST /api/auth` and is used up there. A request that sends a
@@ -169,11 +202,18 @@ checks all of these:
 - the pane still exists
 - the agent PID is not a zombie
 - the agent is still a descendant of the pane's process
-- when the session has a recorded start time, the process start time matches
-  within two minutes
+- the agent's process start time equals the start time the discovery scan read
+  from the same host's process table
 
-The last check turns a recycled PID into a different target. A tmux restart,
-an agent exit, a pane move, or a changed thread fails the check.
+The last check turns a recycled PID, or a new program in a reused pane, into a
+different target. A tmux restart, an agent exit, a pane move, or a changed
+thread fails the check. A row with no scanned start time, such as one from an
+older cache, falls back to the agent registry's start time within two minutes.
+
+A screen read runs the same owner check as a write, so a stale row never shows
+another process's screen. A request that names no host is accepted only when
+exactly one row has the session id; otherwise it fails with `409 host`. A key
+sent without a terminal target can only answer a prompt that is on screen.
 
 A per-pane lock serializes application requests, but it cannot stop an
 external process from changing the pane. The checks run immediately before the
@@ -189,28 +229,58 @@ The default preview roots are the session workspace and rc-troll's own image
 store. `[safety] extra_roots` adds more. The filesystem root is never a root.
 The compile-time source directory and `/tmp` are not defaults.
 
-A preview resolves the path, checks that it is under a root, then opens it one
-component at a time with `openat` and `O_NOFOLLOW`. The final descriptor must be
-a regular file. A symlink that appears during the walk, a FIFO, a device, or a
-directory is refused. Hard links and mount points inside a root remain
-reachable, because Unix gives a path walk no way to tell where an inode came
-from. A symlink that was already resolved inside the root before the walk is
-allowed.
+A preview resolves the path and checks that it is under a root. It then opens
+the root itself one component at a time from `/`, and the path below it the same
+way, each step with `openat` and `O_NOFOLLOW`. Only plain path components are
+accepted: an absolute part or `..` is refused. The final descriptor must be a
+regular file. A symlink that appears during the walk, a FIFO, a device, or a
+directory is refused. If another process swaps a parent directory for a symlink
+after the check, the read fails; it never follows the link. A symlink that was
+already resolved inside the root before the walk is allowed.
+
+`/` is never a root, on this machine or on a remote one. A remote session whose
+working folder is `/` has no previews.
+
+These assumptions remain:
+
+- The open fixes which file is read. A process of the same user can still change
+  that file's content after the open.
+- A hard link inside a root to a file elsewhere reads as an ordinary file, and a
+  mount point inside a root counts as part of the root. A path walk cannot see
+  where an inode came from.
+- Remote roots are narrower than local ones: no `extra_roots` and no image store.
+  The remote helper applies the rules on the remote machine, as the remote user.
 
 Background task output is readable only under the session workspace, the
 runtime's own profile directory, or rc-troll's image and task stores. A task id
 and a parent named `tasks` do not authorize a path by themselves. The remote
-helper applies the same rule on the remote machine.
+helper applies the same rule on the remote machine. It opens the output file once
+through the same descriptor walk and reads its size and its tail from that one
+open file. An older remote helper cannot do this; the server then answers "Update
+the rc-troll helper on <host> to read task output." and never falls back to a
+shell read.
 
 ## Delivery guarantees
 
-A message has three outcomes: rejected, delivered, or unconfirmed.
+A message ends in one of four outcomes:
 
-- Rejected means the server refused before writing.
-- Delivered means the paste and the Enter both returned success.
-- Unconfirmed means a transport failure happened after a write may have
-  reached the pane. The API says so, and neither the server nor the page
-  retries automatically.
+| Outcome | Code | Meaning |
+| --- | --- | --- |
+| Rejected | `stale`, `host`, `permission_prompt`, `tmux`, `timeout` and others | Nothing reached the pane. tmux refused, or a check failed before the first write |
+| Delivered | `ok: true` | tmux accepted the paste and the Enter. The transcript shows the message when the agent reads it |
+| In the draft | `draft_only` | The text is in the terminal draft. The check before Enter failed, so Enter was never pressed |
+| Uncertain | `unconfirmed` | A paste or the Enter failed in a way that does not prove tmux did nothing, such as a timeout or a broken SSH link |
+
+The server gives one message 25 seconds and one terminal keystroke request 12
+seconds. Both end before the browser's own limits of 30 and 15 seconds, so the
+server decides what the page says. A deadline that passes before the first
+write is a rejection. One that passes after it is uncertain.
+
+The page sends a random request id with each Send click. The server remembers
+the last 256 ids for ten minutes. A repeat of a running id gets `in_progress`,
+and a repeat of a finished id gets the first outcome without a second paste.
+Neither the server nor the page retries on its own. Drafts and attachments stay
+in the composer after every failure.
 
 There is no exactly-once guarantee. tmux and SSH do not offer one.
 
@@ -225,12 +295,18 @@ There is no exactly-once guarantee. tmux and SSH do not offer one.
 | Streams per pipe connection | 32 |
 | Streams per pipe in total | 128 |
 | Greeting | 1024 bytes, 5 second deadline |
-| Subprocess output | 16 MiB per stream, then the timeout kills it |
+| Subprocess output | 16 MiB per stream. More is an error, never a silent cut |
+| Remote transcript read per poll | 8 MB |
+| Remote event backlog read per poll | 4 MiB per file |
 | Transcript messages kept | 800 |
+| Cached transcript text | 64 MiB per session, 256 MiB for all sessions. The least recently used session goes first. Older messages stay reachable by paging |
 | Sparse transcript page index | 50,000 records |
 | One transcript text block | 1 MiB |
 | Images in one turn | 4, 16 MiB total |
-| Partial JSONL record | 8 MiB |
+| One JSONL record, complete or partial | 8 MiB. A longer record is skipped whole, and parsing resumes at the next line |
+| Browser sessions | 8 per device, 256 in total |
+| Phone local connections | 64 |
+| Recent send request ids | 256, for ten minutes |
 | Audit log | 8 MiB, then one rotated file |
 
 ## Migration
@@ -275,8 +351,14 @@ Known limits of the trust changes:
   on every request.
 - Deleting `trust.json` resets the revocations of configured keys. Only the
   owner account can delete it. The old `revoked.json` behaved the same way.
-- The phone saves one pairing, so it remembers one computer. Tokens for other
-  computers are not kept, and the phone must scan again to switch.
+- The phone keeps one saved connection per computer, keyed by the computer's
+  endpoint id. A scanned code is only a candidate until the computer accepts it,
+  so a failed pairing with a second computer leaves the first one working.
+- A new pairing with a computer the phone already knows replaces its token on
+  the computer at once. The phone writes the new token to a staging key before it
+  checks it, and tries the staged token first on its next start. If the app dies
+  after the computer issues the token but before that write, the phone needs a
+  new code.
 - A pairing code exists only after the owner chooses **Pair New Device** or
   **Make a new code**. It expires after ten minutes and does not change on each
   poll. The server does not make a new code by itself.
