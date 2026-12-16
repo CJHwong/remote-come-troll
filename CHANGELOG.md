@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-16
+
+Update the Mac app and the phone app together. The phone app changed in this
+release.
+
 ### Fixed
 
 - A session, event stream, pairing code or delivery is checked against the trust,
