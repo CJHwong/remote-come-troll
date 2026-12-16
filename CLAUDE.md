@@ -37,6 +37,8 @@ changing the code. Keep that split.
 
 [Project checks](.github/workflows/project-checks.yml) runs on pull requests, pushes to `main` and manual dispatches. Keep the check names in sync with GitHub’s protection settings for `main`.
 
+The [Release](.github/workflows/release.yml) workflow is disabled in GitHub because the signing secrets are missing. Releases are published by hand to the Homebrew tap. Follow `docs/releasing.md`, and do not push a tag expecting CI to publish.
+
 | Check | Coverage |
 |---|---|
 | `quality` | Actionlint, ShellCheck, Ruff, Rust formatting and dependency policy |
