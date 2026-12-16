@@ -35,14 +35,15 @@ changing the code. Keep that split.
 
 ## Continuous integration
 
-[Project checks](.github/workflows/project-checks.yml) runs on pull requests, pushes to `main` and manual dispatches. Keep the check names in sync with GitHub’s protection settings for `main`.
+[Project checks](.github/workflows/project-checks.yml) runs on pull requests, pushes to `main` and manual dispatches. Keep the check names in sync with GitHub’s protection settings for `main`. A push that skips the pre-push hook gets no `native-local` status and cannot merge. The poster logs to `.git/local-check.log`.
 
 The [Release](.github/workflows/release.yml) workflow is disabled in GitHub because the signing secrets are missing. Releases are published by hand to the Homebrew tap. Follow `docs/releasing.md`, and do not push a tag expecting CI to publish.
 
 | Check | Coverage |
 |---|---|
 | `quality` | Actionlint, ShellCheck, Ruff, Rust formatting and dependency policy |
-| `native` | macOS workspace Clippy, tests, signed app build and recorder verification |
+| `native-local` | The pre-push gate, `scripts/test.sh`, passed on a Mac for this exact commit. `scripts/local-check.sh` posts it after the push. This is the required macOS check |
+| `native` | The same macOS checks on a hosted runner. Hosted macOS runners are often unavailable, so it is not a required check |
 | `linux-x64` and `linux-arm64` | CLI build and Rust tests for the executable and server |
 | `phone` | Locked Flutter dependencies, analysis, tests and an ARM64 Android debug APK |
 | `enrollment` | A real phone enrollment, console stream and revocation over the Iroh pipe. It needs the n0 relay, so it is not a required check |
