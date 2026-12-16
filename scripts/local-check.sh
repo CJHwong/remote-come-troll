@@ -21,6 +21,12 @@ fi
 context="$1"
 shift
 
+# Git exports GIT_DIR and its siblings to hooks. A test that runs git in a
+# scratch repository would then write to this one: its config, its branch,
+# even its remote. Drop them, so git finds the repository from the directory.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
 "$@"
 
 sha="${PRE_COMMIT_TO_REF:-}"

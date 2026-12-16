@@ -75,9 +75,12 @@ class LocalCheck(unittest.TestCase):
             text=True,
         ).stdout
 
-    def run_check(self, *command, to_ref=None, remote=REMOTE, foreground=True):
+    def run_check(
+        self, *command, to_ref=None, remote=REMOTE, foreground=True, hook_env=None
+    ):
         env = {
             **base_env(),
+            **(hook_env or {}),
             "PATH": self.path,
             "PRE_COMMIT_TO_REF": to_ref or self.head,
             "PRE_COMMIT_REMOTE_URL": remote,
@@ -91,6 +94,22 @@ class LocalCheck(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_a_check_that_runs_git_elsewhere_leaves_this_repository_alone(self):
+        # Git hands a hook GIT_DIR for the pushed repository. A test that builds
+        # a scratch repository must not reach this one through it.
+        scratch = Path(self.temp.name) / "scratch"
+        result = self.run_check(
+            "bash",
+            "-c",
+            f"mkdir {scratch} && cd {scratch} && git init -q && git config user.name leaked",
+            hook_env={"GIT_DIR": str(self.repo / ".git")},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = (self.repo / ".git" / "config").read_text()
+        self.assertNotIn("leaked", config)
+        self.assertNotIn("bare = true", config)
+        self.assertIn("leaked", (scratch / ".git" / "config").read_text())
 
     def posted(self):
         if not self.calls.exists():
