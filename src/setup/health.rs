@@ -67,7 +67,10 @@ pub(super) fn sessions(data: &mut Value) {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
 }
 pub(super) fn receipt(bytes: &[u8]) -> Value {
     json!({"version":env!("CARGO_PKG_VERSION"),"sha256":digest(bytes)})

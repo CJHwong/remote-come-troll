@@ -117,13 +117,16 @@ fn remote(opts: &Options, host: &str) -> Result<Value, String> {
         return Err("Invalid SSH alias".into());
     }
     let executable = env::current_exe().map_err(err)?;
-    let digest = Sha256::digest(fs::read(&executable).map_err(err)?);
+    let digest = Sha256::digest(fs::read(&executable).map_err(err)?)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     // A routine status check should send only its command when the remote
     // already has our exact signed build. Older hosts still get a temporary copy.
     if !opts.apply {
         let probe = format!(
             r#"f="$HOME/.local/state/rc-troll/bin/rc-troll"
-if [ -x "$f" ] && [ "$(shasum -a 256 "$f" | cut -d ' ' -f 1)" = "{digest:x}" ]; then
+if [ -x "$f" ] && [ "$(shasum -a 256 "$f" | cut -d ' ' -f 1)" = "{digest}" ]; then
     "$f" setup --json || exit 0
 else
     echo 'upload-required'
@@ -143,7 +146,7 @@ umask 077
 f=$(mktemp)
 trap 'rm -f "$f"' EXIT
 cat > "$f"
-test "$(shasum -a 256 "$f" | cut -d ' ' -f 1)" = "{digest:x}"
+test "$(shasum -a 256 "$f" | cut -d ' ' -f 1)" = "{digest}"
 chmod 700 "$f"
 "$f" setup --json --component {} {} {} || exit 0"#,
         component.get_name(),

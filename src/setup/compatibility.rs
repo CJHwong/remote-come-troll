@@ -48,7 +48,11 @@ fn known(dir: &Path) -> bool {
         hash.update([0]);
         hash.update(Sha256::digest(&b));
     }
-    format!("{:x}", hash.finalize()) == RELEASE
+    hash.finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+        == RELEASE
 }
 
 fn source(home: &Path, state: &Path) -> Option<PathBuf> {

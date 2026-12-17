@@ -202,7 +202,10 @@ fn digest(f: &File, offset: u64) -> io::Result<String> {
     let mut bytes = [0; 4096];
     let tail = &mut bytes[..len as usize];
     f.read_exact_at(tail, offset - len)?;
-    Ok(format!("{:x}", Sha256::digest(tail)))
+    Ok(Sha256::digest(tail)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>())
 }
 fn open(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
