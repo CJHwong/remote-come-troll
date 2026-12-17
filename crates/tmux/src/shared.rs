@@ -14,10 +14,10 @@ use std::{
 
 fn key(options: &Options) -> io::Result<String> {
     let socket = fs::canonicalize(&options.socket)?;
-    let hash = format!(
-        "{:x}",
-        Sha256::digest(socket.as_os_str().as_encoded_bytes())
-    );
+    let hash = Sha256::digest(socket.as_os_str().as_encoded_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     Ok(hash[..16].to_owned())
 }
 pub(crate) fn endpoint(options: &Options) -> io::Result<PathBuf> {

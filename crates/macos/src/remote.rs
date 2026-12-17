@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(fs::read(directory.join(log))?, b"{}\n");
         assert_eq!(
             request["offsets"][log],
-            json!({"offset":3,"tail":format!("{:x}",Sha256::digest(b"{}\n"))})
+            json!({"offset":3,"tail":Sha256::digest(b"{}\n").iter().map(|b| format!("{b:02x}")).collect::<String>()})
         );
         let link = "host-2026-01-03.jsonl";
         symlink(directory.join(log), directory.join(link))?;

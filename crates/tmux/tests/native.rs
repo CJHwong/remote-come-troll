@@ -5037,10 +5037,10 @@ fn old_monitor_exits_when_the_socket_and_session_name_are_reused() {
             .unwrap(),
     );
     use sha2::Digest;
-    let hash = format!(
-        "{:x}",
-        sha2::Sha256::digest(sandbox.socket.to_str().unwrap().as_bytes())
-    );
+    let hash = sha2::Sha256::digest(sandbox.socket.to_str().unwrap().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     let snapshot = sandbox
         .root
         .join("state/snapshots")

@@ -63,7 +63,10 @@ pub struct Plan {
 }
 
 pub fn namespace(options: &Options) -> io::Result<String> {
-    let hash = format!("{:x}", Sha256::digest(options.socket.as_bytes()));
+    let hash = Sha256::digest(options.socket.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     let safe = rt::canonical(options)?
         .chars()
         .map(|letter| {
@@ -176,7 +179,10 @@ pub fn session_id(options: &Options) -> io::Result<String> {
 }
 pub fn monitor_lock(options: &Options) -> io::Result<PathBuf> {
     let session = session_id(options)?;
-    let hash = format!("{:x}", Sha256::digest(options.socket.as_bytes()));
+    let hash = Sha256::digest(options.socket.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     Ok(rt::state_root()?.join(format!(
         "{}-session{}.monitor.lock",
         &hash[..12],

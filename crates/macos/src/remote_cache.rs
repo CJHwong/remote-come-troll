@@ -203,5 +203,7 @@ fn cursor(path: &Path) -> io::Result<Value> {
     file.seek(SeekFrom::Start(offset.saturating_sub(4096)))?;
     tail.clear();
     file.read_to_end(&mut tail)?;
-    Ok(json!({"offset":offset,"tail":format!("{:x}",Sha256::digest(tail))}))
+    Ok(
+        json!({"offset":offset,"tail":Sha256::digest(tail).iter().map(|b| format!("{b:02x}")).collect::<String>()}),
+    )
 }

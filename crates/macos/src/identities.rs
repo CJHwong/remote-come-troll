@@ -144,7 +144,12 @@ impl Identities {
     }
 }
 fn binding_file(directory: &Path, ssh: &str) -> PathBuf {
-    directory.join(format!("{:x}", Sha256::digest(ssh.as_bytes())))
+    directory.join(
+        Sha256::digest(ssh.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    )
 }
 fn hostname(text: &str) -> Option<&str> {
     let name = text.trim().strip_suffix(".local").unwrap_or(text.trim());

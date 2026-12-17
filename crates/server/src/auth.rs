@@ -316,16 +316,20 @@ fn now_ms() -> u64 {
 }
 
 fn random_hex(bytes: usize) -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let mut data = vec![0u8; bytes];
-    rand::thread_rng().fill_bytes(&mut data);
+    rand::rng().fill_bytes(&mut data);
     data.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn hash(token: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(token.as_bytes());
-    format!("{:x}", digest.finalize())
+    digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
 }
 
 pub(crate) fn same(left: &str, right: &str) -> bool {

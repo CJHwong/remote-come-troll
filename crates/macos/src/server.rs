@@ -238,9 +238,12 @@ impl Server {
             }
             Err(e) => return Err(format!("{}: {e}", config.display())),
         };
-        let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+        let digest = Sha256::digest(path.as_os_str().as_encoded_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         Ok(Self {
-            preference_key: format!("serverOn-{digest:x}"),
+            preference_key: format!("serverOn-{digest}"),
             listener: None,
             desktop,
             pending_address: None,
