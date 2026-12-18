@@ -1098,18 +1098,18 @@ impl<'a> Layout<'a> {
             self.group(82., 2);
             self.label("Terminal", 1., 236., 450., 14., true);
             self.group(260., 1);
-            for (name, y, icon, color) in [
-                ("claude", 82., "asterisk", NSColor::systemOrangeColor()),
-                (
-                    "codex",
-                    148.,
-                    "chevron.left.forwardslash.chevron.right",
-                    NSColor::systemIndigoColor(),
-                ),
-                ("tmux", 260., "terminal", NSColor::systemTealColor()),
+            for (name, y, color) in [
+                ("claude", 82., NSColor::systemOrangeColor()),
+                ("codex", 148., NSColor::systemIndigoColor()),
+                ("tmux", 260., NSColor::systemTealColor()),
             ] {
                 self.box_at(rect(14., y + 16., 34., 34.), &color, 9.);
-                self.symbol(icon, rect(20., y + 22., 22., 22.), &NSColor::whiteColor());
+                let white = NSColor::whiteColor();
+                match name {
+                    "claude" => self.logo(CLAUDE_LOGO, rect(21., y + 23., 20., 20.), &white),
+                    "codex" => self.logo(OPENAI_LOGO, rect(21., y + 23., 20., 20.), &white),
+                    _ => self.symbol("terminal", rect(20., y + 22., 22., 22.), &white),
+                }
                 self.label(title(Details(name)), 58., y + 13., 240., 14., true);
                 let detail = if name == "tmux" {
                     format!(
