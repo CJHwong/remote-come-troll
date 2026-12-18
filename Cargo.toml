@@ -36,6 +36,7 @@ rc-troll-server = { version = "0.2.2", path = "crates/server" }
 rc-troll-hooks = { version = "0.2.2", path = "crates/hooks" }
 rc-troll-config = { version = "0.2.2", path = "crates/config" }
 rc-troll-logging = { version = "0.2.2", path = "crates/logging" }
+rc-troll-usage = { version = "0.2.2", path = "crates/usage" }
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tempfile = "3"
