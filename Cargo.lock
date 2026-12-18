@@ -2919,6 +2919,7 @@ dependencies = [
  "rc-troll-macos",
  "rc-troll-server",
  "rc-troll-tmux",
+ "rc-troll-usage",
  "serde_json",
  "sha2",
  "signal-hook 0.4.6",
@@ -3062,6 +3063,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "unicode-width",
+]
+
+[[package]]
+name = "rc-troll-usage"
+version = "0.2.2"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

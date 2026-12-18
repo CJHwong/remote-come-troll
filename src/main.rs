@@ -1,6 +1,7 @@
 //! Shared executable for the desktop app, HTTP server, agent hooks and tmux.
 mod paste;
 mod setup;
+mod usage;
 use clap::{Args, Parser, Subcommand};
 use std::{env, path::PathBuf, process::ExitCode};
 
@@ -42,6 +43,8 @@ enum Command {
     Hook { agent: String },
     /// Record the end of an orchestrated session.
     RunEnd { session: String },
+    /// Read plan usage from Ollama, Codex and Claude on this machine.
+    Usage(usage::Options),
     /// Inspect this machine or install the bundled marketplace and integrations.
     Setup(setup::Options),
     #[command(hide = true)]
@@ -172,6 +175,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         Some(Command::RunEnd { session }) => rc_troll_hooks::run_end(&session),
+        Some(Command::Usage(options)) => usage::run(options),
         Some(Command::Setup(options)) => setup::run(options),
         Some(Command::RetireCache) => setup::compatibility::retire(),
         Some(Command::Checkpoint {
