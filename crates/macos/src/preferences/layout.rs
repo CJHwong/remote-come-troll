@@ -387,15 +387,16 @@ fn meters(windows: &[rc_troll_usage::Window]) -> String {
     };
     windows.iter().map(meter).collect::<Vec<_>>().join(", ")
 }
-fn usage_look(provider: Provider) -> (&'static str, &'static str, Retained<NSColor>) {
+/// The brand logos. Claude and OpenAI are the web page's own symbols; a test
+/// keeps the two copies equal.
+const CLAUDE_LOGO: &[u8] = include_bytes!("../../assets/logos/claude.svg");
+const OPENAI_LOGO: &[u8] = include_bytes!("../../assets/logos/openai.svg");
+const OLLAMA_LOGO: &[u8] = include_bytes!("../../assets/logos/ollama.svg");
+fn usage_look(provider: Provider) -> (&'static str, &'static [u8], Retained<NSColor>) {
     match provider {
-        Provider::Ollama => ("Ollama", "cube.fill", NSColor::systemGrayColor()),
-        Provider::Codex => (
-            "Codex",
-            "chevron.left.forwardslash.chevron.right",
-            NSColor::systemIndigoColor(),
-        ),
-        Provider::Claude => ("Claude", "asterisk", NSColor::systemOrangeColor()),
+        Provider::Ollama => ("Ollama", OLLAMA_LOGO, NSColor::systemGrayColor()),
+        Provider::Codex => ("Codex", OPENAI_LOGO, NSColor::systemIndigoColor()),
+        Provider::Claude => ("Claude", CLAUDE_LOGO, NSColor::systemOrangeColor()),
     }
 }
 fn integration_health(data: &Value) -> Health {
@@ -658,6 +659,18 @@ impl<'a> Layout<'a> {
             self.v.addSubview(&b);
         }
     }
+    /// An SVG drawn as a template, so it takes the tint like an SF Symbol.
+    fn logo(&self, svg: &[u8], frame: NSRect, color: &NSColor) {
+        let img = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(svg));
+        if let Some(img) = &img {
+            img.setTemplate(true);
+        }
+        let v = NSImageView::initWithFrame(NSImageView::alloc(self.m), frame);
+        v.setImage(img.as_deref());
+        v.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        v.setContentTintColor(Some(color));
+        self.v.addSubview(&v);
+    }
     fn symbol(&self, name: &str, frame: NSRect, color: &NSColor) {
         let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None);
         let v = NSImageView::initWithFrame(NSImageView::alloc(self.m), frame);
@@ -749,9 +762,9 @@ impl<'a> Layout<'a> {
         self.group(top, Provider::ALL.len());
         for (i, provider) in Provider::ALL.into_iter().enumerate() {
             let row = top + 66. * i as f64;
-            let (name, icon, color) = usage_look(provider);
+            let (name, logo, color) = usage_look(provider);
             self.box_at(rect(14., row + 16., 34., 34.), &color, 9.);
-            self.symbol(icon, rect(20., row + 22., 22., 22.), &NSColor::whiteColor());
+            self.logo(logo, rect(21., row + 23., 20., 20.), &NSColor::whiteColor());
             self.label(name, 58., row + 13., 240., 14., true);
             let reading = usage.readings.iter().find(|r| r.provider == provider);
             let (detail, status, ok) = usage_status(reading, usage.checking);
@@ -2144,6 +2157,27 @@ impl<'a> Layout<'a> {
 mod tests {
     use super::*;
     use serde_json::json;
+    /// Settings and the web page draw the same Claude and OpenAI logos.
+    #[test]
+    fn logos_match_the_web_page_symbols() {
+        let page = include_str!("../../../server/web/page.html");
+        for (id, svg) in [("i-claude", CLAUDE_LOGO), ("i-openai", OPENAI_LOGO)] {
+            let svg = std::str::from_utf8(svg).unwrap();
+            let path = |text: &str| {
+                text.split(" d=\"")
+                    .nth(1)
+                    .and_then(|t| t.split('"').next())
+                    .map(str::to_owned)
+            };
+            let symbol = page.split(&format!("<symbol id=\"{id}\"")).nth(1).unwrap();
+            assert_eq!(path(svg), path(symbol), "{id}");
+            assert!(path(svg).is_some_and(|d| d.len() > 100), "{id}");
+        }
+        for svg in [CLAUDE_LOGO, OPENAI_LOGO, OLLAMA_LOGO] {
+            let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(svg));
+            assert!(image.is_some_and(|i| i.size().width > 0.));
+        }
+    }
     #[test]
     fn usage_rows_name_the_state_and_the_meters() {
         use rc_troll_usage::{Probe, Provider, Reading, Span, Window};
