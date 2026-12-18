@@ -2934,6 +2934,7 @@ name = "rc-troll-config"
 version = "0.2.2"
 dependencies = [
  "notify",
+ "rc-troll-usage",
  "serde",
  "serde_json",
  "shellexpand",
@@ -2981,6 +2982,7 @@ dependencies = [
  "rc-troll-logging",
  "rc-troll-server",
  "rc-troll-session",
+ "rc-troll-usage",
  "serde",
  "serde_json",
  "sha2",

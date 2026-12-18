@@ -2,6 +2,7 @@
 use super::*;
 use objc2::{AnyThread, runtime::Bool};
 use objc2_foundation::{NSData, NSDate, NSDateFormatter};
+use rc_troll_usage::{Probe, Provider, Reading, Span};
 pub(super) struct Layout<'a> {
     c: &'a Controller,
     w: &'a Window,
@@ -358,6 +359,45 @@ fn config_health(
         open,
     )
 }
+/// One usage row: the detail line, the indicator text and whether it is healthy.
+fn usage_status(reading: Option<&Reading>, checking: bool) -> (String, &'static str, bool) {
+    let Some(reading) = reading else {
+        if checking {
+            return ("Reading the meter…".into(), "Checking…", false);
+        }
+        return ("Not read yet.".into(), "Not checked", false);
+    };
+    match &reading.probe {
+        Probe::Missing { reason } => (reason.clone(), "Not installed", false),
+        Probe::Failing { reason } => (reason.clone(), "Not working", false),
+        Probe::Working { windows } => (meters(windows), "Working", true),
+    }
+}
+/// `5h 33%, 7d 88%, 7d Fable 0%`. The windows are peers, so commas separate them.
+fn meters(windows: &[rc_troll_usage::Window]) -> String {
+    let meter = |w: &rc_troll_usage::Window| {
+        let span = match w.span {
+            Span::Session => "5h",
+            Span::Weekly => "7d",
+        };
+        match &w.model {
+            Some(model) => format!("{span} {model} {:.0}%", w.used_percent),
+            None => format!("{span} {:.0}%", w.used_percent),
+        }
+    };
+    windows.iter().map(meter).collect::<Vec<_>>().join(", ")
+}
+fn usage_look(provider: Provider) -> (&'static str, &'static str, Retained<NSColor>) {
+    match provider {
+        Provider::Ollama => ("Ollama", "cube.fill", NSColor::systemGrayColor()),
+        Provider::Codex => (
+            "Codex",
+            "chevron.left.forwardslash.chevron.right",
+            NSColor::systemIndigoColor(),
+        ),
+        Provider::Claude => ("Claude", "asterisk", NSColor::systemOrangeColor()),
+    }
+}
 fn integration_health(data: &Value) -> Health {
     let open = Some(("Integrations", Action::Show(Integrations)));
     if data.is_null() {
@@ -677,15 +717,52 @@ impl<'a> Layout<'a> {
     }
     fn toggle(&self, y: f64, s: &str, note: &str, enabled: bool, a: Action) {
         self.row(y, s, note);
+        self.switch(y, s, enabled, a);
+    }
+    /// The switch at the right edge of a 66 pt row.
+    fn switch(&self, y: f64, s: &str, on: bool, a: Action) -> Retained<NSSwitch> {
         let b = NSSwitch::initWithFrame(NSSwitch::alloc(self.m), rect(468., y + 20., 48., 26.));
         b.setAccessibilityLabel(Some(&ns(s)));
-        b.setState(if enabled {
+        b.setState(if on {
             NSControlStateValueOn
         } else {
             NSControlStateValueOff
         });
         self.wire(&b, a);
         self.v.addSubview(&b);
+        b
+    }
+    /// The plan meters of this Mac, one row per provider with its switch. A
+    /// missing tool cannot be turned on, but a tracked one can always be turned off.
+    fn usage_rows(&self, y: f64) -> f64 {
+        let usage = self.w.usage.borrow().clone();
+        let tracked = self
+            .w
+            .editor
+            .borrow()
+            .as_ref()
+            .map(|e| e.config.usage.providers.clone())
+            .unwrap_or_default();
+        self.label("Plan usage", 1., y, 255., 14., true);
+        self.label(&usage.note(), 312., y + 1., 214., 12., false);
+        let top = y + 25.;
+        self.group(top, Provider::ALL.len());
+        for (i, provider) in Provider::ALL.into_iter().enumerate() {
+            let row = top + 66. * i as f64;
+            let (name, icon, color) = usage_look(provider);
+            self.box_at(rect(14., row + 16., 34., 34.), &color, 9.);
+            self.symbol(icon, rect(20., row + 22., 22., 22.), &NSColor::whiteColor());
+            self.label(name, 58., row + 13., 240., 14., true);
+            let reading = usage.readings.iter().find(|r| r.provider == provider);
+            let (detail, status, ok) = usage_status(reading, usage.checking);
+            self.label(&detail, 58., row + 35., 250., 12., false);
+            self.indicator(status, ok, 315., row + 25., 145.);
+            let on = tracked.contains(&provider);
+            let missing = reading.is_some_and(|r| matches!(r.probe, Probe::Missing { .. }));
+            self.switch(row, name, on, Action::Track(provider))
+                .setEnabled(on || !missing);
+        }
+        top + 66. * Provider::ALL.len() as f64 + 10.
     }
     fn sidebar(&self, height: f64) {
         let effect = NSVisualEffectView::initWithFrame(
@@ -1057,8 +1134,13 @@ impl<'a> Layout<'a> {
             }
             self.build_row(&report, 331.);
         }
-        // Every duplicate registration gets its own warning, not only the first one.
+        // Remote machines get plan usage when their streams carry it.
         let mut top = 373.;
+        if !data.is_null() && self.w.machine.borrow().is_empty() {
+            // The same gap as above the Terminal heading.
+            top = self.usage_rows(top + 22.);
+        }
+        // Every duplicate registration gets its own warning, not only the first one.
         for finding in diagnosis::direct_findings(data) {
             self.symbol(
                 "exclamationmark.triangle.fill",
@@ -2062,6 +2144,45 @@ impl<'a> Layout<'a> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn usage_rows_name_the_state_and_the_meters() {
+        use rc_troll_usage::{Probe, Provider, Reading, Span, Window};
+        let reading = |probe| Reading {
+            provider: Provider::Claude,
+            read_at: 0,
+            probe,
+        };
+        let meter = |span, model: Option<&str>, used| Window {
+            span,
+            model: model.map(str::to_owned),
+            used_percent: used,
+            resets_at: None,
+        };
+        let working = reading(Probe::Working {
+            windows: vec![
+                meter(Span::Session, None, 33.4),
+                meter(Span::Weekly, None, 88.),
+                meter(Span::Weekly, Some("Fable"), 0.),
+            ],
+        });
+        assert_eq!(
+            usage_status(Some(&working), false),
+            ("5h 33%, 7d 88%, 7d Fable 0%".into(), "Working", true)
+        );
+        let missing = reading(Probe::Missing {
+            reason: "claude is not installed".into(),
+        });
+        assert_eq!(
+            usage_status(Some(&missing), false),
+            ("claude is not installed".into(), "Not installed", false)
+        );
+        let failing = reading(Probe::Failing {
+            reason: "timed out".into(),
+        });
+        assert_eq!(usage_status(Some(&failing), true).1, "Not working");
+        assert_eq!(usage_status(None, true).1, "Checking…");
+        assert_eq!(usage_status(None, false).1, "Not checked");
+    }
     #[test]
     fn activity_and_duplicate_registration_are_independent() {
         let mut data = json!({"checkedAt":300,"events":{"claude":294},"claude":{"available":true,"profiles":[{"profile":".claude-lab","enabled":true,"direct":true}]}});

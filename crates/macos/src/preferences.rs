@@ -70,6 +70,8 @@ enum Action {
     Revert(&'static str),
     Protect,
     ShareAtLaunch,
+    /// Turn one plan meter of this Mac on or off.
+    Track(rc_troll_usage::Provider),
     Server(server::Action),
     CopyReport,
     Logs,
@@ -154,6 +156,64 @@ struct MachineReport {
     failed: bool,
 }
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+/// The plan meters of this Mac from the last `rc-troll usage` run. Settings
+/// reads every provider, tracked or not, so it can show which tools work.
+#[derive(Default, Clone)]
+struct UsageReport {
+    readings: Vec<rc_troll_usage::Reading>,
+    checking: bool,
+    finished: Option<Instant>,
+    error: String,
+}
+impl UsageReport {
+    /// Claim the next run. A fresh result is reused unless the owner asked again.
+    fn start(&mut self, force: bool) -> bool {
+        let fresh = self
+            .finished
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+        if self.checking || (fresh && !force) {
+            return false;
+        }
+        self.checking = true;
+        true
+    }
+    /// A failed run keeps the previous readings and says why beside them.
+    fn finish(&mut self, result: Result<Vec<rc_troll_usage::Reading>, String>) {
+        self.checking = false;
+        self.finished = Some(Instant::now());
+        match result {
+            Ok(readings) => {
+                self.readings = readings;
+                self.error.clear();
+            }
+            Err(reason) => self.error = reason,
+        }
+    }
+    fn note(&self) -> String {
+        if self.checking {
+            return "Reading…".into();
+        }
+        if !self.error.is_empty() {
+            return self.error.clone();
+        }
+        self.readings
+            .first()
+            .map(|r| format!("Read at {}", layout::clock(r.read_at)))
+            .unwrap_or_default()
+    }
+}
+/// Run `rc-troll usage --json` for this Mac in a child process.
+fn run_usage() -> Result<Vec<rc_troll_usage::Reading>, String> {
+    let mut cmd = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    cmd.args(["usage", "--json"]);
+    let limit = Duration::from_secs(state::CHECK_LIMIT_SECS);
+    let (status, text) = run_with_deadline(&mut cmd, Some(limit))?;
+    if !status.success() {
+        return Err(format!("Reading plan usage failed ({status})."));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Unreadable plan usage: {e}"))
+}
 /// Start a job for one machine. A report made for another SSH target is dropped first.
 fn start_report(
     reports: &mut HashMap<String, MachineReport>,
@@ -386,6 +446,7 @@ pub(super) struct Window {
     pending: RefCell<Option<String>>,
     machine: RefCell<String>,
     reports: RefCell<HashMap<String, MachineReport>>,
+    usage: RefCell<UsageReport>,
     phone: RefCell<Value>,
     refuse: Cell<bool>,
     /// When the port was last saved in this app run. `None` until the first save.
@@ -447,6 +508,7 @@ impl Window {
             pending: Default::default(),
             machine: Default::default(),
             reports: Default::default(),
+            usage: Default::default(),
             phone: Default::default(),
             refuse: Cell::new(true),
             port_save: Cell::new(None),
@@ -973,6 +1035,9 @@ impl Controller {
         let Some(target) = w.target_of(&key) else {
             return;
         };
+        if key.is_empty() && install.is_none() && w.page.get() == Integrations {
+            self.check_usage(force);
+        }
         let job = if install.is_some() {
             Job::Installing
         } else {
@@ -997,6 +1062,21 @@ impl Controller {
                 if applied {
                     c.report_changed(&key);
                 }
+            })
+        });
+    }
+    /// Read this Mac's plan meters in the background. A check run never starts
+    /// the tools: it draws fixture readings only.
+    fn check_usage(&self, force: bool) {
+        if self.state().check_mode || !self.prefs().usage.borrow_mut().start(force) {
+            return;
+        }
+        self.report_changed("");
+        std::thread::spawn(move || {
+            let result = run_usage();
+            on_main(move |c| {
+                c.prefs().usage.borrow_mut().finish(result);
+                c.report_changed("");
             })
         });
     }
@@ -1129,6 +1209,14 @@ impl Controller {
                 self.discard_edits(&["discovery", "idle"]);
             }
             Action::Revert(key) => self.discard_edits(&[key]),
+            Action::Track(provider) => {
+                let on = w
+                    .editor
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|e| e.config.usage.providers.contains(&provider));
+                w.save(Edit::Track { provider, on: !on })?;
+            }
             Action::ShareAtLaunch => {
                 let on = w
                     .editor
@@ -1528,6 +1616,7 @@ pub(super) fn check(c: &Controller) {
     check_report(c);
     check_machines(c);
     check_fixtures(c);
+    check_usage_rows(c);
     check_appearances(c);
     w.window.close();
     println!(
@@ -1569,6 +1658,69 @@ fn check_actions(c: &Controller) {
     quiet["events"] = serde_json::json!({});
     quiet["codex"]["possibleMiss"] = Value::Bool(false);
     assert_eq!(summary_for_check(&quiet, "claude"), ("No events yet", true));
+}
+
+/// This Mac shows one switch per provider. A switch saves the config file at
+/// once, and a remote machine shows no usage rows yet.
+fn check_usage_rows(c: &Controller) {
+    use rc_troll_usage::{Probe, Provider, Reading};
+    let w = c.prefs();
+    let reading = |provider, probe| Reading {
+        provider,
+        read_at: 0,
+        probe,
+    };
+    w.usage.replace(UsageReport {
+        readings: vec![
+            reading(Provider::Ollama, Probe::Working { windows: vec![] }),
+            reading(
+                Provider::Codex,
+                Probe::Failing {
+                    reason: "fixture".into(),
+                },
+            ),
+            reading(
+                Provider::Claude,
+                Probe::Missing {
+                    reason: "fixture".into(),
+                },
+            ),
+        ],
+        finished: Some(Instant::now()),
+        ..Default::default()
+    });
+    w.machine.replace(String::new());
+    w.page.set(Integrations);
+    c.draw_settings();
+    for provider in Provider::ALL {
+        assert!(w.has_action(|a| matches!(a, Action::Track(p) if *p == provider)));
+    }
+    let root = w.window.contentView().expect("settings content");
+    for text in ["Plan usage", "Working", "Not working", "Not installed"] {
+        assert!(shows_text(&root, text), "{text}");
+    }
+    root.layoutSubtreeIfNeeded();
+    write_document_image(w, "IntegrationsUsage");
+    let tracked = || {
+        w.editor
+            .borrow()
+            .as_ref()
+            .map(|e| e.config.usage.providers.clone())
+            .unwrap_or_default()
+    };
+    click(c, |a| matches!(a, Action::Track(Provider::Codex)));
+    assert_eq!(tracked(), [Provider::Codex]);
+    let path = c.state().config.clone().expect("a check config");
+    let saved = rc_troll_config::Config::load(Some(&path)).expect("saved config");
+    assert_eq!(saved.usage.providers, [Provider::Codex]);
+    click(c, |a| matches!(a, Action::Track(Provider::Codex)));
+    assert!(tracked().is_empty());
+    if let Some((name, _)) = w.machines().into_iter().next() {
+        w.machine.replace(name);
+        c.draw_settings();
+        assert!(!w.has_action(|a| matches!(a, Action::Track(_))));
+    }
+    w.machine.replace(String::new());
 }
 
 fn summary_for_check(data: &Value, name: &str) -> (&'static str, bool) {
