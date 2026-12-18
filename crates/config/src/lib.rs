@@ -66,7 +66,15 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub connect: ConnectConfig,
     pub safety: SafetyConfig,
+    pub usage: UsageConfig,
     pub remote: Vec<RemoteConfig>,
+}
+/// The plan meters this Mac reads. Empty by default: a probe starts a tool,
+/// so nothing runs until the owner turns it on in Settings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UsageConfig {
+    pub providers: Vec<rc_troll_usage::Provider>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -223,6 +231,7 @@ impl Default for Config {
             agents: AgentsConfig::default(),
             connect: ConnectConfig::default(),
             safety: SafetyConfig::default(),
+            usage: UsageConfig::default(),
             remote: Vec::new(),
         }
     }
@@ -380,6 +389,10 @@ impl Config {
             .any(|s| s.trim().is_empty())
         {
             return Err("empty safety marker or root".into());
+        }
+        let mut tracked = HashSet::new();
+        if !c.usage.providers.iter().all(|p| tracked.insert(*p)) {
+            return Err("usage.providers names a provider twice".into());
         }
         for m in &mut c.safety.prompt_markers {
             *m = m.to_lowercase()

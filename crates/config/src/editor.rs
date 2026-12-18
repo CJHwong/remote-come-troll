@@ -27,6 +27,12 @@ pub enum Edit<'a> {
     ShareOnStart(bool),
     /// Only the prompt protection key changes. Other safety fields stay as they are.
     RefuseOnPrompt(bool),
+    /// Turn one plan meter on or off. The list stays in one fixed order, so the
+    /// file does not change with the order of clicks.
+    Track {
+        provider: rc_troll_usage::Provider,
+        on: bool,
+    },
 }
 pub struct Editor {
     path: PathBuf,
@@ -192,6 +198,21 @@ impl Editor {
             }
             Edit::ShareOnStart(on) => put(&mut doc, "connect", "enabled", value(on))?,
             Edit::RefuseOnPrompt(on) => put(&mut doc, "safety", "refuse_on_prompt", value(on))?,
+            Edit::Track { provider, on } => {
+                let tracked = &self.config.usage.providers;
+                let names: toml_edit::Array = rc_troll_usage::Provider::ALL
+                    .into_iter()
+                    .filter(|p| {
+                        if *p == provider {
+                            on
+                        } else {
+                            tracked.contains(p)
+                        }
+                    })
+                    .map(|p| p.name())
+                    .collect();
+                put(&mut doc, "usage", "providers", value(names))?;
+            }
         }
         let text = doc.to_string();
         let decoded = compact::decode(migration::parse_document(&text, &self.path)?)?;
@@ -310,6 +331,68 @@ mod tests {
         }
         // Editor::open resolves symlinks, so compare with the resolved path.
         assert_eq!(ed.path(), path.canonicalize().unwrap().as_path());
+    }
+    #[test]
+    fn tracking_keeps_one_canonical_list_and_the_comments() {
+        use rc_troll_usage::Provider::{Claude, Codex, Ollama};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        fs::write(&path, "# keep me\n[server]\nport = 8787 # port\n").unwrap();
+        let mut ed = Editor::open(Some(&path)).unwrap();
+        assert!(ed.config.usage.providers.is_empty());
+        ed.save(Edit::Track {
+            provider: Claude,
+            on: true,
+        })
+        .unwrap();
+        ed.save(Edit::Track {
+            provider: Ollama,
+            on: true,
+        })
+        .unwrap();
+        // Turning on a tracked provider again changes nothing.
+        ed.save(Edit::Track {
+            provider: Ollama,
+            on: true,
+        })
+        .unwrap();
+        assert_eq!(ed.config.usage.providers, [Ollama, Claude]);
+        let text = read(&path).unwrap();
+        for part in [
+            "# keep me",
+            "port = 8787 # port",
+            "providers = [\"ollama\", \"claude\"]",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+        ed.save(Edit::Track {
+            provider: Claude,
+            on: false,
+        })
+        .unwrap();
+        ed.save(Edit::Track {
+            provider: Codex,
+            on: false,
+        })
+        .unwrap();
+        assert_eq!(Config::load(Some(&path)).unwrap().usage.providers, [Ollama]);
+    }
+    #[test]
+    fn usage_rejects_unknown_and_repeated_providers() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        fs::write(&path, "[usage]\nproviders = [\"chatgpt\"]\n").unwrap();
+        assert!(Config::load(Some(&path)).is_err());
+        fs::write(&path, "[usage]\nproviders = [\"codex\", \"codex\"]\n").unwrap();
+        assert!(Config::load(Some(&path)).unwrap_err().contains("usage"));
+        fs::write(&path, "").unwrap();
+        assert!(
+            Config::load(Some(&path))
+                .unwrap()
+                .usage
+                .providers
+                .is_empty()
+        );
     }
     #[test]
     fn invalid_stale_and_busy_edits_leave_original_intact() {
