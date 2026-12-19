@@ -51,7 +51,7 @@ The [Release](.github/workflows/release.yml) workflow is disabled in GitHub beca
 | `phone` | Locked Flutter dependencies, analysis, tests and an ARM64 Android debug APK |
 | `enrollment` | A real phone enrollment, console stream and revocation over the Iroh pipe. It needs the n0 relay, so it is not a required check |
 
-The x64 Linux job also runs the connect panel probe against the real pipe, and the two browser probes with Chrome and `@playwright/cli@0.1.23`. Run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll` for offline, keyboard and reconnect checks. Add `--images` for attachments. Both use an isolated tmux server.
+The x64 Linux job also runs the connect panel probe against the real pipe, and the two browser probes with Chrome and `@playwright/cli@0.1.23`. Run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll` for offline, keyboard, reconnect and code block checks. Add `--images` for attachments. Both use an isolated tmux server.
 
 ## Rules that are not style
 

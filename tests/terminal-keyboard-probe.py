@@ -108,6 +108,17 @@ def exercise_browser(root, origin, token, capture):
         )
         result = browser(root, session, "run-code", f"--filename={same_id}")
         print(result.split("### Ran")[0].strip())
+        blocks = root / "code-blocks.js"
+        blocks.write_text(
+            Path(__file__)
+            .with_name("code-block-browser.js")
+            .read_text()
+            .replace("ORIGIN", origin)
+            .replace("TOKEN", token)
+        )
+        result = browser(root, session, "run-code", f"--filename={blocks}")
+        assert "Code block checks passed." in result, result
+        print("Code block checks passed.")
         for mobile in (False, True):
             offset = capture.stat().st_size
             script.write_text(
