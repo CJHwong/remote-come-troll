@@ -40,7 +40,7 @@ const TABS: [(Page, &str, &str); 5] = [
     (Advanced, "Advanced", "terminal"),
     (Diagnostics, "Diagnostics", "stethoscope"),
 ];
-/// The smallest content size. Every page is laid out for this size.
+/// The fixed content width and the smallest height. Every page is laid out for this width.
 const MIN_SIZE: (f64, f64) = (784., 572.);
 #[derive(Clone)]
 enum Action {
@@ -485,7 +485,9 @@ impl Window {
         unsafe {
             window.setReleasedWhenClosed(false);
         }
+        // The width is fixed: the pages are laid out for it. Only the height grows.
         window.setContentMinSize(NSSize::new(MIN_SIZE.0, MIN_SIZE.1));
+        window.setContentMaxSize(NSSize::new(MIN_SIZE.0, f64::MAX));
         window.setTitle(&ns("Remote Come Troll Settings"));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
@@ -2185,7 +2187,13 @@ fn check_appearances(c: &Controller) {
         app.setAppearance(objc2_app_kit::NSAppearance::appearanceNamed(name).as_deref());
         w.window.setContentSize(NSSize::new(MIN_SIZE.0, MIN_SIZE.1));
         capture_pages(c, &format!("-{suffix}-min"));
-        w.window.setContentSize(NSSize::new(1040., 760.));
+        let (least, most) = (w.window.contentMinSize(), w.window.contentMaxSize());
+        assert_eq!(
+            (least.width, most.width),
+            (MIN_SIZE.0, MIN_SIZE.0),
+            "the width is fixed"
+        );
+        w.window.setContentSize(NSSize::new(MIN_SIZE.0, 760.));
         let footer = w.chrome.borrow().as_ref().unwrap().footer.frame();
         assert!(
             footer.origin.y > 700.,
