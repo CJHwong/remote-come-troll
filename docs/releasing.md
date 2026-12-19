@@ -41,7 +41,7 @@ Run these steps on the maintainer's Mac. The Mac needs an Apple Development iden
 
 1. On a branch, set the version in every place that carries it:
    - `Cargo.toml`: the workspace version and the path dependency versions.
-   - `crates/macos/Cargo.toml`, `crates/server/Cargo.toml`, `crates/tmux/Cargo.toml`: the path dependency versions.
+   - `crates/config/Cargo.toml`, `crates/macos/Cargo.toml`, `crates/server/Cargo.toml`, `crates/tmux/Cargo.toml`: the path dependency versions. `grep -l 'path = "../' crates/*/Cargo.toml` lists every crate that has one.
    - `apps/phone/pubspec.yaml`: `X.Y.Z+N`. Increment the build number `N`.
    - `plugins/remote-come-troll/.claude-plugin/plugin.json`: `version`.
 2. Run `cargo update --workspace` to refresh `Cargo.lock`.
