@@ -2110,6 +2110,13 @@ fn shared_sidebars_keep_mouse_keyboard_new_windows_and_service_recovery() {
             installer.arg("--shared");
         }
         success(installer.output().unwrap());
+        // A report read right after the install must see the new renderer.
+        // Setup counted renderers at once and found none on a slow runner.
+        assert_eq!(
+            recorded_services(&sandbox).len(),
+            usize::from(shared),
+            "renderers right after install --restart"
+        );
         let after = sandbox
             .tmux(&[
                 "list-panes",
@@ -3195,6 +3202,23 @@ fn shared_services(sandbox: &Sandbox) -> Vec<u32> {
         .lines()
         .filter(|line| line.contains(&*socket) && line.trim_end().ends_with("shared-serve"))
         .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+
+/// Live renderers as `rc-troll setup` counts them: the pid in each shared pid
+/// file, kept only when that process is a running renderer.
+fn recorded_services(sandbox: &Sandbox) -> Vec<u32> {
+    let running = shared_services(sandbox);
+    fs::read_dir(sandbox.root.join("state"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("shared-") && name.ends_with(".pid")
+        })
+        .filter_map(|entry| fs::read_to_string(entry.path()).ok()?.trim().parse().ok())
+        .filter(|pid| running.contains(pid))
         .collect()
 }
 

@@ -141,6 +141,21 @@ pub fn stop(options: &Options) -> io::Result<()> {
     Ok(())
 }
 
+/// Wait until a renderer has recorded its pid. `start` returns before the new
+/// process writes it, so a report read right after a restart found none.
+pub fn wait_running(options: &Options, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if live_service(options).is_some() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Name the process that kept the lock. A slow exit and a new service that took
 /// the lock during the wait need different fixes, and the bare error hid which.
 fn stop_failure(signaled: u32, options: &Options) -> String {
@@ -791,6 +806,22 @@ pub fn replace_pane(options: &Options, pane: &str, window: &str) -> io::Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_without_a_renderer_stops_at_the_limit() {
+        // The wait only reads: a tmux query and a pid file, neither of which exists.
+        let socket =
+            std::env::temp_dir().join(format!("rc-troll-no-server-{}", std::process::id()));
+        let options = Options {
+            socket: socket.to_string_lossy().into_owned(),
+            ..Options::default()
+        };
+        let started = Instant::now();
+        assert!(!wait_running(&options, Duration::from_millis(100)));
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(100), "{waited:?}");
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
 
     #[test]
     fn wheel_repeats_without_a_pause_and_reverses_without_delay() {
