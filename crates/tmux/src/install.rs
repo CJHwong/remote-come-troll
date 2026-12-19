@@ -10,6 +10,10 @@ use std::{
     time::Duration,
 };
 
+/// How long a restart waits for the new shared renderer. A passing restart
+/// returns as soon as the renderer records its pid, so this only bounds a failure.
+const RENDERER_START: Duration = Duration::from_secs(10);
+
 const LEGACY: &[&str] = &[
     "window-sidebar.py",
     "sidebar_agents.py",
@@ -351,6 +355,12 @@ fn replace(home: &Path, binary: &Path, socket: &str) -> io::Result<()> {
                 String::from_utf8_lossy(&result.stderr).into_owned(),
             ));
         }
+    }
+    if shared && count > 0 && !crate::shared::wait_running(&shared_options, RENDERER_START) {
+        return Err(io::Error::other(format!(
+            "Restarted {count} sidebar panes, but no shared renderer started within {} seconds",
+            RENDERER_START.as_secs()
+        )));
     }
     let current = model::tmux(
         socket,
