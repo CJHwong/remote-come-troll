@@ -31,6 +31,7 @@ changing the code. Keep that split.
 | `python3 tests/connect-panel-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Connect panel in Playwright, and the pairing code rules over HTTP, on an isolated server and pipe. |
 | `python3 tests/phone-auth-probe.py target/debug/rc-troll` | The phone view renews its session after a server restart without a reload, and a removed device gets `auth-failed`, on a real isolated server. |
 | `python3 tests/usage-panel-probe.py target/debug/rc-troll` | The plan usage strip and its inline detail, on an isolated server with fake `claude` and `codex`. Never starts a real agent. |
+| `scripts/widget-build.sh --check` | Type-check the Swift widget and draw every widget size from `crates/macos/widget/preview/sample.json`. The gate runs it. |
 | `python3 tests/enrollment-live-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Enroll a phone through the real server and pipe over iroh, then revoke it while its console is open. Needs n0 relay access. |
 | `python3 tests/close-probe.py [claude\|codex]` | What a closed session reports, under a real pty. |
 | `python3 scripts/demo-events.py /tmp/demo` | A synthetic events tree covering every state, plus a second machine. |
@@ -125,6 +126,7 @@ Use isolated event folders and separate writer processes for a stream probe befo
 | Path | What it is |
 |---|---|
 | `crates/macos/src/` | The macOS app, session model, event reader, native controls, and navigation. |
+| `crates/macos/widget/` | The Plan Usage widgets in Swift, bars and dashboard, because WidgetKit has no other interface. The app writes its data from `crates/macos/src/widget.rs`. Only a team-signed build includes it. |
 | `crates/tmux/` | The optional terminal interface, its installer, configuration template, and tests. It reads the shared events without adding hooks. |
 | `plugins/remote-come-troll/`, `src/setup.rs`, `crates/hooks/` | Shared plugin, native installer and recorder. |
 | `scripts/` | The test gate and the demo event generator. |

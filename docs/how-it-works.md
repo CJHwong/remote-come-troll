@@ -177,3 +177,18 @@ tool near its limit says nothing about the session you have open.
 
 The app reads on this schedule from launch, also while the web server is
 stopped.
+
+After each read the app writes the numbers to `usage.json` in its App Group
+folder and asks WidgetKit to redraw. Two widgets read that file: Plan Usage
+draws bars like the web console, and Plan Usage Dashboard draws one dial per
+tool. Neither starts a tool itself. Between reads each widget moves its
+countdowns every 5 minutes and drops a limit to 0% once its reset time
+passes. If the app writes nothing for 40 minutes, both say "Not updating".
+The idle interval is 30 minutes, so this happens only when the app stopped
+reading.
+
+An App Group needs a team, so only a build signed with an Apple Development or
+Developer ID certificate has the widgets. An ad hoc build has none. WidgetKit
+accepts a reload only from the app's main executable, and Rust cannot call
+WidgetKit. So the app loads `libRcTrollWidgets.dylib` from its bundle and
+calls one function in it.

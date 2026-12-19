@@ -12,6 +12,7 @@ mod remote;
 mod server;
 mod status_icon;
 mod view;
+mod widget;
 mod worker;
 
 use block2::RcBlock;
@@ -616,7 +617,7 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
     );
     let worker = worker::start(writer, options, server.desktop.clone())?;
     if check.is_none() {
-        server.desktop.read_usage(|_| {});
+        widget::start(&server.desktop);
     }
     let screen = status_icon::ScreenNotifications::watch(mtm, worker.clone());
     let jumps = worker::navigation_queue(worker.clone());
