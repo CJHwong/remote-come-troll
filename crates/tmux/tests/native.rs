@@ -3331,7 +3331,51 @@ fn a_deleted_service_lock_does_not_start_a_second_renderer() {
                 .collect::<Vec<_>>())
             .unwrap_or_default()
     );
-    assert_eq!(shared_services(&sandbox), vec![service]);
+    settle_to_one_service(&sandbox, service);
+}
+
+/// A background starter that finds the live renderer and exits is correct, but
+/// `ps` can list it for a moment. Wait for extras to exit; a renderer that stays
+/// fails with its parent, age and arguments, so the log names who started it.
+fn settle_to_one_service(sandbox: &Sandbox, service: u32) {
+    let deadline = SystemTime::now() + SETTLE;
+    let mut seen = Vec::new();
+    loop {
+        let services = shared_services(sandbox);
+        if services == [service] {
+            return;
+        }
+        for pid in services.iter().filter(|pid| **pid != service) {
+            let detail = process_detail(*pid);
+            match seen.iter_mut().find(|(known, _)| known == pid) {
+                Some((_, latest)) => *latest = detail,
+                None => seen.push((*pid, detail)),
+            }
+        }
+        if SystemTime::now() >= deadline {
+            let lines = seen
+                .into_iter()
+                .map(|(_, detail)| detail)
+                .collect::<Vec<_>>();
+            panic!(
+                "expected only renderer {service}, found {services:?}\nextras seen:\n{}",
+                lines.join("\n")
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn process_detail(pid: u32) -> String {
+    let output = Command::new("ps")
+        .args(["-o", "pid=,ppid=,etime=,args=", "-p", &pid.to_string()])
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        }
+        _ => format!("{pid} exited"),
+    }
 }
 
 /// Another state root once swept a live service's socket. The service kept its
