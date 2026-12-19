@@ -1448,16 +1448,6 @@ body::-webkit-scrollbar,
   color: var(--md-heading);
 }
 
-.turn.assistant .prose .code-block {
-  border-left: 2px solid color-mix(in srgb, var(--runtime-accent) 45%, transparent);
-}
-
-.turn.assistant .prose .code-block code {
-  background: transparent;
-  padding: 0;
-  color: var(--ink);
-}
-
 .turn.assistant .prose a {
   color: var(--md-link);
 }
