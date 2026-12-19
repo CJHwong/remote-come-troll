@@ -134,11 +134,27 @@ pub fn stop(options: &Options) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     while rt::lock(&lock_file(options)?, true)?.is_none() {
         if Instant::now() >= deadline {
-            return Err(io::Error::other("Shared service did not stop"));
+            return Err(io::Error::other(stop_failure(pid, options)));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+/// Name the process that kept the lock. A slow exit and a new service that took
+/// the lock during the wait need different fixes, and the bare error hid which.
+fn stop_failure(signaled: u32, options: &Options) -> String {
+    // SAFETY: Signal 0 only checks that the process exists.
+    let alive = unsafe { libc::kill(signaled as i32, 0) } == 0;
+    let recorded = pid_file(options)
+        .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .map(|text| text.trim().to_owned())
+        .unwrap_or_else(|| "none".to_owned());
+    let state = if alive { "still running" } else { "exited" };
+    format!(
+        "Shared service did not stop (signaled {signaled}, {state}; pid file records {recorded})"
+    )
 }
 
 #[derive(Clone)]
