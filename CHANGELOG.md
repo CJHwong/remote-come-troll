@@ -6,12 +6,20 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+Only the Mac app changed. The phone app needs no update.
+
 ### Fixed
 
 - Plan usage in the app, the console and the widgets reads the default Claude
   and Codex profiles. An app started from a terminal that ran under another
   profile showed that profile's account. `rc-troll usage` in a terminal still
   reads the terminal's profile.
+- A sidebar restart no longer fails with "Shared service did not stop" when a
+  window change or a resize starts the new renderer during the restart.
+- A sidebar restart waits until the new shared renderer runs. Setup and
+  Settings showed 0 renderers right after an update.
 
 ## [0.3.0] - 2026-12-19
 
