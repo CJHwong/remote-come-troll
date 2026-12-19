@@ -115,11 +115,22 @@ mod tests {
         assert_eq!(parse_response(cut), Err("a chunk is cut off".into()));
     }
 
+    /// A freed port can be taken by a parallel test before the connect, which
+    /// then gets a reset instead of a refusal. That race needs the same port
+    /// within a millisecond, so a fresh port settles it. Holding the port with a
+    /// socket that never listens does not work: macOS lets that connect time out.
     #[test]
     fn a_closed_port_is_refused_not_an_error() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        assert_eq!(get(addr, "/", Duration::from_secs(2)), Ok(Fetch::Refused));
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            drop(listener);
+            match get(addr, "/", Duration::from_secs(2)) {
+                Ok(Fetch::Refused) => return,
+                other => seen.push(format!("{other:?}")),
+            }
+        }
+        panic!("no closed port was refused: {seen:?}");
     }
 }
