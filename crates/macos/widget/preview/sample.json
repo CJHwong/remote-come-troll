@@ -1,0 +1,5 @@
+{"writtenAt":1797661030000,"staleAt":1797663430000,"machines":[
+{"host":"Local","readAt":1797661030000,"error":"","reading":false,"readings":[
+{"provider":"ollama","read_at":1797661030,"state":"working","windows":[{"span":"session","used_percent":4.0,"resets_at":1797661330},{"span":"weekly","used_percent":94.0,"resets_at":1797816000}]},
+{"provider":"codex","read_at":1797661030,"state":"working","windows":[{"span":"session","used_percent":1.0,"resets_at":1797679030},{"span":"weekly","used_percent":53.0,"resets_at":1797997443}]},
+{"provider":"claude","read_at":1797661030,"state":"working","windows":[{"span":"weekly","used_percent":3.0,"resets_at":1798000000},{"span":"weekly","model":"Fable","used_percent":0.0,"resets_at":1798000000}]}]}]}

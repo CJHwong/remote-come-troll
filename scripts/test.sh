@@ -117,6 +117,8 @@ fi
 
 echo
 cargo test --locked --manifest-path "$HERE/Cargo.toml" --workspace --exclude rc-troll-tmux
+echo "checking the widget faces"
+"$HERE/scripts/widget-build.sh" --check
 echo "building the app"
 "$HERE/build.sh"
 

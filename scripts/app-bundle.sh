@@ -58,6 +58,28 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm "$ICONSET"/*.png
 rmdir "$ICONSET" "$WORK"
 
+# The plan usage widget needs an App Group, and an App Group needs a team. The
+# team id is the organizational unit of the signing certificate. An ad hoc
+# build has no team, so it ships without the widget.
+GROUP=""
+if [ "$IDENTITY" != "-" ]; then
+    TEAM="$(security find-certificate -c "$IDENTITY" -p 2>/dev/null \
+        | openssl x509 -noout -subject -nameopt sep_multiline,utf8 2>/dev/null \
+        | sed -n 's/^ *OU=//p' | head -1)"
+    if [ -n "$TEAM" ]; then
+        GROUP="$TEAM.io.github.cjhwong.remotecometroll"
+    else
+        echo "no team id in the certificate for $IDENTITY, so no widget" >&2
+    fi
+fi
+# macOS keys its widget gallery cache on the build number. A build that kept
+# the release version would show the widgets of an earlier build.
+BUILD="$(date +%s)"
+GROUP_ENTRY=""
+if [ -n "$GROUP" ]; then
+    GROUP_ENTRY="<key>RCTrollAppGroup</key><string>$GROUP</string>"
+fi
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,15 +90,28 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>Remote Come Troll</string>
     <key>CFBundleDisplayName</key><string>Remote Come Troll</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$BUILD</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSAppleEventsUsageDescription</key><string>Remote Come Troll finds and selects the terminal tab for the session you open.</string>
     <key>LSUIElement</key><true/>
+    $GROUP_ENTRY
 </dict>
 </plist>
 PLIST
+
+WIDGET="$APP/Contents/PlugIns/RcTrollUsage.appex"
+RELOADER="$APP/Contents/Frameworks/libRcTrollWidgets.dylib"
+if [ -n "$GROUP" ]; then
+    # shellcheck disable=SC2046 # one argument per architecture
+    "$HERE/scripts/widget-build.sh" "$APP" "$GROUP" $(lipo -archs "$RC_TROLL")
+else
+    "$HERE/scripts/widget-build.sh" --check
+    # An earlier signed build in the same folder left these behind.
+    if [ -d "$WIDGET" ]; then rm -r "$WIDGET"; fi
+    if [ -f "$RELOADER" ]; then rm "$RELOADER"; fi
+fi
 
 SIGN=(codesign --force --sign "$IDENTITY")
 if [ "$HARDENED" = "1" ]; then
@@ -84,7 +119,31 @@ if [ "$HARDENED" = "1" ]; then
 fi
 "${SIGN[@]}" --identifier io.github.cjhwong.remotecometroll.deploy "$DEPLOY"
 "${SIGN[@]}" "$APP/Contents/MacOS/rc-troll-pipe"
-"${SIGN[@]}" "$APP"
+if [ -n "$GROUP" ]; then
+    ENTITLEMENTS="$(mktemp -d)"
+    group_entitlements() {
+        cat <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    $1
+    <key>com.apple.security.application-groups</key><array><string>$GROUP</string></array>
+</dict>
+</plist>
+PLIST
+    }
+    # The widget runs in a sandbox and reads only the group folder.
+    group_entitlements "<key>com.apple.security.app-sandbox</key><true/>" > "$ENTITLEMENTS/widget.plist"
+    group_entitlements "" > "$ENTITLEMENTS/app.plist"
+    "${SIGN[@]}" "$RELOADER"
+    "${SIGN[@]}" --entitlements "$ENTITLEMENTS/widget.plist" "$WIDGET"
+    "${SIGN[@]}" --entitlements "$ENTITLEMENTS/app.plist" "$APP"
+    rm "$ENTITLEMENTS/widget.plist" "$ENTITLEMENTS/app.plist"
+    rmdir "$ENTITLEMENTS"
+else
+    "${SIGN[@]}" "$APP"
+fi
 codesign --verify --strict --deep "$APP"
 codesign --verify --strict "$DEPLOY"
 echo "built: $APP"

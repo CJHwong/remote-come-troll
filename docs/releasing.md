@@ -92,7 +92,7 @@ Keep the output under `.build/`, which git ignores. A `dist/` folder is not igno
 Check the result before you publish:
 
 1. `plutil -extract CFBundleShortVersionString raw ".build/Remote Come Troll.app/Contents/Info.plist"` prints the version.
-2. `lipo -archs` on `rc-troll`, `rc-troll-pipe` and `Contents/Helpers/rc-troll-deploy` in the app prints `x86_64 arm64`.
+2. `lipo -archs` on `rc-troll`, `rc-troll-pipe`, `Contents/Helpers/rc-troll-deploy`, `Contents/PlugIns/RcTrollUsage.appex/Contents/MacOS/RcTrollUsage` and `Contents/Frameworks/libRcTrollWidgets.dylib` in the app prints `x86_64 arm64`. The last two exist only when the identity has a team id. The bundle script prints a line when it builds without them.
 3. `codesign --verify --deep --strict` passes on the app, and `codesign --verify --strict` passes on the DMG.
 4. `(cd .build/release-$VERSION && shasum -a 256 -c SHA256SUMS)` passes.
 
