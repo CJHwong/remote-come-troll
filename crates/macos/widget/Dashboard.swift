@@ -61,7 +61,9 @@ private struct DialGeometry {
   var center: CGPoint { CGPoint(x: width / 2, y: size / 2 + 14) }
 
   func point(_ percent: Double, at distance: CGFloat) -> CGPoint {
-    let radians = angle(percent) * .pi / 180
+    // A CGFloat angle leaves one cos and one sin. With a Double, the Swift on
+    // the hosted runner cannot choose between the CoreGraphics and math ones.
+    let radians = CGFloat(angle(percent) * .pi / 180)
     return CGPoint(x: center.x + distance * cos(radians), y: center.y + distance * sin(radians))
   }
 
