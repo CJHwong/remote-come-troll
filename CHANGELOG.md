@@ -6,17 +6,39 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
+Update the Mac app and the phone app together. The phone app changed in this
+release.
+
+### Added
+
+- Plan usage for Claude, Codex and Ollama. `rc-troll usage` reads each tool's
+  own interface on the machine. It uses no browser session and no tokens.
+- Settings, Integrations, Plan usage: choose the tools to track. A tool that
+  is not installed cannot be turned on. Nothing is read until you choose it.
+- The web console shows one usage row per tracked tool under the session
+  list. A tap shows the reset times and the read time. `usage.machines` adds
+  an ssh machine with its own account.
+- Two desktop widgets: Plan Usage with bars, and Plan Usage Dashboard with
+  one dial per tool. Only a build signed with an Apple team includes them.
+- Code blocks in the web console show their language and a Copy button.
+
+### Changed
+
+- The app reads plan usage from launch, also while the web server is stopped.
+  Reads are more frequent while a session works and near a limit.
+- Settings draws the Claude, OpenAI and Ollama logos, and keeps one width.
+- The glow at the ends of the session list pulses.
+- Phone: saved computers show the host name the computer reports, with the
+  short id in parentheses. The server returns its host name from
+  `/api/session` to a caller with a valid token.
+
 ### Fixed
 
 - Phone: after a failed switch, the remove button removed the computer that
   still worked. It now removes the computer that failed, names it, and
   returns to the working computer.
-
-### Changed
-
-- Phone: saved computers show the host name the computer reports, with the
-  short id in parentheses. The server returns its host name from
-  `/api/session` to a caller with a valid token.
 
 ## [0.2.2] - 2026-12-16
 
