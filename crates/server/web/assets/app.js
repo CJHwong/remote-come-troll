@@ -349,19 +349,31 @@ function proseHtml(text) {
   return blocks.length ? `<div class="prose">${blocks.join("")}</div>` : "";
 }
 
+// The first word after the backticks names the language. Words after it, such as
+// title="lib.rs", are dropped, but only on a line of their own: a one-line fence
+// like ```ls -la``` keeps its text, as it always did.
+const FENCE = /```([A-Za-z0-9_+-]*)(?:(?:[ \t][^\n`]*)?\n)?([\s\S]*?)```/g;
+
+function codeBlockHtml(language, source) {
+  const attr = language ? ` data-lang="${escapeHtml(language)}"` : "";
+  return `<div class="code-block"${attr}><div class="code-head"><span class="code-lang">${escapeHtml(language || "text")}</span><button type="button" class="code-copy">Copy</button></div><pre><code>${escapeHtml(source)}</code></pre></div>`;
+}
+
 function richTextHtml(text) {
-  const parts = String(text ?? "").split(/```([A-Za-z0-9_+-]*)\n?([\s\S]*?)```/g);
+  const parts = String(text ?? "").split(FENCE);
   let html = "";
   for (let index = 0; index < parts.length; index += 3) {
     html += proseHtml(parts[index] || "");
     if (index + 2 < parts.length) {
       const language = (parts[index + 1] || "").toLowerCase();
-      const attr = language ? ` data-lang="${escapeHtml(language)}"` : "";
-      html += `<pre class="code-block"${attr}><code>${escapeHtml((parts[index + 2] || "").replace(/\n$/, ""))}</code></pre>`;
+      html += codeBlockHtml(language, (parts[index + 2] || "").replace(/\n$/, ""));
     }
   }
   return html;
 }
+
+// The bundled highlight.js has no name for these, but a close grammar fits.
+const LANGUAGE_ALIASES = { zsh: "bash", jsonc: "json" };
 
 const MAX_PROSE_HIGHLIGHT_CHARS = 20_000;
 
@@ -372,7 +384,7 @@ function highlightCodeBlocks() {
     if (!code || code.classList.contains("hljs")) continue;
     const source = code.textContent || "";
     if (!source || source.length > MAX_PROSE_HIGHLIGHT_CHARS) continue;
-    const language = block.dataset.lang;
+    const language = LANGUAGE_ALIASES[block.dataset.lang] || block.dataset.lang;
     if (!window.hljs.getLanguage(language)) continue;
     try {
       code.innerHTML = window.hljs.highlight(source, {
@@ -2845,6 +2857,7 @@ async function copyText(text, message) {
   try {
     await navigator.clipboard.writeText(text);
     toast(message, "positive");
+    return true;
   } catch {
     const field = el("textarea");
     field.value = text;
@@ -2856,12 +2869,25 @@ async function copyText(text, message) {
     try {
       document.execCommand("copy");
       toast(message, "positive");
+      return true;
     } catch {
       toast("Could not copy.", "negative");
+      return false;
     } finally {
       field.remove();
     }
   }
+}
+
+async function copyCode(button) {
+  const code = button.closest(".code-block")?.querySelector("code");
+  if (!code) return;
+  if (!(await copyText(code.textContent || "", "Code copied"))) return;
+  button.textContent = "Copied";
+  clearTimeout(button.copiedTimer);
+  button.copiedTimer = setTimeout(() => {
+    button.textContent = "Copy";
+  }, 1500);
 }
 
 async function connectAction(action, button, payload = {}) {
@@ -3717,6 +3743,11 @@ function bind() {
     const link = event.target.closest(".file-link");
     if (link) {
       openFile(link.dataset.path, Number(link.dataset.line) || 0, link);
+      return;
+    }
+    const copy = event.target.closest(".code-copy");
+    if (copy) {
+      void copyCode(copy);
       return;
     }
     const more = event.target.closest(".user-more");

@@ -2188,10 +2188,46 @@ body::-webkit-scrollbar,
 
 .code-block {
   margin: 1em 0;
-  padding: 12px 14px;
-  overflow-x: auto;
+  overflow: hidden;
   border-radius: 8px;
   background: var(--surface-2);
+}
+
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px 4px 14px;
+  border-bottom: 1px solid var(--line);
+  font: 11px/1.4 var(--font-mono);
+}
+
+.code-lang {
+  color: var(--muted);
+}
+
+/* Always shown: a phone has no hover to reveal it. */
+.code-copy {
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.code-copy:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.code-block pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
   color: var(--ink);
   font: 13px/1.6 var(--font-mono);
   white-space: pre;
