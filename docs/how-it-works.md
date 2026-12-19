@@ -178,6 +178,14 @@ tool near its limit says nothing about the session you have open.
 The app reads on this schedule from launch, also while the web server is
 stopped.
 
+The app always reads the default Claude and Codex profiles. It starts each tool
+without `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `CLAUDECODE`, because the app
+inherits the environment of whatever started it. A launch from a terminal that
+runs under another profile would otherwise show that profile's account, with
+nothing to say so. `rc-troll usage` typed in a terminal keeps that terminal's
+profile, so `CLAUDE_CONFIG_DIR=~/.claude-work rc-troll usage claude` reads the
+work account.
+
 After each read the app writes the numbers to `usage.json` in its App Group
 folder and asks WidgetKit to redraw. Two widgets read that file: Plan Usage
 draws bars like the web console, and Plan Usage Dashboard draws one dial per

@@ -203,10 +203,20 @@ impl UsageReport {
             .unwrap_or_default()
     }
 }
+/// `rc-troll usage --json` for this Mac. The child reads the default profile,
+/// even when an agent shell started the app with its own.
+fn usage_command(program: std::path::PathBuf) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(["usage", "--json"]);
+    for name in rc_troll_usage::SESSION_VARIABLES {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
 /// Run `rc-troll usage --json` for this Mac in a child process.
 fn run_usage() -> Result<Vec<rc_troll_usage::Reading>, String> {
-    let mut cmd = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-    cmd.args(["usage", "--json"]);
+    let mut cmd = usage_command(std::env::current_exe().map_err(|e| e.to_string())?);
     let limit = Duration::from_secs(state::CHECK_LIMIT_SECS);
     let (status, text) = run_with_deadline(&mut cmd, Some(limit))?;
     if !status.success() {
@@ -2208,6 +2218,19 @@ fn check_appearances(c: &Controller) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_usage_check_reads_the_default_profile() {
+        let command = usage_command(std::path::PathBuf::from("/bin/rc-troll"));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["usage", "--json"]);
+        let mut removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        removed.sort();
+        assert_eq!(removed, ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+    }
     #[test]
     fn only_revoke_skips_its_confirm_in_a_check() {
         let revoke = crate::server::Action::Revoke(None);

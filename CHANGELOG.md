@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Plan usage in the app, the console and the widgets reads the default Claude
+  and Codex profiles. An app started from a terminal that ran under another
+  profile showed that profile's account. `rc-troll usage` in a terminal still
+  reads the terminal's profile.
+
 ## [0.3.0] - 2026-12-19
 
 Update the Mac app and the phone app together. The phone app changed in this

@@ -79,11 +79,26 @@ pub struct Reading {
     pub probe: Probe,
 }
 
+/// Which account a probe reads when the caller's environment names a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    /// Keep the caller's environment, as a command typed in a terminal does.
+    Inherited,
+    /// Read the default profile. The app inherits whatever shell started it, and
+    /// an agent session's CLAUDE_CONFIG_DIR once made the app show another
+    /// account's usage with nothing to say so.
+    Default,
+}
+
+/// Variables that choose another profile, or mark a run inside an agent session.
+pub const SESSION_VARIABLES: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDECODE"];
+
 /// Where the probes look for programs. The same search path goes to every
 /// child as its PATH, because a version-manager shim (mise, asdf) finds its
 /// manager through PATH and fails under launchd's short default.
 pub(crate) struct Tools<'a> {
     search_path: &'a OsStr,
+    profile: Profile,
 }
 
 impl Tools<'_> {
@@ -100,14 +115,22 @@ impl Tools<'_> {
     pub(crate) fn command(&self, program: PathBuf) -> Command {
         let mut command = Command::new(program);
         command.env("PATH", self.search_path);
+        if self.profile == Profile::Default {
+            for name in SESSION_VARIABLES {
+                command.env_remove(name);
+            }
+        }
         command
     }
 }
 
 /// Reads one provider. `search_path` is a PATH-style list; the caller decides
 /// it, because a launchd app and an SSH login see different ones.
-pub fn probe(provider: Provider, search_path: &OsStr) -> Reading {
-    let tools = Tools { search_path };
+pub fn probe(provider: Provider, search_path: &OsStr, profile: Profile) -> Reading {
+    let tools = Tools {
+        search_path,
+        profile,
+    };
     let probe = match provider {
         Provider::Ollama => ollama::probe(&tools),
         Provider::Codex => codex::probe(&tools),
@@ -121,11 +144,11 @@ pub fn probe(provider: Provider, search_path: &OsStr) -> Reading {
 }
 
 /// Probes run side by side: Claude takes about ten seconds, the others one.
-pub fn probe_all(providers: &[Provider], search_path: &OsStr) -> Vec<Reading> {
+pub fn probe_all(providers: &[Provider], search_path: &OsStr, profile: Profile) -> Vec<Reading> {
     std::thread::scope(|scope| {
         let probes: Vec<_> = providers
             .iter()
-            .map(|&p| scope.spawn(move || probe(p, search_path)))
+            .map(|&p| scope.spawn(move || probe(p, search_path, profile)))
             .collect();
         probes
             .into_iter()
@@ -183,7 +206,7 @@ mod tests {
     #[test]
     fn a_tool_outside_the_search_path_is_missing() {
         for provider in [Provider::Codex, Provider::Claude] {
-            let reading = probe(provider, OsStr::new("/nonexistent"));
+            let reading = probe(provider, OsStr::new("/nonexistent"), Profile::Default);
             assert!(
                 matches!(reading.probe, Probe::Missing { .. }),
                 "{provider:?}"
@@ -191,10 +214,44 @@ mod tests {
         }
     }
 
+    fn removed(command: &Command) -> Vec<String> {
+        let mut names: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_default_profile_drops_the_session_variables() {
+        let tools = Tools {
+            search_path: OsStr::new("/bin:/usr/bin"),
+            profile: Profile::Default,
+        };
+        let command = tools.command(PathBuf::from("/bin/sh"));
+        assert_eq!(
+            removed(&command),
+            ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+        );
+    }
+
+    #[test]
+    fn the_inherited_profile_keeps_the_callers_variables() {
+        let tools = Tools {
+            search_path: OsStr::new("/bin:/usr/bin"),
+            profile: Profile::Inherited,
+        };
+        let command = tools.command(PathBuf::from("/bin/sh"));
+        assert!(removed(&command).is_empty(), "{:?}", removed(&command));
+    }
+
     #[test]
     fn children_inherit_the_search_path() {
         let tools = Tools {
             search_path: OsStr::new("/bin:/usr/bin"),
+            profile: Profile::Default,
         };
         let sh = tools.find("sh").unwrap();
         let mut command = tools.command(sh);
