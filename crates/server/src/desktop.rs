@@ -1,6 +1,7 @@
 //! The native controller owns an optional listener. Stopping it leaves
 //! discovery, the store and the worker runtime alive for the menu.
 use super::{Args, Discovery, Session, auth, connect::Connect, reload, web};
+use crate::usage::{Machine, Reader, Usage};
 use rc_troll_config::{Config, ConfigWatcher};
 use std::{
     io,
@@ -18,6 +19,11 @@ pub struct Desktop {
     state: watch::Sender<Arc<web::Runtime>>,
     executor: Arc<runtime::Runtime>,
     trust: Arc<auth::Trust>,
+    /// One plan usage reader for the app's life. Each listener shows it.
+    usage: Arc<Usage>,
+    streams: Arc<Semaphore>,
+    /// Dropping the last clone ends the reader.
+    usage_stop: Arc<watch::Sender<bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,7 +62,28 @@ impl Desktop {
             state: watch::channel(Arc::new(web::Runtime { config, discovery })).0,
             executor: Arc::new(executor),
             trust,
+            usage: Default::default(),
+            streams: Arc::new(Semaphore::new(web::STREAMS)),
+            usage_stop: Arc::new(watch::channel(false).0),
         })
+    }
+
+    /// Start reading plan usage. `publish` gets every machine after each
+    /// finished read. Call this once.
+    pub fn read_usage(&self, publish: impl Fn(Vec<Machine>) + Send + 'static) {
+        self.executor.spawn(crate::usage::run(Reader {
+            runtime: self.state.subscribe(),
+            usage: self.usage.clone(),
+            streams: self.streams.clone(),
+            stop: self.usage_stop.subscribe(),
+        }));
+        let usage = self.usage.clone();
+        let mut changes = usage.changes();
+        self.executor.spawn(async move {
+            while changes.changed().await.is_ok() {
+                publish(usage.snapshot());
+            }
+        });
     }
 
     /// A single-use fragment the panel page exchanges for an owner session.
@@ -141,8 +168,9 @@ impl Desktop {
             stop: stopping,
             trust: self.trust.clone(),
             bound_port,
-            streams: Arc::new(Semaphore::new(32)),
+            streams: self.streams.clone(),
             ticks,
+            usage: self.usage.clone(),
         });
         let (shutdown, rx) = oneshot::channel();
         let owner = app.clone();

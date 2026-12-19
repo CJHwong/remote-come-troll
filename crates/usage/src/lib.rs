@@ -120,6 +120,31 @@ pub fn probe(provider: Provider, search_path: &OsStr) -> Reading {
     }
 }
 
+/// Probes run side by side: Claude takes about ten seconds, the others one.
+pub fn probe_all(providers: &[Provider], search_path: &OsStr) -> Vec<Reading> {
+    std::thread::scope(|scope| {
+        let probes: Vec<_> = providers
+            .iter()
+            .map(|&p| scope.spawn(move || probe(p, search_path)))
+            .collect();
+        probes
+            .into_iter()
+            .zip(providers)
+            .map(|(probe, &provider)| probe.join().unwrap_or_else(|_| panicked(provider)))
+            .collect()
+    })
+}
+
+fn panicked(provider: Provider) -> Reading {
+    Reading {
+        provider,
+        read_at: 0,
+        probe: Probe::Failing {
+            reason: "the probe panicked".into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

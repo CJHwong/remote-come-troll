@@ -212,6 +212,7 @@ mod tests {
             bound_port,
             streams: Arc::new(tokio::sync::Semaphore::new(4)),
             ticks: watch::channel(0u64).1,
+            usage: Default::default(),
         });
         let mut listeners = Listeners::start(first, app.clone()).unwrap();
         fs::write(
@@ -298,6 +299,7 @@ mod tests {
             bound_port: std::sync::atomic::AtomicU16::new(0),
             streams: Arc::new(tokio::sync::Semaphore::new(4)),
             ticks: watch::channel(0u64).1,
+            usage: Default::default(),
         });
         let mut listeners = Listeners::start(first, app.clone()).unwrap();
         let health = |port: u16| async move {
@@ -758,6 +760,7 @@ mod tests {
             bound_port: std::sync::atomic::AtomicU16::new(0),
             streams: Arc::new(tokio::sync::Semaphore::new(4)),
             ticks: watch::channel(0u64).1,
+            usage: Default::default(),
         });
         let mut listeners = Listeners::start(socket, app.clone()).unwrap();
         let path = root.join("connect-allow.txt");

@@ -1,6 +1,7 @@
 import { releasePreview } from "./image-viewer.js";
 import { attachmentDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
+import { startUsage } from "./usage.js";
 
 const DOT_LABEL = {
   working: "Working", attention: "Unread reply", ready: "Ready", failed: "Failed",
@@ -4003,6 +4004,7 @@ async function boot() {
   bind();
   render();
   booted = true;
+  startUsage();
   if ("EventSource" in window) startEvents();
   else schedule(0);
 }

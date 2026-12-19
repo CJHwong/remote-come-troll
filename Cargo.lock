@@ -3025,6 +3025,7 @@ dependencies = [
  "rc-troll-config",
  "rc-troll-logging",
  "rc-troll-session",
+ "rc-troll-usage",
  "rcgen",
  "regex",
  "rust-embed",

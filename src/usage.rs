@@ -21,7 +21,7 @@ pub fn run(options: Options) -> Result<(), String> {
     if providers.is_empty() {
         providers = Provider::ALL.to_vec();
     }
-    let readings = read(&providers);
+    let readings = rc_troll_usage::probe_all(&providers, &rc_troll_server::local_path());
     if options.json {
         let text = serde_json::to_string_pretty(&readings).map_err(|e| e.to_string())?;
         println!("{text}");
@@ -33,33 +33,6 @@ pub fn run(options: Options) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Probes run side by side: Claude takes about ten seconds, the others one.
-fn read(providers: &[Provider]) -> Vec<Reading> {
-    let search_path = rc_troll_server::local_path();
-    let search_path = &search_path;
-    std::thread::scope(|scope| {
-        let probes: Vec<_> = providers
-            .iter()
-            .map(|&p| scope.spawn(move || rc_troll_usage::probe(p, search_path)))
-            .collect();
-        probes
-            .into_iter()
-            .zip(providers)
-            .map(|(probe, &provider)| probe.join().unwrap_or_else(|_| panicked(provider)))
-            .collect()
-    })
-}
-
-fn panicked(provider: Provider) -> Reading {
-    Reading {
-        provider,
-        read_at: 0,
-        probe: Probe::Failing {
-            reason: "the probe panicked".into(),
-        },
-    }
 }
 
 fn lines(reading: &Reading) -> Vec<String> {

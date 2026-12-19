@@ -17,7 +17,9 @@ pub mod stream;
 mod terminal;
 mod transcripts;
 mod transport;
+mod usage;
 pub use transport::{local_path, local_program};
+pub use usage::Machine;
 mod web;
 
 use clap::Parser;
@@ -112,9 +114,16 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
         stop: stopping,
         trust: trust.clone(),
         bound_port: AtomicU16::new(0),
-        streams: Arc::new(Semaphore::new(32)),
+        streams: Arc::new(Semaphore::new(web::STREAMS)),
         ticks,
+        usage: Default::default(),
     });
+    tokio::spawn(usage::run(usage::Reader {
+        runtime: app.runtime.subscribe(),
+        usage: app.usage.clone(),
+        streams: app.streams.clone(),
+        stop: app.stop.clone(),
+    }));
     auth::set_bound_port(&app.bound_port, address);
     println!("Remote Come Troll (Rust) on http://{address}/");
     tracing::info!(%address, "server listening");

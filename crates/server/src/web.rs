@@ -70,7 +70,11 @@ pub struct App {
     /// One shared clock for every stream. Clients keep their own selected
     /// session; only the wake-up is shared.
     pub ticks: watch::Receiver<u64>,
+    /// The last plan usage reading per machine.
+    pub usage: Arc<crate::usage::Usage>,
 }
+/// The most live SSE streams at once.
+pub const STREAMS: usize = 32;
 type Shared = Arc<App>;
 type Q = HashMap<String, String>;
 fn now() -> i64 {
@@ -212,6 +216,15 @@ impl Runtime {
 /// The caller's role, and this host's name so a phone can label the computer.
 async fn session_identity(Extension(context): Extension<Context>) -> Json<Value> {
     Json(json!({"role":context.role, "host":crate::discovery::hostname()}))
+}
+/// Read-only, so a phone may read it too.
+async fn usage(State(a): State<Shared>) -> Json<Value> {
+    Json(json!({"machines": a.usage.snapshot()}))
+}
+/// A tap on a meter. The reader refuses a reading under a minute old.
+async fn usage_refresh(State(a): State<Shared>, Query(q): Query<Q>) -> Json<Value> {
+    let host = q.get("host").map_or("", String::as_str);
+    Json(json!({"reading": a.usage.ask(host)}))
 }
 async fn state(
     State(a): State<Shared>,
@@ -731,6 +744,8 @@ pub fn router(a: Shared) -> Router {
         .route("/api/session", get(session_identity))
         .route("/api/state", get(state))
         .route("/api/events", get(events))
+        .route("/api/usage", get(usage))
+        .route("/api/usage/refresh", post(usage_refresh))
         .route(
             "/api/sessions/{id}/{*action}",
             get(session_get).post(session_post),
@@ -841,6 +856,7 @@ mod tests {
             bound_port: AtomicU16::new(0),
             streams: Arc::new(Semaphore::new(4)),
             ticks,
+            usage: Default::default(),
         })
     }
 
@@ -968,6 +984,40 @@ mod tests {
             assert_eq!(state["selected"]["host"], host);
             assert_eq!(state["selected"]["paneId"], pane);
             assert_eq!(state["selected"]["title"], title);
+        }
+    }
+
+    /// Plan usage needs a session like every other route, and a phone may read it.
+    #[tokio::test]
+    async fn plan_usage_needs_a_session_and_serves_phones() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = dir.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(dir.path()).unwrap());
+        let device = {
+            let mut next = trust.snapshot();
+            let token = next.grant(&"d".repeat(64));
+            trust.commit(next).unwrap();
+            token
+        };
+        let owner = trust.owner_fragment().to_owned();
+        let app = test_app(&cfg, crate::Discovery::new(cfg.clone()), trust.clone());
+        let (status, _) = call(&app, "GET", "/api/usage", "wrong", "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = call(&app, "POST", "/api/usage/refresh?host=avery", "", "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        for token in [&owner, &device] {
+            let (status, body) = call(&app, "GET", "/api/usage", token, "").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, json!({"machines": []}));
+            let (status, body) =
+                call(&app, "POST", "/api/usage/refresh?host=avery", token, "").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                body,
+                json!({"reading": false}),
+                "avery is not a machine here"
+            );
         }
     }
 
@@ -1137,6 +1187,7 @@ mod tests {
             bound_port: AtomicU16::new(0),
             streams: Arc::new(Semaphore::new(4)),
             ticks,
+            usage: Default::default(),
         });
         let response = router(app)
             .oneshot(

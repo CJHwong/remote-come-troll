@@ -315,6 +315,7 @@ There is no exactly-once guarantee. tmux and SSH do not offer one.
 | Phone local connections | 64 |
 | Recent send request ids | 256, for ten minutes |
 | Audit log | 8 MiB, then one rotated file |
+| Plan usage reads | One at a time per machine, at most every 2 minutes on schedule. A tap reads again only when the last reading is over a minute old or failed. A phone may read and tap |
 
 ## Migration
 

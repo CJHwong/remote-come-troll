@@ -615,6 +615,9 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
             | NSWindowCollectionBehavior::FullScreenAuxiliary,
     );
     let worker = worker::start(writer, options, server.desktop.clone())?;
+    if check.is_none() {
+        server.desktop.read_usage(|_| {});
+    }
     let screen = status_icon::ScreenNotifications::watch(mtm, worker.clone());
     let jumps = worker::navigation_queue(worker.clone());
     controller
