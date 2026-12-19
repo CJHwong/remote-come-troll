@@ -289,7 +289,7 @@ async fn read(config: &Config, host: &str) -> Result<Vec<Reading>, String> {
     if host == LOCAL {
         let providers = config.usage.providers.clone();
         return tokio::task::spawn_blocking(move || {
-            rc_troll_usage::probe_all(&providers, &local_path())
+            rc_troll_usage::probe_all(&providers, &local_path(), rc_troll_usage::Profile::Default)
         })
         .await
         .map_err(|_| "the usage read stopped unexpectedly".to_owned());

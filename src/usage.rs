@@ -21,7 +21,12 @@ pub fn run(options: Options) -> Result<(), String> {
     if providers.is_empty() {
         providers = Provider::ALL.to_vec();
     }
-    let readings = rc_troll_usage::probe_all(&providers, &rc_troll_server::local_path());
+    let readings = rc_troll_usage::probe_all(
+        &providers,
+        &rc_troll_server::local_path(),
+        // A command typed in a terminal reads the profile that terminal uses.
+        rc_troll_usage::Profile::Inherited,
+    );
     if options.json {
         let text = serde_json::to_string_pretty(&readings).map_err(|e| e.to_string())?;
         println!("{text}");
