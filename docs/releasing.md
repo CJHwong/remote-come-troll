@@ -78,7 +78,7 @@ APP=".build/Remote Come Troll.app"
 scripts/app-bundle.sh "$APP" "$VERSION" .build/universal/rc-troll .build/universal/rc-troll-pipe "$ID" 1
 
 DMG=".build/Remote Come Troll $VERSION.dmg"
-hdiutil create -volname "Remote Come Troll $VERSION" -srcfolder "$APP" -ov -format UDZO "$DMG" >/dev/null
+scripts/make-dmg.sh "$APP" "Remote Come Troll $VERSION" "$DMG"
 codesign --force --sign "$ID" --timestamp "$DMG"
 
 OUT=".build/release-$VERSION"
