@@ -54,10 +54,7 @@ fn service_arguments(arguments: &[String], socket: &str) -> bool {
 /// A live service is the guard against a second renderer, because the tmux
 /// option and the state file outlive a deleted lock file.
 fn live_service(options: &Options) -> Option<u32> {
-    let recorded = pid_file(options)
-        .ok()
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|text| text.trim().parse::<u32>().ok());
+    let recorded = recorded_pid(options);
     let published = model::tmux(
         &options.socket,
         &["show-option", "-sqv", "@window_sidebar_service_pid"],
@@ -124,6 +121,7 @@ pub fn stop(options: &Options) -> io::Result<()> {
     let Some(pid) = live_service(options) else {
         return Ok(());
     };
+    let before = recorded_pid(options);
     // SAFETY: The PID came from the live service lock; SIGTERM targets that service.
     if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 {
         let error = io::Error::last_os_error();
@@ -132,13 +130,28 @@ pub fn stop(options: &Options) -> io::Result<()> {
         }
     }
     let deadline = Instant::now() + Duration::from_secs(3);
-    while rt::lock(&lock_file(options)?, true)?.is_none() {
+    while rt::lock(&lock_file(options)?, true)?.is_none() && !succeeded(pid, before, options) {
         if Instant::now() >= deadline {
             return Err(io::Error::other(stop_failure(pid, options)));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+/// A tmux hook can run `ensure` during the stop, and its renderer takes the lock
+/// the moment the old one exits. A renderer records its pid only after it holds
+/// the lock, so a new pid in the file proves the signaled one let go. The file
+/// must change during the stop: a stale pid from before proves nothing.
+fn succeeded(signaled: u32, before: Option<u32>, options: &Options) -> bool {
+    recorded_pid(options).is_some_and(|recorded| recorded != signaled && Some(recorded) != before)
+}
+
+fn recorded_pid(options: &Options) -> Option<u32> {
+    pid_file(options)
+        .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| text.trim().parse::<u32>().ok())
 }
 
 /// Wait until a renderer has recorded its pid. `start` returns before the new

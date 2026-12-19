@@ -3265,6 +3265,69 @@ fn wait_for_bound_service(sandbox: &Sandbox) -> (u32, Vec<String>) {
     }
 }
 
+/// A tmux hook can run `ensure` while a restart stops the renderer. The new
+/// renderer takes the lock the moment the old one exits, so a stop that waited
+/// for a free lock timed out although the old renderer was gone.
+#[test]
+fn a_renderer_started_during_stop_does_not_fail_the_restart() {
+    let sandbox = Sandbox::new();
+    let install = |extra: &[&str]| {
+        let mut installer = Command::new(binary());
+        installer
+            .args([
+                "install",
+                "--shared",
+                "--home",
+                sandbox.root.to_str().unwrap(),
+                "--apply",
+            ])
+            .args(extra)
+            .env("HOME", &sandbox.root)
+            .env("RC_TROLL_TMUX_STATE_DIR", sandbox.root.join("state"))
+            .env("RC_TROLL_DIR", sandbox.root.join("events"));
+        installer.output().unwrap()
+    };
+    success(install(&[]));
+    sandbox.start("successor", "sleep 3600");
+    sandbox.tmux(&[
+        "source-file",
+        sandbox
+            .root
+            .join(".config/tmux/window-sidebar.conf")
+            .to_str()
+            .unwrap(),
+    ]);
+    success(sandbox.command("successor", "enable").output().unwrap());
+    let (service, files) = wait_for_bound_service(&sandbox);
+    let lock = files
+        .iter()
+        .find(|path| path.ends_with(".lock") && !path.ends_with(".bindings.lock"))
+        .unwrap_or_else(|| panic!("no service lock for {service}: {files:?}"))
+        .to_owned();
+    let pid_file = format!("{}.pid", lock.trim_end_matches(".lock"));
+    // Stands in for a hook-started renderer: it waits for the lock, records its
+    // pid as a renderer does, and carries the arguments a renderer carries.
+    let successor_code = "import fcntl, os, sys, time\n\
+        lock = open(sys.argv[1], 'a')\n\
+        fcntl.flock(lock, fcntl.LOCK_EX)\n\
+        open(sys.argv[2], 'w').write(str(os.getpid()))\n\
+        time.sleep(60)\n";
+    let mut successor = Command::new("python3")
+        .args(["-c", successor_code, &lock, &pid_file, "--socket"])
+        .arg(&sandbox.socket)
+        .arg("shared-serve")
+        .spawn()
+        .unwrap();
+    let output = install(&["--restart", "--socket", sandbox.socket.to_str().unwrap()]);
+    let _ = successor.kill();
+    let _ = successor.wait();
+    assert!(
+        output.status.success(),
+        "restart failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The system deletes old regular files in /tmp at midnight. The service lock
 /// used to live there, and flock on a replaced inode let a second renderer run.
 #[test]
