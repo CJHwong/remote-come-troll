@@ -2161,7 +2161,11 @@ mod tests {
     #[test]
     fn logos_match_the_web_page_symbols() {
         let page = include_str!("../../../server/web/page.html");
-        for (id, svg) in [("i-claude", CLAUDE_LOGO), ("i-openai", OPENAI_LOGO)] {
+        for (id, svg) in [
+            ("i-claude", CLAUDE_LOGO),
+            ("i-openai", OPENAI_LOGO),
+            ("i-ollama", OLLAMA_LOGO),
+        ] {
             let svg = std::str::from_utf8(svg).unwrap();
             let path = |text: &str| {
                 text.split(" d=\"")

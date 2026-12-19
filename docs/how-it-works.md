@@ -147,3 +147,33 @@ idle reminder in the same turn also keeps a seen dot blue.
 A ready session also has a blue dot before work starts or resumes.
 Claude's start source distinguishes a new session, resume, clear, and completed compaction.
 These rows do not count toward the badge.
+
+## Plan usage is read as often as it matters
+
+The server reads plan usage for each machine on its own schedule. This Mac
+counts only when Settings tracks a tool on it. An ssh machine counts only when
+`usage.machines` names it, because two machines often share one account and
+one meter is enough. A listed machine runs its deployed `rc-troll usage --json`,
+and the page hides the tools it does not have.
+A Claude read starts `claude` and takes about 10 seconds, so the interval
+follows activity on that machine:
+
+| That machine | Read every |
+|---|---|
+| A session on it is working | 3 minutes |
+| Nothing working, a page is open | 10 minutes |
+| Nothing working, no page open | 30 minutes |
+
+When a window on the machine is at 80% or more, the interval halves, but never
+below 2 minutes. When a session starts working and the reading is older than
+3 minutes, the next check reads that machine at once. A tap on a meter expands
+it in place with reset times and the read time, and asks for a new read if
+the last one is more than a minute old or failed. A failed
+read keeps the last good numbers and shows why it failed.
+
+The page shows only the windows a plan reports. A plan without a 5-hour limit
+draws one full-width weekly bar. The page header shows no usage warning: one
+tool near its limit says nothing about the session you have open.
+
+The app reads on this schedule from launch, also while the web server is
+stopped.

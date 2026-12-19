@@ -385,14 +385,11 @@ mod tests {
         assert!(Config::load(Some(&path)).is_err());
         fs::write(&path, "[usage]\nproviders = [\"codex\", \"codex\"]\n").unwrap();
         assert!(Config::load(Some(&path)).unwrap_err().contains("usage"));
+        fs::write(&path, "[usage]\nmachines = [\"avery\", \"avery\"]\n").unwrap();
+        assert!(Config::load(Some(&path)).unwrap_err().contains("usage"));
         fs::write(&path, "").unwrap();
-        assert!(
-            Config::load(Some(&path))
-                .unwrap()
-                .usage
-                .providers
-                .is_empty()
-        );
+        let usage = Config::load(Some(&path)).unwrap().usage;
+        assert!(usage.providers.is_empty() && usage.machines.is_empty());
     }
     #[test]
     fn invalid_stale_and_busy_edits_leave_original_intact() {

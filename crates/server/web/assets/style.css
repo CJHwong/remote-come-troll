@@ -3501,3 +3501,167 @@ body::-webkit-scrollbar,
   gap: 6px;
   margin-top: 6px;
 }
+
+/* Plan usage: one row per machine and tool under the session list. A plan
+   that reports one window draws one full-width bar, never an empty column.
+   A tap expands the row in place, so a phone never covers the list. */
+.usage {
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+
+.usage-host {
+  margin: 4px 2px 1px;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.usage-host.failed {
+  color: var(--warn);
+}
+
+.usage-error {
+  margin: 0 2px 4px;
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.usage-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 70px 70px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.usage-row[aria-expanded="true"] {
+  background: var(--surface-2);
+}
+
+@media (hover: hover) {
+  .usage-row:hover {
+    background: var(--surface-2);
+  }
+}
+
+.usage-row svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.usage-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-note {
+  grid-column: span 2;
+  overflow: hidden;
+  color: var(--warn);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.meter.wide {
+  grid-column: span 2;
+}
+
+.meter b,
+.usage-detail b {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.meter .bar,
+.usage-detail .bar {
+  overflow: hidden;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-3);
+}
+
+.meter .bar i,
+.usage-detail .bar i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.warn .bar i { background: var(--warn); }
+.warn b { color: var(--warn); }
+.full .bar i { background: var(--danger); }
+.full b { color: var(--danger); }
+
+.usage-detail {
+  margin: 2px 0 6px 26px;
+  padding: 2px 2px 4px;
+}
+
+.usage-detail .line {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.usage-detail .reset,
+.usage-detail .note,
+.usage-detail .read {
+  color: var(--faint);
+  font-size: 10px;
+}
+
+/* One line under the bar. A narrow drawer cuts it with an ellipsis. */
+.usage-detail .reset {
+  overflow: hidden;
+  margin-left: 60px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-detail .note {
+  margin-top: 8px;
+}
+
+.usage-detail .read {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+}
+
+.usage-detail .problem {
+  margin: 4px 0 0;
+  color: var(--warn);
+}
+
+@media (max-width: 599px), (pointer: coarse) {
+  /* A finger needs a taller target than a pointer. */
+  .usage-row {
+    min-height: 36px;
+  }
+}

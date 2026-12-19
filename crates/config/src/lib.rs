@@ -69,12 +69,15 @@ pub struct Config {
     pub usage: UsageConfig,
     pub remote: Vec<RemoteConfig>,
 }
-/// The plan meters this Mac reads. Empty by default: a probe starts a tool,
-/// so nothing runs until the owner turns it on in Settings.
+/// The plan meters this Mac reads, and the ssh machines whose own meters the
+/// web console shows. Both are empty by default: a probe starts a tool, and two
+/// machines often share one account, so nothing runs until the owner asks.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UsageConfig {
     pub providers: Vec<rc_troll_usage::Provider>,
+    /// `[[remote]]` names. A name with no matching machine is ignored.
+    pub machines: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -393,6 +396,10 @@ impl Config {
         let mut tracked = HashSet::new();
         if !c.usage.providers.iter().all(|p| tracked.insert(*p)) {
             return Err("usage.providers names a provider twice".into());
+        }
+        let mut machines = HashSet::new();
+        if !c.usage.machines.iter().all(|m| machines.insert(m.as_str())) {
+            return Err("usage.machines names a machine twice".into());
         }
         for m in &mut c.safety.prompt_markers {
             *m = m.to_lowercase()
