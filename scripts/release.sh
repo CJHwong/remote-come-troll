@@ -58,8 +58,7 @@ else
 fi
 
 DMG="$HERE/.build/Remote Come Troll $VERSION.dmg"
-hdiutil create -volname "Remote Come Troll $VERSION" -srcfolder "$APP" \
-    -ov -format UDZO "$DMG" >/dev/null
+"$HERE/scripts/make-dmg.sh" "$APP" "Remote Come Troll $VERSION" "$DMG"
 codesign --force --sign "$IDENTITY" --timestamp "$DMG"
 
 if [ -n "${NOTARY_PROFILE:-}" ]; then
