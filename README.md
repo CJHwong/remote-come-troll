@@ -3,14 +3,18 @@
 
 See which Claude Code and Codex sessions need you across local and remote machines.
 Jump to a terminal from the macOS menu bar or tmux sidebar, or reply from the web console and Android app.
+Watch your Claude, Codex and Ollama plan limits in the console and in desktop widgets.
 
 <table>
   <tr>
-    <td width="65%" rowspan="2"><a href="docs/assets/web-console.png"><img src="docs/assets/web-console.png" alt="Web console showing local and remote sessions alongside a Codex conversation with two screenshots"></a></td>
+    <td width="65%" rowspan="2"><a href="docs/assets/web-console.png"><img src="docs/assets/web-console.png" alt="Web console showing local and remote sessions beside a Codex conversation, with plan usage under the session list"></a></td>
     <td><a href="docs/assets/macos-panel.png"><img src="docs/assets/macos-panel.png" alt="macOS menu bar showing two sessions that need attention"></a></td>
   </tr>
   <tr>
     <td><a href="docs/assets/tmux-sidebar.png"><img src="docs/assets/tmux-sidebar.png" alt="tmux sidebar beside terminal output"></a></td>
+  </tr>
+  <tr>
+    <td colspan="2"><a href="docs/assets/usage-widgets.webp"><img src="docs/assets/usage-widgets.webp" alt="Plan Usage Dashboard widgets with one dial per tool, and the Plan Usage widget with bars"></a></td>
   </tr>
 </table>
 

@@ -143,6 +143,20 @@ For Android access, choose **Connect Phone…**, then **Pair New Device**, and [
 
 For a [standalone server](../crates/server/README.md), run `rc-troll serve` with the menu app closed. Only one process can write the [session checkpoint](how-it-works.md#checkpoint-and-recovery) for a state directory.
 
+## Watch plan usage
+
+<img src="assets/usage-phone.webp" width="280" align="right" alt="Phone view with the session list and the Claude usage row expanded to show reset times">
+
+1. Right-click the menu icon and choose **Settings…**, then **Integrations**. Under **Plan usage**, turn on each tool to track: Claude, Codex or Ollama.
+2. Open the web console. Each tracked tool gets one row under the session list, with the windows its plan reports.
+3. Tap a row to see when each window resets and when the app read it.
+
+A number turns amber at 80% and red at 95%. To read another machine with its own account, add it to `usage.machines`. See the [reference](reference.md) for the setting, and [how it works](how-it-works.md#plan-usage-is-read-as-often-as-it-matters) for the read schedule.
+
+For the desktop, open the widget gallery and add **Plan Usage** (bars) or **Plan Usage Dashboard** (dials). Both come in three sizes. Only a build signed with an Apple team includes them.
+
+<br clear="right">
+
 ## Change settings
 
 Right-click the menu icon and choose **Settings…**. Use **Machines** for SSH aliases and **Web & Phone** for the port and sharing. **Advanced → Open TOML** opens `~/.config/remote-come-troll/config.toml`. Local sessions work without a configuration file.

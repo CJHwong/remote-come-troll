@@ -146,7 +146,7 @@ If the index is missing or unreadable, the hook still writes the event without a
 | `rc-troll setup --component update --apply` | Install this build and refresh an installed sidebar if it differs. |
 | `rc-troll setup --component repair --apply` | Repair the runtime, restart an installed sidebar and recover verified missing compatibility files. |
 | `rc-troll setup --component runtime\|claude\|codex\|tmux --apply` | Deploy one integration locally or with `--remote HOST`. Add `--migrate` to replace an old plugin. |
-| `rc-troll usage [--json] [ollama\|codex\|claude]` | Read plan usage on this machine: the 5-hour and weekly meters of each tool. The Claude read takes about 10 seconds and uses no tokens. Settings, Machines, Integrations saves the tracked tools to `usage.providers`. The web console shows them under the session list. To add an ssh machine with its own account, name it in `usage.machines`, for example `machines = ["avery"]` under `[usage]`. |
+| `rc-troll usage [--json] [ollama\|codex\|claude]` | Read plan usage on this machine: the 5-hour and weekly meters of each tool. The Claude read takes about 10 seconds and uses no tokens. Settings, Integrations, Plan usage saves the tracked tools to `usage.providers`. The web console shows them under the session list. To add an ssh machine with its own account, name it in `usage.machines`, for example `machines = ["avery"]` under `[usage]`. |
 | `rc-troll run-end SESSION_ID` | Mark a completed orchestrated run. |
 | `python3 scripts/merge-stores.py --verify` | Check retained local events when both old and new stores exist. |
 | `target/release/rc-troll-tmux install` | Prints the terminal installation plan without writes. |
