@@ -23,6 +23,44 @@ fn hold_suite_lock() {
     });
 }
 
+/// What tmux and the sidebar looked like when a wait gave up. A hosted runner
+/// fails these checks a few times in twenty runs, and the label alone could not
+/// tell a lost key from a slow redraw.
+fn failure_state(socket: &Path) -> String {
+    let root = socket.parent().unwrap_or(Path::new("."));
+    let query = |args: &[&str]| {
+        Command::new("tmux")
+            .arg("-S")
+            .arg(socket)
+            .args(args)
+            .output()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .trim_end()
+                    .to_owned()
+            })
+            .unwrap_or_else(|error| format!("tmux failed: {error}"))
+    };
+    let clients = query(&[
+        "list-clients",
+        "-F",
+        "#{client_name} table=#{client_key_table} prefix=#{client_prefix} session=#{client_session}",
+    ]);
+    let panes = query(&[
+        "list-panes",
+        "-a",
+        "-F",
+        "#{pane_id} #{window_id} active=#{pane_active} zoomed=#{window_zoomed_flag} sidebar=#{@window_sidebar} shared=#{@shared_sidebar} cmd=#{pane_current_command}",
+    ]);
+    let service = query(&["show-option", "-sqv", "@window_sidebar_service_pid"]);
+    let log = fs::read_to_string(root.join("state/sidebar.log")).unwrap_or_default();
+    let tail: Vec<&str> = log.lines().rev().take(15).collect();
+    format!(
+        "clients:\n{clients}\npanes:\n{panes}\nservice pid: {service}\nsidebar log, newest first:\n{}",
+        tail.join("\n")
+    )
+}
+
 fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_rc-troll-tmux")
 }
@@ -3493,7 +3531,7 @@ impl Client {
             }
             self.drain(Duration::from_millis(10));
         }
-        panic!("Timed out: {description}");
+        panic!("Timed out: {description}\n{}", failure_state(&self.socket));
     }
     /// Read until the terminal goes quiet. A prompt redraws its own text on every
     /// key, so text from the last prompt can still be unread when the next one
