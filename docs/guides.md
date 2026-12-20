@@ -27,6 +27,14 @@ The optional tmux component is not a build dependency.
 4. Run `open ".build/Remote Come Troll.app"`.
 5. Check that its icon appears in the menu bar.
 
+If the widget stops updating after a build that changes the widget sources, the
+widget version changed and the running host still has the old extension record.
+Restart the widget host once:
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/com.apple.chronod"
+```
+
 The build packages the unified `rc-troll` executable in `.build/Remote Come Troll.app`.
 The builder uses an available Apple Development signing identity or signs locally.
 Set `CODESIGN_IDENTITY` to choose a signing identity.

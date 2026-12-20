@@ -72,9 +72,18 @@ if [ "$IDENTITY" != "-" ]; then
         echo "no team id in the certificate for $IDENTITY, so no widget" >&2
     fi
 fi
-# macOS keys its widget gallery cache on the build number. A build that kept
-# the release version would show the widgets of an earlier build.
-BUILD="$(date +%s)"
+# macOS keys its widget gallery cache on the build number. Derive it from the
+# widget sources, so a rebuild that changes nothing keeps the same number, and
+# an edit to the widget still clears the gallery cache. A changed number makes
+# a running chronod reject new timelines until it reloads the extension record.
+BUILD_HASH="$(cd "$HERE" && cat \
+    crates/macos/widget/Snapshot.swift \
+    crates/macos/widget/Views.swift \
+    crates/macos/widget/Dashboard.swift \
+    crates/macos/widget/Widget.swift \
+    crates/macos/assets/logos/*.svg \
+    | shasum -a 256 | cut -c1-8)"
+BUILD="$(( 0x$BUILD_HASH % 900000000 + 100000000 ))"
 GROUP_ENTRY=""
 if [ -n "$GROUP" ]; then
     GROUP_ENTRY="<key>RCTrollAppGroup</key><string>$GROUP</string>"
