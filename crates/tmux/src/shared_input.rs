@@ -52,6 +52,33 @@ pub fn send(options: &Options) -> io::Result<()> {
     Err(io::Error::other("Shared service is unavailable"))
 }
 
+/// The request that makes a running service drop its drawn frames.
+pub(crate) const REPAINT: &str = "repaint";
+
+/// A resize can shrink a rail and restore it between two polls. The service then
+/// sees no size change, while tmux has already clipped the drawn frame. With no
+/// service running there is nothing to paint, so this never starts one.
+pub fn repaint(options: &Options) -> io::Result<()> {
+    let request = Request {
+        pane: String::new(),
+        client: None,
+        input: REPAINT.into(),
+    };
+    let socket = UnixDatagram::unbound()?;
+    match socket.send_to(&serde_json::to_vec(&request)?, shared::endpoint(options)?) {
+        Ok(_) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn event(input: &str) -> io::Result<Event> {
     let fields = input.split(':').collect::<Vec<_>>();
     if fields.len() == 3 {

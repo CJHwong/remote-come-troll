@@ -1833,6 +1833,68 @@ fn shared_wheel_burst_does_not_block_keys() {
     assert!(lag < Duration::from_millis(1000), "the key waited {lag:?}");
 }
 
+/// tmux resizes the rail with the terminal and back between two renderer polls.
+/// The renderer then sees no size change and kept a clipped or scrolled frame.
+#[test]
+fn shared_sidebar_repaints_after_a_resize_burst() {
+    let (sandbox, mut client, _contents) = wheel_session(true);
+    let sidebar = sandbox.tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        "wheel:",
+        "#{@window_sidebar_pane}",
+    ]);
+    client.drain(Duration::from_millis(300));
+    let settled = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
+    for (step, width) in [100, 150, 110, 130, 160, 120]
+        .iter()
+        .cycle()
+        .take(40)
+        .enumerate()
+    {
+        client.resize_now(*width, if step % 2 == 0 { 30 } else { 40 });
+        client.drain(Duration::from_millis(25));
+        // A stale frame may be clipped. Every drawn row is blank or starts with
+        // the padding, so a row that starts with text is the tail of a reflowed
+        // row. A scroll moves the header off the top row.
+        let capture = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
+        for row in capture.lines().filter(|row| !row.trim().is_empty()) {
+            assert!(
+                row.starts_with("  "),
+                "step {step}: {row:?} is the tail of a reflowed row\n{capture}"
+            );
+        }
+        assert!(
+            capture
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .starts_with("  +"),
+            "step {step}: the header left the top row\n{capture}"
+        );
+    }
+    client.resize(120);
+    let resized = std::time::Instant::now();
+    client.wait("the rail shows its settled frame again", || {
+        sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]) == settled
+    });
+    assert!(
+        resized.elapsed() < Duration::from_millis(1000),
+        "the rail repainted after {:?}",
+        resized.elapsed()
+    );
+    client.drain(Duration::from_millis(500));
+    assert_eq!(
+        sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]),
+        settled
+    );
+    assert_eq!(
+        sandbox.tmux(&["display-message", "-p", "-t", &sidebar, "#{pane_width}"]),
+        "28"
+    );
+}
+
 fn wheel_session(shared: bool) -> (Sandbox, Client, Vec<String>) {
     let sandbox = Sandbox::new();
     let mut installer = Command::new(binary());
@@ -3808,6 +3870,21 @@ impl Client {
         bytes.push_str(&format!("\x1b[<32;{};{}M", x, top + to_row + 1));
         bytes.push_str(&format!("\x1b[<0;{};{}m", x, top + to_row + 1));
         bytes
+    }
+    /// Set the size without waiting for tmux, the way a window drag does.
+    fn resize_now(&mut self, width: u16, height: u16) {
+        use std::os::fd::AsRawFd;
+        let size = libc::winsize {
+            ws_row: height,
+            ws_col: width,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        assert_eq!(
+            unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::TIOCSWINSZ, &size) },
+            0
+        );
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGWINCH) };
     }
     fn resize(&mut self, width: u16) {
         self.width = width;

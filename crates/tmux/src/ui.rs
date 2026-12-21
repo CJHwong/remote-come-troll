@@ -12,7 +12,9 @@ use crossterm::{
     style::{
         Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
     },
-    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{
+        self, Clear, ClearType, DisableLineWrap, EnterAlternateScreen, LeaveAlternateScreen,
+    },
 };
 use std::{
     collections::HashSet,
@@ -517,8 +519,23 @@ impl SharedView {
     }
 }
 
+/// The shared renderer injects each frame into the pane, and a terminal resize
+/// reaches the pane before the frame for its new size. These modes decide how
+/// tmux treats the old frame meanwhile:
+/// - The alternate screen stops tmux from reflowing it. A reflow splits every
+///   row that is wider than the narrower pane onto the next row.
+/// - Line wrap off clips a write past the right edge instead of wrapping it.
+/// - A cursor on the top row makes tmux drop rows from the bottom when the
+///   pane gets shorter. With the cursor on a lower row, the header goes first.
 fn frame(view: &View, width: u16, height: u16) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
+    queue!(buffer, EnterAlternateScreen, DisableLineWrap, Hide)?;
+    draw_frame(&mut buffer, view, width, height)?;
+    queue!(buffer, MoveTo(0, 0))?;
+    Ok(buffer)
+}
+
+fn draw_frame(buffer: &mut Vec<u8>, view: &View, width: u16, height: u16) -> io::Result<()> {
     queue!(
         buffer,
         ResetColor,
@@ -535,18 +552,12 @@ fn frame(view: &View, width: u16, height: u16) -> io::Result<Vec<u8>> {
             Print("▶")
         )?;
         queue!(buffer, ResetColor, SetAttribute(Attribute::Reset))?;
-        return Ok(buffer);
+        return Ok(());
     }
     let matches = view.matches();
     let drop_target = view.drag.as_ref().and_then(|drag| drag.target);
     if view.live {
-        styled_line(
-            &mut buffer,
-            0,
-            "+ New  Split  Rename",
-            width,
-            Attribute::Dim,
-        )?;
+        styled_line(buffer, 0, "+ New  Split  Rename", width, Attribute::Dim)?;
         if drop_target == Some(DropTarget::NewWindow) {
             queue!(
                 buffer,
@@ -562,20 +573,14 @@ fn frame(view: &View, width: u16, height: u16) -> io::Result<Vec<u8>> {
         } else {
             "FIND WINDOW OR PANE".into()
         };
-        styled_line(&mut buffer, 0, &heading, width, Attribute::Bold)?;
-        styled_line(
-            &mut buffer,
-            1,
-            "Arrows: Select a pane",
-            width,
-            Attribute::Dim,
-        )?;
+        styled_line(buffer, 0, &heading, width, Attribute::Bold)?;
+        styled_line(buffer, 1, "Arrows: Select a pane", width, Attribute::Dim)?;
     }
     let shown = visible(view, height);
     let (above, below) = overflow(&shown, matches.len());
     for (index, entry, row) in shown {
         draw_entry(
-            &mut buffer,
+            buffer,
             entry,
             index == view.selected,
             matches!(drop_target, Some(DropTarget::Row(target)) if target == index),
@@ -585,23 +590,18 @@ fn frame(view: &View, width: u16, height: u16) -> io::Result<Vec<u8>> {
         )?;
     }
     if view.help {
-        draw_help(&mut buffer, width, height)?;
+        draw_help(buffer, width, height)?;
     }
     if view.details {
-        draw_details(
-            &mut buffer,
-            matches.get(view.selected).copied(),
-            width,
-            height,
-        )?;
+        draw_details(buffer, matches.get(view.selected).copied(), width, height)?;
     }
     if view.live {
         if above {
-            styled_line(&mut buffer, 1, "▲ More above", width, Attribute::Bold)?;
+            styled_line(buffer, 1, "▲ More above", width, Attribute::Bold)?;
         }
         if below {
             styled_line(
-                &mut buffer,
+                buffer,
                 height - view.footer_rows() - 1,
                 "▼ More below",
                 width,
@@ -609,30 +609,19 @@ fn frame(view: &View, width: u16, height: u16) -> io::Result<Vec<u8>> {
             )?;
         }
         if !view.error.is_empty() {
-            line(
-                &mut buffer,
-                height - view.footer_rows() - 2,
-                &view.error,
-                width,
-            )?;
+            line(buffer, height - view.footer_rows() - 2, &view.error, width)?;
         }
         if view.can_recover() {
-            styled_line(&mut buffer, height - 4, "Recover", width, Attribute::Dim)?;
+            styled_line(buffer, height - 4, "Recover", width, Attribute::Dim)?;
         }
         styled_line(
-            &mut buffer,
+            buffer,
             height - 3,
             "Search     Ctrl+b /",
             width,
             Attribute::Dim,
         )?;
-        styled_line(
-            &mut buffer,
-            height - 2,
-            "Actions    F1",
-            width,
-            Attribute::Dim,
-        )?;
+        styled_line(buffer, height - 2, "Actions    F1", width, Attribute::Dim)?;
         let hint = view
             .drag
             .as_ref()
@@ -646,9 +635,9 @@ fn frame(view: &View, width: u16, height: u16) -> io::Result<Vec<u8>> {
                 drag_hint(drag, target, full)
             });
         match hint {
-            Some(hint) => styled_line(&mut buffer, height - 1, &hint, width, Attribute::Bold)?,
+            Some(hint) => styled_line(buffer, height - 1, &hint, width, Attribute::Bold)?,
             None => styled_line(
-                &mut buffer,
+                buffer,
                 height - 1,
                 if view.overlay {
                     "Esc: Close overlay"
@@ -660,15 +649,15 @@ fn frame(view: &View, width: u16, height: u16) -> io::Result<Vec<u8>> {
             )?,
         }
     } else {
-        line(&mut buffer, height - 2, &view.error, width)?;
+        line(buffer, height - 2, &view.error, width)?;
         line(
-            &mut buffer,
+            buffer,
             height - 1,
             "F1: Help  /: Search  Enter: Select  Esc: Close",
             width,
         )?;
     }
-    Ok(buffer)
+    Ok(())
 }
 
 fn draw_help(buffer: &mut Vec<u8>, width: u16, height: u16) -> io::Result<()> {
@@ -1612,6 +1601,24 @@ mod tests {
         assert!(view.can_recover());
         assert_eq!(view.footer_rows(), 4);
     }
+    #[test]
+    fn every_frame_holds_still_while_tmux_resizes_the_pane() {
+        let view = View {
+            live: true,
+            entries: vec![Entry::default()],
+            ..View::default()
+        };
+        for (width, height) in [(28, 40), (3, 40)] {
+            let frame = frame(&view, width, height).unwrap();
+            // Alternate screen, no line wrap, hidden cursor.
+            assert!(
+                frame.starts_with(b"\x1b[?1049h\x1b[?7l\x1b[?25l"),
+                "{width}x{height}"
+            );
+            assert!(frame.ends_with(b"\x1b[1;1H"), "{width}x{height}");
+        }
+    }
+
     #[test]
     fn overflow_indicators_follow_scroll_and_resize() {
         let entries = (0..6)
