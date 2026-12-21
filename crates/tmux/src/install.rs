@@ -575,7 +575,7 @@ mod tests {
             .skip(1)
             .map(|rest| &rest[..rest.find('"').unwrap()])
             .collect();
-        assert_eq!(bodies.len(), 21);
+        assert_eq!(bodies.len(), 22);
         for body in bodies {
             assert!(body.ends_with(" >/dev/null 2>&1 || true"), "{body}");
         }

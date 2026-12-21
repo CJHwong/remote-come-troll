@@ -500,6 +500,13 @@ impl Service {
                 if request.input == "mouse-double" {
                     return Ok(false);
                 }
+                if request.input == shared_input::REPAINT {
+                    for sidebar in self.sidebars.values_mut() {
+                        sidebar.frame.clear();
+                    }
+                    self.refresh_now = true;
+                    return Ok(true);
+                }
                 if request.input == "Escape"
                     && let Some(pane) = self.drag_pane.take()
                     && let Some(sidebar) = self.sidebars.get_mut(&pane)
