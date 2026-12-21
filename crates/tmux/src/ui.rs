@@ -873,11 +873,23 @@ fn live_mouse(
         }
         MouseEventKind::Up(MouseButton::Right) => live_menu(view, options, event, height),
         MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+            let before = view.selected;
             view.move_selection(if event.kind == MouseEventKind::ScrollDown {
                 1
             } else {
                 -1
             });
+            // A trackpad keeps sending ticks after the first or last row. Each
+            // select of the pane that is already active costs a tmux call and a
+            // full refresh of every rail.
+            let at_edge = view.selected == before
+                && view
+                    .matches()
+                    .get(before)
+                    .is_some_and(|entry| entry.active && !entry.group);
+            if at_edge {
+                return Ok(false);
+            }
             choose(view, options)
         }
         _ => Ok(false),
@@ -1535,6 +1547,56 @@ mod tests {
         };
         assert!(!mouse_at(&mut view, &Options::default(), event, (28, 40)).unwrap());
         assert_eq!(view.selected, 0);
+    }
+
+    #[test]
+    fn live_wheel_at_an_edge_runs_no_tmux_command() {
+        let entry = |index: u32, active: bool| Entry {
+            index,
+            window: format!("@{index}"),
+            pane: format!("%{index}"),
+            active,
+            ..Entry::default()
+        };
+        // The socket does not exist, so any tmux command fails the input.
+        let options = Options {
+            socket: "/nonexistent/rc-troll-wheel-edge".into(),
+            ..Options::default()
+        };
+        for (kind, active, selected) in [
+            (MouseEventKind::ScrollUp, 0, 0),
+            (MouseEventKind::ScrollDown, 2, 2),
+        ] {
+            let mut view = View {
+                live: true,
+                entries: (0..3).map(|index| entry(index, index == active)).collect(),
+                selected,
+                ..View::default()
+            };
+            let event = event::MouseEvent {
+                kind,
+                column: 5,
+                row: 6,
+                modifiers: KeyModifiers::NONE,
+            };
+            assert!(!mouse_at(&mut view, &options, event, (28, 40)).unwrap());
+            assert_eq!(view.selected, selected);
+            assert!(!view.navigated);
+        }
+        // A selection that differs from the active pane still selects at an edge.
+        let mut view = View {
+            live: true,
+            entries: (0..3).map(|index| entry(index, index == 1)).collect(),
+            selected: 0,
+            ..View::default()
+        };
+        let event = event::MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 5,
+            row: 6,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(mouse_at(&mut view, &options, event, (28, 40)).is_err());
     }
 
     #[test]

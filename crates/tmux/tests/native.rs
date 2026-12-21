@@ -1797,6 +1797,42 @@ fn shared_wheel_repeats_without_a_pause() {
     );
 }
 
+/// A trackpad flick sends hundreds of ticks. Each foreground helper held the
+/// client queue for about 14 ms, so 300 ticks froze keys for seconds after the
+/// last tick.
+#[test]
+fn shared_wheel_burst_does_not_block_keys() {
+    let (sandbox, mut client, _contents) = wheel_session(true);
+    client.drain(Duration::from_millis(200));
+    let sidebar = sandbox.tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        "wheel:",
+        "#{@window_sidebar_pane}",
+    ]);
+    let top: u16 = sandbox
+        .tmux(&["display-message", "-p", "-t", &sidebar, "#{pane_top}"])
+        .parse()
+        .unwrap();
+    let left: u16 = sandbox
+        .tmux(&["display-message", "-p", "-t", &sidebar, "#{pane_left}"])
+        .parse()
+        .unwrap();
+    let tick = format!("\x1b[<64;{};{}M", left + 6, top + 7).into_bytes();
+    for _ in 0..300 {
+        client.send(&tick);
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    client.send(b"\x1b[23~");
+    let sent = std::time::Instant::now();
+    client.wait("a key after a wheel burst runs at once", || {
+        sandbox.tmux(&["show-option", "-qv", "-t", "wheel", "@wheel_test_drained"]) == "1"
+    });
+    let lag = sent.elapsed();
+    assert!(lag < Duration::from_millis(1000), "the key waited {lag:?}");
+}
+
 fn wheel_session(shared: bool) -> (Sandbox, Client, Vec<String>) {
     let sandbox = Sandbox::new();
     let mut installer = Command::new(binary());
