@@ -3,8 +3,9 @@ use crate::{
     model::{self, Entry},
     runtime as rt,
 };
+use sha2::{Digest, Sha256};
 use std::{
-    env, io,
+    env, fs, io,
     process::{Command, Stdio},
 };
 
@@ -100,7 +101,10 @@ pub fn with_entry(
     pane: Option<&str>,
     cached: Option<&Entry>,
 ) -> io::Result<()> {
-    if matches!(action, "enable" | "ensure" | "attach" | "toggle") {
+    if matches!(
+        action,
+        "enable" | "ensure" | "resized" | "attach" | "toggle"
+    ) {
         return sidebars(options, action);
     }
     if action == "zoom" {
@@ -634,11 +638,39 @@ fn synchronize_sizes(options: &Options, windows: &str) -> io::Result<Option<u16>
     cleared?;
     Ok(Some(columns))
 }
+/// Hooks start one layout run per event, and a resize drag fires dozens per
+/// second. Every run reads tmux after it takes the layout lock, so a run that
+/// still waits for the lock covers every later event of the same kind. Without
+/// this slot about 240 runs queued during a 12 s drag, and tmux ran out of
+/// descriptors for new jobs ("failed to run command").
+fn queue_slot(options: &Options, action: &str) -> io::Result<Option<fs::File>> {
+    let identity = format!("{}\0{}\0{action}", options.socket, options.session);
+    let digest = Sha256::digest(identity.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    rt::lock(
+        &rt::state_root()?.join(format!("layout-queue-{digest}.lock")),
+        true,
+    )
+}
+
 fn sidebars(options: &Options, action: &str) -> io::Result<()> {
     if !rt::exists(options) {
         return Ok(());
     }
+    let slot = if matches!(action, "ensure" | "resized") {
+        let Some(slot) = queue_slot(options, action)? else {
+            return Ok(());
+        };
+        Some(slot)
+    } else {
+        None
+    };
     let _lock = rt::lock(&rt::state_root()?.join("layout.lock"), false)?;
+    // Free the slot only now, so the next event can queue exactly one more run.
+    drop(slot);
     let enabled = field(options, &options.session, "#{@window_sidebar_enabled}")? == "1";
     if action == "toggle" && enabled {
         model::tmux(
@@ -693,7 +725,7 @@ fn sidebars(options: &Options, action: &str) -> io::Result<()> {
         }
     }
     if let Err(error) = ensure(options) {
-        if matches!(action, "ensure" | "attach") {
+        if matches!(action, "ensure" | "resized" | "attach") {
             rt::log(&error.to_string());
             return Ok(());
         }
@@ -704,6 +736,13 @@ fn sidebars(options: &Options, action: &str) -> io::Result<()> {
         start_monitor(options)?;
         if crate::shared::enabled(options)? {
             crate::shared::start(options)?;
+            // tmux can shrink a rail and restore it between two renderer polls.
+            // The renderer then sees no size change and keeps a clipped frame.
+            if action == "resized"
+                && let Err(error) = crate::shared_input::repaint(options)
+            {
+                rt::log(&format!("Shared repaint: {error}"));
+            }
         }
     }
     Ok(())

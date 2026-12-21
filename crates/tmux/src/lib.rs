@@ -272,7 +272,6 @@ pub fn run(args: Vec<String>) -> io::Result<()> {
     match options.action.as_str() {
         "shared-serve"=>shared::run(&options),
         "shared-input"=>shared_input::send(&options),
-        "shared-repaint"=>shared_input::repaint(&options),
         "render"|"overlay"|"search-ui"|"dump"=>render(&options),
         "prefix-help"=>prefix::render(&options),
         "shell"=>actions::shell(&options),
