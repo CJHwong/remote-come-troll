@@ -58,7 +58,7 @@ pub(crate) const REPAINT: &str = "repaint";
 /// A resize can shrink a rail and restore it between two polls. The service then
 /// sees no size change, while tmux has already clipped the drawn frame. With no
 /// service running there is nothing to paint, so this never starts one.
-pub fn repaint(options: &Options) -> io::Result<()> {
+pub(crate) fn repaint(options: &Options) -> io::Result<()> {
     let request = Request {
         pane: String::new(),
         client: None,

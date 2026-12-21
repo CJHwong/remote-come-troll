@@ -1854,7 +1854,7 @@ fn shared_sidebar_repaints_after_a_resize_burst() {
         .enumerate()
     {
         client.resize_now(*width, if step % 2 == 0 { 30 } else { 40 });
-        client.drain(Duration::from_millis(25));
+        assert_no_tmux_error(&client.drain(Duration::from_millis(25)));
         // A stale frame may be clipped. Every drawn row is blank or starts with
         // the padding, so a row that starts with text is the tail of a reflowed
         // row. A scroll moves the header off the top row.
@@ -1893,6 +1893,217 @@ fn shared_sidebar_repaints_after_a_resize_burst() {
         sandbox.tmux(&["display-message", "-p", "-t", &sidebar, "#{pane_width}"]),
         "28"
     );
+}
+
+/// A resize drag fires the resize hook dozens of times per second. Each event
+/// started a run that waited on the layout lock: about 240 queued in a 12 s
+/// drag, and tmux ran out of descriptors ("failed to run command"). A run that
+/// already waits reads tmux after every later event, so later runs must exit.
+#[test]
+fn queued_layout_runs_collapse_into_one_per_action() {
+    let sandbox = Sandbox::new();
+    sandbox.start("queue", "sleep 3600");
+    sandbox.tmux(&["set-option", "-t", "queue", "@window_sidebar_enabled", "1"]);
+    use std::os::fd::AsRawFd;
+    fs::create_dir_all(sandbox.root.join("state")).unwrap();
+    let lock = fs::File::create(sandbox.root.join("state/layout.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let mut started = Vec::new();
+    for action in ["ensure", "resized"] {
+        let mut runs = (0..20)
+            .map(|_| {
+                sandbox
+                    .command("queue", action)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let end = std::time::Instant::now() + SETTLE;
+        loop {
+            let waiting = runs
+                .iter_mut()
+                .map(|run| run.try_wait().unwrap())
+                .filter(Option::is_none)
+                .count();
+            if waiting <= 1 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "{waiting} {action} runs still wait for the layout lock"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        started.extend(runs);
+    }
+    // The slot belongs to one session. A run for another session still queues.
+    sandbox.tmux(&["new-session", "-d", "-s", "other", "sleep 3600"]);
+    sandbox.tmux(&["set-option", "-t", "other", "@window_sidebar_enabled", "1"]);
+    let mut other = sandbox
+        .command("other", "ensure")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        other.try_wait().unwrap().is_none(),
+        "a queued run for one session swallowed a run for another"
+    );
+    started.push(other);
+    // The waiting runs still do their work once the lock is free.
+    drop(lock);
+    for mut run in started {
+        assert!(run.wait().unwrap().success());
+    }
+}
+
+/// Resize like a window drag. tmux shows a failed hook command in the status
+/// line, so the client output must never carry an error.
+fn resize_burst(client: &mut Client, widths: &[u16]) {
+    let mut output = Vec::new();
+    for (step, width) in widths.iter().cycle().take(40).enumerate() {
+        client.resize_now(*width, if step % 2 == 0 { 30 } else { 40 });
+        output.extend(client.drain(Duration::from_millis(25)));
+    }
+    assert_no_tmux_error(&output);
+}
+
+fn assert_no_tmux_error(output: &[u8]) {
+    let text = String::from_utf8_lossy(output);
+    for error in ["failed to run", "can't find", "unknown command", "no such"] {
+        assert!(
+            !text.contains(error),
+            "tmux printed {error:?} during a resize"
+        );
+    }
+}
+
+fn rail(sandbox: &Sandbox) -> (String, String) {
+    let sidebar = sandbox.tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        "wheel:",
+        "#{@window_sidebar_pane}",
+    ]);
+    let width = sandbox.tmux(&["display-message", "-p", "-t", &sidebar, "#{pane_width}"]);
+    (sidebar, width)
+}
+
+#[test]
+fn shared_rail_follows_the_100_column_rule_through_resizes() {
+    let (sandbox, mut client, _contents) = wheel_session(true);
+    client.drain(Duration::from_millis(300));
+    let (sidebar, _) = rail(&sandbox);
+    let settled = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
+    resize_burst(&mut client, &[80, 130, 70, 160, 90, 110]);
+    client.resize(80);
+    client.wait("a narrow terminal narrows the rail", || {
+        rail(&sandbox).1 == "3"
+    });
+    client.resize(120);
+    client.wait("a wide terminal restores the rail and its frame", || {
+        rail(&sandbox).1 == "28" && sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]) == settled
+    });
+}
+
+#[test]
+fn a_zoomed_window_stays_zoomed_through_resizes() {
+    let (sandbox, mut client, contents) = wheel_session(true);
+    client.drain(Duration::from_millis(300));
+    let (sidebar, _) = rail(&sandbox);
+    let settled = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
+    sandbox.tmux(&["resize-pane", "-Z", "-t", &contents[0]]);
+    // Read the zoomed window itself. "wheel:" names whichever window is current.
+    let window = sandbox.tmux(&["display-message", "-p", "-t", &contents[0], "#{window_id}"]);
+    let zoomed = || {
+        let state = sandbox.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &window,
+            "#{window_zoomed_flag} current=#{window_active} active_pane=#{pane_id}",
+        ]);
+        eprintln!("zoom state of {window}: {state}");
+        state.split(' ').next().unwrap_or_default().to_owned()
+    };
+    assert_eq!(zoomed(), "1");
+    resize_burst(&mut client, &[100, 150, 110, 130, 160, 120]);
+    client.resize(120);
+    assert_no_tmux_error(&client.drain(Duration::from_millis(800)));
+    assert_eq!(zoomed(), "1", "a resize unzoomed the window");
+    sandbox.tmux(&["resize-pane", "-Z", "-t", &contents[0]]);
+    client.wait("unzooming shows the settled rail", || {
+        rail(&sandbox).1 == "28" && sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]) == settled
+    });
+}
+
+/// Each client fires the resize hook, and the window follows the latest one.
+#[test]
+fn two_clients_of_different_sizes_keep_the_rail_rule() {
+    let (sandbox, mut first, _contents) = wheel_session(true);
+    let mut second = Client::attach(&sandbox, "wheel");
+    second.drain(Duration::from_millis(300));
+    for (width, expected) in [(90, "3"), (140, "28"), (80, "3"), (120, "28")] {
+        resize_burst(&mut first, &[100, 150, 110]);
+        first.resize(130);
+        second.resize(width);
+        assert_no_tmux_error(&first.drain(Duration::from_millis(100)));
+        assert_no_tmux_error(&second.drain(Duration::from_millis(100)));
+        second.wait("the rail follows the latest client", || {
+            let window =
+                sandbox.tmux(&["display-message", "-p", "-t", "wheel:", "#{window_width}"]);
+            let rule = if window.parse::<u16>().unwrap() >= 100 {
+                "28"
+            } else {
+                "3"
+            };
+            rule == expected && rail(&sandbox).1 == expected
+        });
+    }
+}
+
+#[test]
+fn resizes_with_the_sidebar_off_create_no_rail() {
+    let (sandbox, mut client, _contents) = wheel_session(true);
+    success(sandbox.command("wheel", "toggle").output().unwrap());
+    let rails = || {
+        sandbox
+            .tmux(&[
+                "list-panes",
+                "-s",
+                "-t",
+                "wheel",
+                "-F",
+                "#{@window_sidebar}",
+            ])
+            .lines()
+            .filter(|role| *role == "1")
+            .count()
+    };
+    client.wait("toggling off removes every rail", || rails() == 0);
+    resize_burst(&mut client, &[100, 150, 80, 130, 160, 120]);
+    client.resize(120);
+    assert_no_tmux_error(&client.drain(Duration::from_millis(800)));
+    assert_eq!(
+        rails(),
+        0,
+        "a resize created a rail while the sidebar is off"
+    );
+}
+
+#[test]
+fn separate_rail_keeps_its_width_through_resizes() {
+    let (sandbox, mut client, _contents) = wheel_session(false);
+    client.drain(Duration::from_millis(300));
+    resize_burst(&mut client, &[100, 150, 110, 130, 160, 120]);
+    client.resize(120);
+    client.wait("the separate rail returns to 28 columns", || {
+        rail(&sandbox).1 == "28"
+    });
 }
 
 fn wheel_session(shared: bool) -> (Sandbox, Client, Vec<String>) {
