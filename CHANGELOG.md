@@ -6,6 +6,27 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-22
+
+Only the Mac app changed. The phone app needs no update.
+
+### Fixed
+
+- Scrolling over the shared tmux sidebar no longer freezes keys and clicks.
+  A trackpad flick sends hundreds of wheel ticks, and tmux processed each
+  one before the next key, so the sidebar stayed busy for seconds after the
+  scroll stopped. A wheel tick at the first or last row now does no work.
+- Resizing the terminal no longer fills it with `failed to run command`.
+  Each resize step queued a tmux job behind the previous one, and a long drag
+  used up the file descriptors of the tmux server. Waiting jobs now collapse
+  into one.
+- The shared tmux sidebar keeps its shape during a resize. Rows no longer
+  split across lines, the header stays at the top, and the sidebar returns to
+  its width at once.
+- The Plan Usage widget keeps updating after the app is rebuilt. Each build
+  gave the widget a new version number, and macOS rejected its updates until
+  the widget service restarted.
+
 ## [0.3.1] - 2026-12-20
 
 Only the Mac app changed. The phone app needs no update.
