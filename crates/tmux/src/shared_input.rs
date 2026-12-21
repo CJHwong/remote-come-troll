@@ -189,6 +189,10 @@ fn condition(key: &str) -> &'static str {
     }
 }
 
+fn is_wheel(key: &str) -> bool {
+    matches!(key, "WheelUpPane" | "WheelDownPane")
+}
+
 fn install_binding(
     options: &Options,
     binary: &str,
@@ -234,7 +238,12 @@ fn install_binding(
     // The client queue must retain key order while each helper sends its event,
     // so the helper stays in the foreground. Its failure goes to the log, not
     // into the pane: a broken socket must not paint errors over the content.
-    let branch = format!("run-shell \"{quoted} >/dev/null 2>&1 || true\"");
+    // A wheel tick is the exception. A trackpad flick sends hundreds of them,
+    // and each foreground helper holds the queue for about 14 ms, so keys wait
+    // seconds behind the burst. The service keeps one tick per 100 ms anyway,
+    // so the order of ticks does not matter.
+    let background = if is_wheel(key) { "-b " } else { "" };
+    let branch = format!("run-shell {background}\"{quoted} >/dev/null 2>&1 || true\"");
     let branch = match key {
         "MouseDown1Pane" => format!("set-option -s @sidebar_dragging 0 ; {branch}"),
         // Cache the event's row in the same tmux queue that checks it. This
