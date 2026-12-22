@@ -6,7 +6,7 @@ use std::{
     env, fs,
     io::{self, Write},
     os::unix::{net::UnixDatagram, process::CommandExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -596,50 +596,44 @@ impl Service {
 
 const ENDPOINT_SWEEP_AGE: Duration = Duration::from_secs(60);
 
-/// Only a socket this state root recorded may be removed. A socket with no
-/// record belongs to another state root, such as a test sandbox, and its
-/// service may be live. Deleting it would orphan that service from its clients.
-fn endpoint_is_stale(age: Duration, pid: Option<u32>, live: bool) -> bool {
-    age >= ENDPOINT_SWEEP_AGE && pid.is_some() && !live
+/// Only the kernel knows if a service still holds a socket. An owner record does
+/// not, because a test sandbox deletes its state root together with the record.
+fn has_no_service(path: &Path) -> bool {
+    UnixDatagram::unbound()
+        .and_then(|probe| probe.connect(path))
+        .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
 }
 
-/// Remove endpoint sockets whose service is gone. The system also deletes
-/// regular files in /tmp, so a socket can outlive the process that bound it.
+/// Remove endpoint sockets whose service is gone, whichever state root it used.
+/// A killed service cannot remove its own socket.
 fn sweep_endpoints(options: &Options) -> io::Result<()> {
     let keep = endpoint(options)?;
     let Some(root) = keep.parent() else {
         return Ok(());
     };
-    let state = rt::state_root()?;
+    sweep_dead_sockets(root, &keep, &rt::state_root()?, ENDPOINT_SWEEP_AGE)
+}
+
+fn sweep_dead_sockets(root: &Path, keep: &Path, state: &Path, age: Duration) -> io::Result<()> {
     let now = SystemTime::now();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".sock"))
+            .filter(|stem| stem.starts_with("shared-"))
+        else {
             continue;
         };
-        if path == keep || !name.starts_with("shared-") || !name.ends_with(".sock") {
-            continue;
-        }
-        let age = entry
+        let old = entry
             .metadata()
             .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .unwrap_or_default();
-        let stem = name.trim_end_matches(".sock");
-        let recorded = state.join(format!("{stem}.pid"));
-        let pid = fs::read_to_string(&recorded)
-            .ok()
-            .and_then(|text| text.trim().parse::<u32>().ok());
-        let live = pid.is_some_and(|pid| {
-            crate::commands::arguments(pid)
-                .map(|arguments| arguments.iter().any(|argument| argument == "shared-serve"))
-                .unwrap_or(false)
-        });
-        if endpoint_is_stale(age, pid, live) {
+            .is_ok_and(|modified| now.duration_since(modified).unwrap_or_default() >= age);
+        if path != keep && old && has_no_service(&path) {
             let _ = fs::remove_file(&path);
-            let _ = fs::remove_file(&recorded);
+            let _ = fs::remove_file(state.join(format!("{stem}.pid")));
         }
     }
     Ok(())
@@ -686,7 +680,23 @@ pub fn run(options: &Options) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let mut socket = UnixDatagram::bind(&path)?;
+    let socket = UnixDatagram::bind(&path)?;
+    let served = serve(options, &path, socket);
+    // A dead tmux server ends the service with an error. Clean up in both cases.
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            rt::log(&format!("Remove shared socket: {error}"));
+        }
+        _ => {}
+    }
+    if fs::read_to_string(&pid_path).is_ok_and(|text| text.trim() == std::process::id().to_string())
+    {
+        let _ = fs::remove_file(&pid_path);
+    }
+    served
+}
+
+fn serve(options: &Options, path: &Path, mut socket: UnixDatagram) -> io::Result<()> {
     let mut verified = Instant::now();
     model::tmux(
         &options.socket,
@@ -713,8 +723,8 @@ pub fn run(options: &Options) -> io::Result<()> {
         // A socket file can vanish under a live service. Without the path every
         // client click fails, and nothing restarts the service, so bind it again.
         if verified.elapsed() >= Duration::from_secs(1) {
-            if fs::metadata(&path).is_err() {
-                match UnixDatagram::bind(&path) {
+            if fs::metadata(path).is_err() {
+                match UnixDatagram::bind(path) {
                     Ok(rebound) => {
                         socket = rebound;
                         rt::log("Shared socket rebound");
@@ -755,11 +765,6 @@ pub fn run(options: &Options) -> io::Result<()> {
                 None => break,
             }
         }
-    }
-    fs::remove_file(path)?;
-    if fs::read_to_string(&pid_path).is_ok_and(|text| text.trim() == std::process::id().to_string())
-    {
-        let _ = fs::remove_file(&pid_path);
     }
     Ok(())
 }
@@ -1003,14 +1008,34 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_sweep_spares_young_live_and_foreign_endpoints() {
-        let young = Duration::from_secs(5);
-        let old = Duration::from_secs(120);
-        assert!(!endpoint_is_stale(young, None, false));
-        assert!(!endpoint_is_stale(old, Some(7), true));
-        // Another state root owns this socket, so this service must not judge it.
-        assert!(!endpoint_is_stale(old, None, false));
-        assert!(endpoint_is_stale(old, Some(7), false));
+    fn endpoint_sweep_removes_only_old_sockets_without_a_service() {
+        let root = env::temp_dir().join(format!("rc-sweep-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = |name: &str| root.join(name);
+        // A dropped socket leaves its file behind, as a killed service does.
+        for name in ["shared-dead.sock", "shared-keep.sock", "other.sock"] {
+            drop(UnixDatagram::bind(path(name)).unwrap());
+        }
+        let _live = UnixDatagram::bind(path("shared-live.sock")).unwrap();
+        fs::write(path("shared-dead.pid"), "7").unwrap();
+        let names = || {
+            let mut names = fs::read_dir(&root)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        let before = names();
+        let keep = path("shared-keep.sock");
+        sweep_dead_sockets(&root, &keep, &root, ENDPOINT_SWEEP_AGE).unwrap();
+        assert_eq!(names(), before, "a young socket stays");
+        sweep_dead_sockets(&root, &keep, &root, Duration::ZERO).unwrap();
+        assert_eq!(
+            names(),
+            ["other.sock", "shared-keep.sock", "shared-live.sock"]
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
