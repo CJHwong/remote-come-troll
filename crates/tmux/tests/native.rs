@@ -1797,6 +1797,32 @@ fn shared_wheel_repeats_without_a_pause() {
     );
 }
 
+/// The service lost its tmux server first, so its next read failed and it left
+/// without removing the socket. Every test run added more dead files.
+#[test]
+fn a_dead_tmux_server_leaves_no_shared_socket() {
+    let (sandbox, _client, _contents) = wheel_session(true);
+    let endpoint = fs::read_dir(sandbox.root.join("state"))
+        .unwrap()
+        .flatten()
+        .map(|file| file.file_name().into_string().unwrap())
+        .find_map(|name| {
+            let stem = name.strip_suffix(".pid")?;
+            stem.starts_with("shared-").then(|| format!("{stem}.sock"))
+        })
+        .expect("the service records its pid");
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let endpoint = PathBuf::from(format!("/tmp/rc-troll-tmux-{uid}")).join(endpoint);
+    assert!(endpoint.exists());
+    sandbox.tmux(&["kill-server"]);
+    let started = std::time::Instant::now();
+    while endpoint.exists() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!endpoint.exists(), "{}", endpoint.display());
+}
+
 /// A trackpad flick sends hundreds of ticks. Each foreground helper held the
 /// client queue for about 14 ms, so 300 ticks froze keys for seconds after the
 /// last tick.
