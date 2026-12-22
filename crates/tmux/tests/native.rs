@@ -4934,13 +4934,19 @@ fn terminal_controls(shared: bool) {
             sandbox.tmux(&["display-message", "-p", "-t", "0", "#{window_index}"])
                 == (expected - 1).to_string()
         });
-        let new_sidebar = sandbox.tmux(&[
-            "display-message",
-            "-p",
-            "-t",
-            "0:",
-            "#{@window_sidebar_pane}",
-        ]);
+        // The window can be selected before its layout hook records the rail. An
+        // empty target captures the content pane, which never shows the rail.
+        let mut new_sidebar = String::new();
+        client.wait("new window records its sidebar", || {
+            new_sidebar = sandbox.tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                "0:",
+                "#{@window_sidebar_pane}",
+            ]);
+            !new_sidebar.is_empty()
+        });
         client.wait("new sidebar first frame", || {
             sandbox
                 .tmux(&["capture-pane", "-p", "-t", &new_sidebar])
