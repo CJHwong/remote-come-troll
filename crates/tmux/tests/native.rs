@@ -2582,6 +2582,9 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
     drop(client);
     let mut client = Client::attach(&sandbox, "drag");
     client.expect("Third window");
+    client.wait("sidebar stops listing the new rails", || {
+        !lists_a_rail(&sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]))
+    });
     let capture = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
     let target = capture
         .lines()
@@ -2590,6 +2593,17 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
     // The drop row for the binding assertion comes from the pre-drag layout.
     let original_order = format!("{first_window}:0\n{second_window}:1\n{third_window}:2");
     let moved_order = format!("{second_window}:0\n{third_window}:1\n{first_window}:2");
+    let painted_order = || {
+        let capture = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
+        capture
+            .lines()
+            .filter_map(|line| {
+                ["First window", "Second window", "Third window"]
+                    .into_iter()
+                    .find(|label| line.contains(label))
+            })
+            .collect::<Vec<_>>()
+    };
     let drag_first_to = |client: &mut Client, label: &str, expected: &str| {
         // Query the geometry before timing: the user-visible interval starts
         // when the mouse events reach the terminal.
@@ -2614,7 +2628,18 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
                 "#{window_id}:#{window_index}",
             ]) == expected
         });
-        started.elapsed()
+        let latency = started.elapsed();
+        // The next drag reads its rows from the screen, and tmux reports the
+        // new order before the sidebar paints it.
+        let labels = if expected == original_order {
+            ["First window", "Second window", "Third window"]
+        } else {
+            ["Second window", "Third window", "First window"]
+        };
+        client.wait("sidebar paints the new window order", || {
+            painted_order() == labels
+        });
+        latency
     };
     let mut drag_latency = drag_first_to(&mut client, "Third window", &moved_order);
     for _ in 0..2 {
@@ -2631,23 +2656,6 @@ fn shared_sidebar_drag_reorders_windows_and_keeps_native_drag() {
         target.to_string(),
         "the binding must cache the last drag row on the sidebar pane"
     );
-    client.wait("sidebar paints the moved window at the dropped row", || {
-        let capture = sandbox.tmux(&["capture-pane", "-p", "-t", &sidebar]);
-        let second_row = capture
-            .lines()
-            .position(|line| line.contains("Second window"));
-        let third_row = capture
-            .lines()
-            .position(|line| line.contains("Third window"));
-        let first_row = capture
-            .lines()
-            .position(|line| line.contains("First window"));
-        matches!(
-            (second_row, third_row, first_row),
-            (Some(second_row), Some(third_row), Some(first_row))
-                if second_row < third_row && third_row < first_row
-        )
-    });
 }
 
 #[test]
@@ -3239,6 +3247,13 @@ fn shared_sidebar_drag_moves_a_pane_between_windows() {
     });
 }
 
+/// The renderer can read a new rail before `ensure` marks it. For one poll the
+/// rail is then a content pane with an empty command, and every row below it
+/// moves. A test that measures rows must wait for that frame to pass.
+fn lists_a_rail(capture: &str) -> bool {
+    capture.lines().any(|line| line.trim() == "''")
+}
+
 struct MoveSetup {
     sandbox: Sandbox,
     client: Client,
@@ -3334,6 +3349,7 @@ fn move_setup() -> MoveSetup {
             && capture.contains("A two")
             && capture.contains("B pane")
             && capture.contains("2 panes")
+            && !lists_a_rail(&capture)
     });
     MoveSetup {
         sandbox,
