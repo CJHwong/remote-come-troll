@@ -145,6 +145,8 @@ SSH navigation selects the pane on the remote machine. If tmux has a custom inst
 2. Right-click the menu bar icon and choose **Start Server**, then **Open Web Console**. The app passes a one-time owner code; the page exchanges it for a private session. Opening <http://127.0.0.1:8787> by hand does not authenticate, so use the menu item or `rc-troll serve --open`.
 3. Select a session. Use the composer to send a message, [review a long paste](#paste-text) or [attach an image](#paste-images). Select **Terminal** to answer a prompt directly in the pane.
 
+A red dot marks an unread reply. Open the session to clear it, or press the dot to clear it and stay where you are. The session the page opens by itself stays unread until you click it. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel, but not the tmux sidebar.
+
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 
 On desktop, click the terminal output to type. On Android, tap **Keyboard**. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.

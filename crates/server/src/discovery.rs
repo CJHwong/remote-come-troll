@@ -205,6 +205,23 @@ impl Discovery {
         self.board.mark(action)
     }
 
+    /// Clear a row from the web console, up to what the page showed. The native panel does
+    /// not poll, so wake it to show the same state.
+    pub fn acknowledge(
+        &self,
+        row: &Session,
+        shown: rc_troll_session::Receipt,
+    ) -> std::io::Result<()> {
+        let receipt = shown.limited_to(&row.receipt());
+        self.mark(rc_troll_session::Action::Ack(
+            format!("{}/{}", row.host, row.session_id),
+            receipt.at,
+            receipt.position,
+        ))?;
+        self.changes.send_replace(());
+        Ok(())
+    }
+
     /// Find the row the panel shows, on `host` when one is named. The view applies the same
     /// merge and connection status the panel uses, so an operation cannot bind to a row the
     /// user is not looking at, and a cached offline row stays marked.

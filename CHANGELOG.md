@@ -10,6 +10,9 @@ All notable changes to this project are recorded here. The format follows
 
 - A tmux sidebar row that needs attention now shows for how long, such as
   `14m`, at the right of its folder. Viewing the pane clears it.
+- The web console and the phone can clear an unread status. Open the session, or
+  press its red dot to clear it without opening it. The Mac panel clears too. A
+  reply that arrives after the page last updated stays unread.
 
 ## [0.3.2] - 2026-12-22
 

@@ -30,6 +30,7 @@ changing the code. Keep that split.
 | `python3 tests/live-probe.py` | Launch both clients in a disposable home. Review the Codex hooks in the interactive prompt. |
 | `python3 tests/connect-panel-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Connect panel in Playwright, and the pairing code rules over HTTP, on an isolated server and pipe. |
 | `python3 tests/phone-auth-probe.py target/debug/rc-troll` | The phone view renews its session after a server restart without a reload, and a removed device gets `auth-failed`, on a real isolated server. |
+| `python3 tests/status-clear-probe.py target/debug/rc-troll` | Clears unread sessions in the web console with a dot press, a row click and a keyboard, on an isolated server and tmux. |
 | `python3 tests/usage-panel-probe.py target/debug/rc-troll` | The plan usage strip and its inline detail, on an isolated server with fake `claude` and `codex`. Never starts a real agent. |
 | `scripts/widget-build.sh --check` | Type-check the Swift widget and draw every widget size from `crates/macos/widget/preview/sample.json`. The gate runs it. |
 | `python3 tests/enrollment-live-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Enroll a phone through the real server and pipe over iroh, then revoke it while its console is open. Needs n0 relay access. |
@@ -51,7 +52,7 @@ The [Release](.github/workflows/release.yml) workflow is disabled in GitHub beca
 | `phone` | Locked Flutter dependencies, analysis, tests and an ARM64 Android debug APK |
 | `enrollment` | A real phone enrollment, console stream and revocation over the Iroh pipe. It needs the n0 relay, so it is not a required check |
 
-The x64 Linux job also runs the connect panel probe against the real pipe, and the two browser probes with Chrome and `@playwright/cli@0.1.23`. Run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll` for offline, keyboard, reconnect and code block checks. Add `--images` for attachments. Both use an isolated tmux server.
+The x64 Linux job also runs the connect panel probe against the real pipe, and the browser probes with Chrome and `@playwright/cli@0.1.23`. Run `python3 tests/terminal-keyboard-probe.py target/debug/rc-troll` for offline, keyboard, reconnect and code block checks. Add `--images` for attachments. Both use an isolated tmux server.
 
 ## Rules that are not style
 

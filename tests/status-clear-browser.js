@@ -1,0 +1,68 @@
+// Clear unread sessions in Playwright, against the real server and store.
+// status-clear-probe.py fills ORIGIN, TOKEN and STEP, and writes the replies between steps.
+async (page) => {
+  const step = "STEP";
+  page.setDefaultTimeout(8000);
+  const expect = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  const row = (id) => page.locator(`.thread[data-session="${id}"]`);
+  const dot = (id, state) => row(id).locator(`.dot.${state}`);
+  const selected = () => page.locator('.thread[aria-current="true"]').getAttribute("data-session");
+
+  if (step === "load") {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("ORIGIN/#token=TOKEN");
+    await dot("first", "attention").waitFor();
+    await dot("second", "attention").waitFor();
+    await page.locator('.thread[aria-current="true"]').waitFor();
+    // The page selected a session on its own. Two stream ticks later both stay unread.
+    await page.waitForTimeout(1200);
+    expect((await page.locator(".thread .dot.attention").count()) === 2, "loading the page cleared a session");
+
+    const opened = await selected();
+    const other = opened === "first" ? "second" : "first";
+    // Press beside the 6 px dot, inside its larger target.
+    await dot(other, "attention").click({ position: { x: -5, y: 3 }, force: true });
+    await dot(other, "ready").waitFor();
+    expect((await selected()) === opened, "a dot press opened the session");
+    await dot(opened, "attention").waitFor();
+    // A click on the session that is already open clears it too.
+    await row(opened).locator(".thread-title").click();
+    await dot(opened, "ready").waitFor();
+  }
+
+  if (step === "later") {
+    // The probe wrote a new reply to both sessions.
+    await dot("first", "attention").waitFor();
+    await dot("second", "attention").waitFor();
+    const other = (await selected()) === "first" ? "second" : "first";
+    await row(other).locator(".thread-title").click();
+    await dot(other, "ready").waitFor();
+    expect((await selected()) === other, "a row click did not open the session");
+    // A keyboard clears the last one, because Enter opens the row.
+    const last = other === "first" ? "second" : "first";
+    await row(last).focus();
+    await page.keyboard.press("Enter");
+    await dot(last, "ready").waitFor();
+  }
+
+  if (step === "phone") {
+    await page.setViewportSize({ width: 393, height: 659 });
+    await page.waitForTimeout(400);
+    if (!(await page.locator(".app.menu-open").count())) await page.locator("#menu-btn").click();
+    await page.waitForTimeout(400);
+    const opened = await selected();
+    const other = opened === "first" ? "second" : "first";
+    await dot(other, "attention").click();
+    await dot(other, "ready").waitFor();
+    expect((await selected()) === opened, "a dot press opened the session on a phone");
+    // A refused clear says so, and the dot stays red.
+    await page.route("**/acknowledge", (route) => route.fulfill({ status: 503, json: { error: "Refused." } }));
+    await dot(opened, "attention").click();
+    await page.getByText("Could not clear the status. Refused.").waitFor();
+    await dot(opened, "attention").waitFor();
+    await page.unroute("**/acknowledge");
+  }
+  return `Status clear step ${step} passed.`;
+}

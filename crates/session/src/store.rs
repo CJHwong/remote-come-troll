@@ -38,7 +38,37 @@ pub struct LiveRow {
     pub ssh: String,
     pub codex_thread_verified: bool,
 }
+/// What a row showed when a person cleared it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Receipt {
+    pub at: i64,
+    pub position: Option<Position>,
+}
+impl Receipt {
+    /// Never cover more than `current`. A receipt from a browser must not hide a later ask.
+    pub fn limited_to(self, current: &Self) -> Self {
+        Self {
+            at: self.at.min(current.at),
+            position: self
+                .position
+                .zip(current.position.clone())
+                .map(|(shown, latest)| shown.min(latest)),
+        }
+    }
+}
+
 impl LiveRow {
+    /// The event position is left out when the process reported a newer status than the log.
+    pub fn receipt(&self) -> Receipt {
+        Receipt {
+            at: self.activity_ms().unwrap_or_default() / 1000,
+            position: self
+                .history
+                .as_ref()
+                .filter(|event| !self.newer_status_than(event.phase_time()))
+                .and_then(|event| event.position.clone()),
+        }
+    }
     pub fn matches_event(&self, session: &Session) -> bool {
         (self.runtime.is_empty() || session.agent.is_empty() || session.agent == self.runtime)
             && session
@@ -69,7 +99,8 @@ impl LiveRow {
         json!({"id":self.session_id,"runtime":self.runtime,"profile":self.profile,"title":self.title,
             "status":self.status,"statusDetail":self.status_detail,"dotState":self.dot(),"needsInput":self.needs_input,"cwd":self.cwd,"paneId":self.pane_id,
             "tmuxTarget":self.tmux_target,"startedAt":self.started_at,"updatedAt":self.updated_at,
-            "hasTranscript":!self.transcript_path.is_empty(),"host":self.host})
+            "hasTranscript":!self.transcript_path.is_empty(),"host":self.host,
+            "receipt":self.receipt()})
     }
 }
 /// The one acknowledgement and dismissal record, keyed by "host/id".

@@ -96,10 +96,10 @@ impl Model {
                 connections.insert(host.clone(), s.connection.clone());
             }
             let history = s.history.as_ref();
-            let updated = s.activity_ms().unwrap_or_default() / 1000;
-            let position = history
-                .filter(|h| !s.newer_status_than(h.phase_time()))
-                .and_then(|h| h.position.clone());
+            let rc_troll_session::Receipt {
+                at: updated,
+                position,
+            } = s.receipt();
             let title =
                 (!s.title.is_empty()).then(|| s.title.chars().take(200).collect::<String>());
             let needs = s.status == "needs_you";

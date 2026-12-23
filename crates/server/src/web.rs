@@ -565,6 +565,7 @@ async fn session_post(
             audit_terminal(&a, context, &action, &id, &result);
             result?
         }
+        "acknowledge" => acknowledge(&runtime, &id, &v).await?,
         "files/exist" => {
             let paths: Vec<String> = serde_json::from_value(v["paths"].clone())
                 .map_err(|_| ApiError::new(400, "paths", "paths must be a list of strings"))?;
@@ -579,6 +580,29 @@ async fn session_post(
         _ => return Err(ApiError::new(404, "", "unknown session operation")),
     };
     Ok(Json(result))
+}
+/// Clear the unread status up to the receipt the page showed.
+async fn acknowledge(runtime: &Runtime, id: &str, request: &Value) -> Result<Value> {
+    let host = request["expectedHost"]
+        .as_str()
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| ApiError::new(400, "host", "expectedHost is required"))?;
+    let shown = serde_json::from_value(request["receipt"].clone())
+        .map_err(|_| ApiError::new(400, "receipt", "receipt is required"))?;
+    let session = runtime.find(id, Some(host), 409).await?;
+    live(&session)?;
+    runtime
+        .discovery
+        .acknowledge(&session, shown)
+        .map_err(|error| {
+            tracing::warn!(%error, "cannot save a web acknowledgement");
+            ApiError::new(
+                503,
+                "checkpoint",
+                "The server could not save the cleared status.",
+            )
+        })?;
+    Ok(json!({"ok":true}))
 }
 /// Administrative operations use the authenticated owner role, never a source
 /// address. The pipe forwards over loopback, so an address proves nothing.
@@ -985,6 +1009,94 @@ mod tests {
             assert_eq!(state["selected"]["paneId"], pane);
             assert_eq!(state["selected"]["title"], title);
         }
+    }
+
+    /// A web clear covers what the page showed. A later reply shows as unread again.
+    #[tokio::test]
+    async fn a_web_clear_covers_only_the_reply_the_page_showed() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = dir.path().into();
+        std::fs::create_dir(dir.path().join("hosts")).unwrap();
+        let day = dir
+            .path()
+            .join("hosts")
+            .join(format!("{}-2099-01-01.jsonl", crate::hostname()));
+        let mut log = std::fs::File::create(day).unwrap();
+        let reply = r#"{"session":"run","agent":"claude","ts":100,"event":"Stop"}"#;
+        writeln!(log, "{reply}").unwrap();
+        let discovery = crate::Discovery::open(cfg.clone(), true);
+        let row = Session {
+            session_id: "run".into(),
+            runtime: "claude".into(),
+            host: "Local".into(),
+            pane_id: "%1".into(),
+            agent_pid: 4242,
+            status: "idle".into(),
+            ..Session::default()
+        };
+        discovery.seed(vec![row], &[]).await;
+        let mut wakes = discovery.changes();
+        wakes.mark_unchanged();
+        let trust = Arc::new(crate::auth::Trust::open(dir.path()).unwrap());
+        let owner = trust.owner_fragment().to_owned();
+        let device = {
+            let mut next = trust.snapshot();
+            let token = next.grant(&"d".repeat(64));
+            trust.commit(next).unwrap();
+            token
+        };
+        let app = test_app(&cfg, discovery, trust);
+        let path = "/api/sessions/run/acknowledge";
+        let shown = async || {
+            let (_, state) = call(&app, "GET", "/api/state", &owner, "").await;
+            state["sessions"][0].clone()
+        };
+        let body = |host: &str, receipt: &Value| {
+            json!({"expectedHost":host,"receipt":receipt}).to_string()
+        };
+
+        let first = shown().await;
+        assert_eq!(first["dotState"], "attention", "{first}");
+        let receipt = &first["receipt"];
+        let (status, _) = call(&app, "POST", path, "wrong", &body("Local", receipt)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = call(&app, "POST", path, &owner, &body("office", receipt)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = call(&app, "POST", path, &owner, &body("", receipt)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(&app, "POST", path, &owner, &body("Local", &Value::Null)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(shown().await["dotState"], "attention");
+        assert!(!wakes.has_changed().unwrap());
+
+        // A reply that lands between the render and the click stays unread.
+        writeln!(log, "{reply}").unwrap();
+        let (status, error) = call(&app, "POST", path, &owner, &body("Local", receipt)).await;
+        assert_eq!(status, StatusCode::OK, "{error}");
+        let second = shown().await;
+        assert_eq!(second["dotState"], "attention");
+
+        // A phone may clear. The clear also wakes the native panel.
+        let (status, _) = call(
+            &app,
+            "POST",
+            path,
+            &device,
+            &body("Local", &second["receipt"]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(shown().await["dotState"], "ready");
+        assert!(wakes.has_changed().unwrap());
+
+        // A receipt from the future cannot hide a reply that does not exist yet.
+        let future = json!({"at":i64::MAX,"position":{"file":"zzz","offset":u64::MAX}});
+        let (status, _) = call(&app, "POST", path, &owner, &body("Local", &future)).await;
+        assert_eq!(status, StatusCode::OK);
+        writeln!(log, "{reply}").unwrap();
+        assert_eq!(shown().await["dotState"], "attention");
     }
 
     /// Plan usage needs a session like every other route, and a phone may read it.

@@ -9,7 +9,7 @@ pub use questions::Questions;
 mod session;
 pub use session::{Accent, Event, Session, duration};
 mod store;
-pub use store::{Action, FileCursor, LiveRow, Memory, Store, Visible};
+pub use store::{Action, FileCursor, LiveRow, Memory, Receipt, Store, Visible};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum State {
