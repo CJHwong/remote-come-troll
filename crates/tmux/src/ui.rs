@@ -310,6 +310,17 @@ pub fn clip(text: &str, columns: usize) -> String {
         .collect()
 }
 
+/// The folder with the waiting time at the right edge. The folder gives way.
+fn folder_line(folder: &str, waited: &str, columns: usize) -> String {
+    let room = columns.saturating_sub(waited.width() + 1);
+    if waited.is_empty() || room == 0 {
+        return clip(folder, columns);
+    }
+    let folder = clip(folder, room);
+    let gap = columns - waited.width() - folder.width();
+    format!("{folder}{}{waited}", " ".repeat(gap))
+}
+
 fn line(buffer: &mut Vec<u8>, row: u16, text: &str, width: u16) -> io::Result<()> {
     styled_line(buffer, row, text, width, Attribute::Reset)
 }
@@ -417,17 +428,20 @@ fn draw_entry(
             }
             queue!(buffer, Print("●"))?;
         }
+        let indent = if entry.child {
+            4
+        } else {
+            entry.index.to_string().len() + 3
+        };
+        let waited = if entry.unread { &entry.waited } else { "" };
+        let columns = (width.saturating_sub(PADDING + 1) as usize).saturating_sub(indent);
         styled_line(
             buffer,
             row + 1,
             &format!(
                 "{}{}",
-                " ".repeat(if entry.child {
-                    4
-                } else {
-                    entry.index.to_string().len() + 3
-                }),
-                entry.folder
+                " ".repeat(indent),
+                folder_line(&entry.folder, waited, columns)
             ),
             width,
             Attribute::Dim,
@@ -1735,6 +1749,29 @@ mod tests {
     fn clips_wide_text_by_terminal_columns() {
         assert_eq!(clip("台灣abc", 5), "台灣a");
         assert_eq!(clip("abc", 2), "ab");
+    }
+    #[test]
+    fn a_folder_line_ends_with_the_waiting_time() {
+        assert_eq!(folder_line("example", "", 12), "example");
+        assert_eq!(folder_line("example", "14m", 12), "example  14m");
+        assert_eq!(folder_line("long-folder-name", "14m", 12), "long-fol 14m");
+        assert_eq!(folder_line("台灣資料夾", "2h", 9), "台灣資 2h");
+        assert_eq!(folder_line("example", "14m", 3), "exa", "no room for both");
+    }
+    #[test]
+    fn only_an_unread_row_shows_its_waiting_time() {
+        let mut entry = row(0, "@0", "%0", false, false);
+        entry.folder = "example".into();
+        entry.state = "done".into();
+        entry.waited = "14m".into();
+        for unread in [true, false] {
+            entry.unread = unread;
+            let mut view = SharedView::new();
+            view.refresh(vec![entry.clone()]);
+            let frame = String::from_utf8(view.frame(28, 40).unwrap()).unwrap();
+            assert!(frame.contains("example"));
+            assert_eq!(frame.contains("14m"), unread);
+        }
     }
     #[test]
     fn unknown_status_has_no_indicator() {

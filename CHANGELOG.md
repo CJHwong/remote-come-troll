@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A tmux sidebar row that needs attention now shows for how long, such as
+  `14m`, at the right of its folder. Viewing the pane clears it.
+
 ## [0.3.2] - 2026-12-22
 
 Only the Mac app changed. The phone app needs no update.
