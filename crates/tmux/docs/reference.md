@@ -100,6 +100,8 @@ Native tmux splits are not blocked.
 | No dot | No recorded agent status. |
 
 An asterisk marks attention. Selecting the content pane clears it and changes its dot to blue.
+After one minute, the row also shows how long it has needed you, such as `14m`, `2h` or `3d`.
+The time counts from the last stop or question. A later reminder does not restart it.
 Viewing a permission request does not approve it.
 A new event can request attention again, including one with the same timestamp.
 Colors follow the macOS panel's meanings; terminal shades depend on the palette. A finished response does not prove task success.

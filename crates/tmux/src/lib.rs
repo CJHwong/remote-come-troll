@@ -177,6 +177,7 @@ fn snapshot_from(
                 ],
             )?;
             entry.unread = false;
+            entry.waited.clear();
             if entry.state == "done" {
                 entry.state = "idle".into();
             }

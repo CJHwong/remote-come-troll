@@ -107,6 +107,8 @@ struct Session {
     updated: f64,
     completion: String,
     attention: String,
+    /// When the agent last stopped or asked. A later reminder does not move it.
+    needs_since: f64,
 }
 
 impl Session {
@@ -123,6 +125,7 @@ impl Session {
         if self.children.is_empty() && self.phase == Some(rc_troll_session::State::Idle) {
             self.completion = completion.into();
             self.attention = completion.into();
+            self.needs_since = ts;
         }
     }
 
@@ -287,6 +290,9 @@ impl Reader {
         } else {
             previous.after(&record.event, &session.agent, session.phase.is_some())
         };
+        if opened || next != previous || record.event == "Stop" {
+            session.needs_since = record.ts;
+        }
         if next != previous || record.event == "SessionStart" {
             session.phase = Some(next);
         }
@@ -347,6 +353,9 @@ impl Reader {
                     && !record.attention.is_empty()
                     // tmux marks this exact pane token as seen. Stored menu receipts cover a range.
                     && entry.seen != record.attention;
+                if entry.unread {
+                    entry.waited = waited(record.needs_since, now);
+                }
                 if entry.state == "done" && !entry.unread {
                     entry.state = "idle".into();
                 }
@@ -361,6 +370,15 @@ fn valid(record: &Session, root: u32, processes: &HashMap<u32, Process>) -> bool
     };
     (record.started.is_empty() || record.started == process.started)
         && belongs(record.pid, root, processes)
+}
+
+/// Blank under a minute: a label in seconds would redraw the sidebar all the time.
+fn waited(since: f64, now: f64) -> String {
+    let seconds = (now - since) as i64;
+    if since <= 0.0 || seconds < 60 {
+        return String::new();
+    }
+    rc_troll_session::duration(seconds)
 }
 
 /// `now` is the wall clock. A cancelled subagent under a parent that went quiet
@@ -556,6 +574,49 @@ mod tests {
             assert_eq!(state(parent, false, 10.), phase);
             assert_eq!(parent.attention, format!("day:{marker}"));
         }
+    }
+
+    #[test]
+    fn a_waiting_label_rounds_like_the_menu_and_starts_at_a_minute() {
+        for (seconds, label) in [
+            (0.0, ""),
+            (59.0, ""),
+            (60.0, "1m"),
+            (100.0, "2m"),
+            (59.0 * 60.0, "59m"),
+            (100.0 * 60.0, "2h"),
+            (24.0 * 60.0 * 60.0, "1d"),
+        ] {
+            assert_eq!(waited(1000.0, 1000.0 + seconds), label);
+        }
+        assert_eq!(waited(0.0, 5000.0), "", "a record without a time");
+        assert_eq!(waited(5000.0, 1000.0), "", "a clock that moved back");
+    }
+
+    #[test]
+    fn the_wait_starts_when_the_agent_stops_or_asks() {
+        let mut reader = Reader::new(PathBuf::new(), "test".into());
+        let since = |reader: &Reader| reader.sessions["parent"].needs_since;
+        reader.apply(event("UserPromptSubmit", 100.0, Some(7), None));
+        reader.apply(event("Stop", 200.0, Some(7), None));
+        assert_eq!(since(&reader), 200.0);
+        reader.apply(event("Notification", 260.0, Some(7), None));
+        assert_eq!(since(&reader), 200.0, "a reminder is not a new wait");
+        reader.apply(event("Stop", 300.0, Some(7), None));
+        assert_eq!(since(&reader), 300.0, "a turn without a prompt ended");
+        reader.apply(event("UserPromptSubmit", 400.0, Some(7), None));
+        reader.apply(event("PermissionRequest", 500.0, Some(7), None));
+        assert_eq!(since(&reader), 500.0);
+    }
+
+    #[test]
+    fn the_wait_starts_at_the_last_child_of_a_finished_parent() {
+        let mut reader = Reader::new(PathBuf::new(), "test".into());
+        reader.apply(event("UserPromptSubmit", 100.0, Some(7), None));
+        reader.apply(event("SubagentStart", 101.0, Some(7), Some("child")));
+        reader.apply(event("Stop", 200.0, Some(7), None));
+        reader.apply(event("SubagentStop", 350.0, Some(7), Some("child")));
+        assert_eq!(reader.sessions["parent"].needs_since, 350.0);
     }
 
     #[test]

@@ -27,6 +27,8 @@ pub struct Entry {
     pub completion: String,
     pub attention: String,
     pub unread: bool,
+    /// How long an unread row has needed you, such as `14m`. Empty under a minute.
+    pub waited: String,
     pub group: bool,
     pub child: bool,
     pub window_label: String,
