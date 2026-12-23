@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+The Mac app and the tmux sidebar changed. The phone app needs no update: it shows
+the web console of the Mac.
+
 ### Added
 
 - A tmux sidebar row that needs attention now shows for how long, such as
