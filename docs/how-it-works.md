@@ -67,7 +67,8 @@ Menus, overlays, recovery, snapshots, and shortcut detection run in Rust.
 The terminal reads the shared events without a Python helper.
 It saves conversation recovery data separately from the shared event history.
 Clearing a row in the sidebar also clears it in the panel. A press on the status dot and a selection of the content pane both count.
-A panel click does not clear the sidebar.
+The panel and the web console share one record, so a clear in one shows in the other.
+A panel click or a web clear does not clear the sidebar.
 See the [terminal explanation](../crates/tmux/docs/explanation.md) for layout and recovery behavior.
 See the [terminal reference](../crates/tmux/docs/reference.md) for supported hosts, controls, and recovery limits.
 

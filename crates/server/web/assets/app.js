@@ -1398,10 +1398,16 @@ function renderThreads() {
         `${session.title || "(untitled)"}. ${runtimeLabel(session.runtime)}. ${description}.`,
       );
       button.setAttribute("aria-current", String(sameSelection(session)));
-      button.addEventListener("click", () => selectSession(session.id, session.host));
-
       const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
       dot.setAttribute("aria-hidden", "true");
+      const unreadDot = dot.classList.contains("attention");
+      if (unreadDot) dot.title = "Clear the unread status";
+      // The row is one button, so the dot is a pointer shortcut inside it. A keyboard
+      // clears the row when it opens the session.
+      button.addEventListener("click", (event) => {
+        acknowledgeSession(session.id, session.host);
+        if (!unreadDot || event.target !== dot) selectSession(session.id, session.host);
+      });
 
       const main = el("span", "thread-main");
       main.appendChild(el("span", "thread-title", session.title || "(untitled)"));
@@ -2017,6 +2023,24 @@ function switchComposer(sessionId, host = "") {
   ui.drafts.delete(draftKey);
   hideSendError();
   resizeComposer();
+}
+
+// Only a click clears. The page also selects a session on its own when it loads.
+async function acknowledgeSession(id, host) {
+  // The row handler outlives later updates, so read what the list shows now.
+  const session = state.sessions.find((item) => item.id === id && item.host === host);
+  if (session?.status !== "needs_you" || hostOffline(session)) return;
+  try {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/acknowledge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expectedHost: host, receipt: session.receipt }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  } catch (error) {
+    toast(`Could not clear the status. ${error.message}`, "negative");
+  }
 }
 
 function selectSession(id, host = "") {

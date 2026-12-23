@@ -621,6 +621,10 @@ body::-webkit-scrollbar,
   background: var(--faint);
 }
 
+/* A 24 px target around the 6 px dot, clear of the title beside it. */
+.thread .dot.attention { position: relative; cursor: pointer; }
+.thread .dot.attention::after { content: ""; position: absolute; inset: -9px; }
+
 .dot.working { background: var(--session-working); }
 .dot.attention, .status-pill.attention::before { background: var(--danger); }
 .dot.ready { background: var(--session-ready); }

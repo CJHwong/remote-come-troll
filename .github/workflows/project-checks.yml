@@ -106,6 +106,7 @@ jobs:
           python3 tests/terminal-keyboard-probe.py target/debug/rc-troll
           python3 tests/terminal-keyboard-probe.py --images target/debug/rc-troll
           python3 tests/phone-auth-probe.py target/debug/rc-troll
+          python3 tests/status-clear-probe.py target/debug/rc-troll
           python3 tests/usage-panel-probe.py target/debug/rc-troll
       # The connect panel needs the pipe binary. Pairing codes and their countdown run
       # against the real server and pipe, not a mocked stream.
