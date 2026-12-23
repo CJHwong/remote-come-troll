@@ -266,6 +266,9 @@ impl Reader {
             if pid != 0 && session.pid != pid {
                 session.children.clear();
                 session.questions = rc_troll_session::Questions::default();
+                // Only a session start carries the start time. The old one belongs to
+                // the other process and would reject this one as a reused pid.
+                session.started.clear();
             }
             session.pid = pid;
         }
@@ -513,6 +516,54 @@ mod tests {
             });
         }
         assert_eq!(reader.sessions["s"].phase.unwrap().label(), "failed");
+    }
+    /// One session opened in a second pane for a moment. Only a session start carries the
+    /// process start time, so the first pane reports again without one.
+    #[test]
+    fn a_session_opened_twice_keeps_the_status_of_the_pane_that_stays() {
+        let process = |started: &str| Process {
+            parent: 11,
+            group: 12,
+            foreground: 12,
+            started: started.into(),
+            command: String::new(),
+        };
+        let mut reader = Reader::new(PathBuf::new(), "test".into());
+        for (event, pid, pane, start) in [
+            ("SessionStart", 12, "%1", Some("first")),
+            ("UserPromptSubmit", 12, "%1", None),
+            ("SessionStart", 13, "%2", Some("second")),
+            ("PostToolUse", 12, "%1", None),
+            ("SessionEnd", 13, "%2", None),
+            ("PostToolUse", 12, "%1", None),
+        ] {
+            reader.apply(Record {
+                event: event.into(),
+                agent: Some("claude".into()),
+                session: Some("s".into()),
+                agent_pid: Some(pid),
+                agent_start: start.map(Into::into),
+                tmux: Some(pane.into()),
+                ..Record::default()
+            });
+        }
+        let session = &reader.sessions["s"];
+        assert_eq!((session.pid, session.pane.as_str()), (12, "%1"));
+        assert!(valid(session, 11, &HashMap::from([(12, process("first"))])));
+        // A start time that belongs to the same process still rejects a reused pid.
+        reader.apply(Record {
+            event: "SessionStart".into(),
+            session: Some("s".into()),
+            agent_pid: Some(12),
+            agent_start: Some("first".into()),
+            ..Record::default()
+        });
+        let session = &reader.sessions["s"];
+        assert!(!valid(
+            session,
+            11,
+            &HashMap::from([(12, process("reused"))])
+        ));
     }
     #[test]
     fn finished_parent_stays_working_until_children_stop() {
