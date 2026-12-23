@@ -14,6 +14,11 @@ All notable changes to this project are recorded here. The format follows
   press its red dot to clear it without opening it. The Mac panel clears too. A
   reply that arrives after the page last updated stays unread.
 
+### Fixed
+
+- A tmux sidebar row keeps its status after its session was open in a second
+  pane for a moment. The row went blank until the session started again.
+
 ## [0.3.2] - 2026-12-22
 
 Only the Mac app changed. The phone app needs no update.
