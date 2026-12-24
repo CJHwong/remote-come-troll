@@ -477,7 +477,8 @@ const phoneView = new URLSearchParams(location.search).get("view") === "phone";
 if (phoneView) {
   document.documentElement.classList.add("phone-app");
 }
-const drawerLayout = window.matchMedia("(max-width: 599px), (pointer: coarse)");
+// The same rule as the drawer in style.css.
+const drawerLayout = window.matchMedia("(max-width: 599px), (pointer: coarse) and (max-device-height: 500px)");
 const phoneLayout = window.matchMedia("(max-width: 599px)");
 const backdrop = $("#backdrop");
 const screenDialog = $("#screen-dialog");

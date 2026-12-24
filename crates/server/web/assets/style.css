@@ -572,14 +572,7 @@ body::-webkit-scrollbar,
 
 /* The sidebar light. Rows fade out near the edge, a soft dome swells from the border,
    and a thin line marks the border. Only transform and opacity move. */
-@property --glow {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #ffffff;
-}
-
 .light {
-  --glow: var(--light);
   position: absolute;
   z-index: 2;
   right: 0;
@@ -588,11 +581,23 @@ body::-webkit-scrollbar,
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: --glow 0.5s;
 }
 
-.light.asks {
+/* One layer for each color. They cross-fade, so the color itself never animates. */
+.light b {
+  --glow: var(--light);
+  position: absolute;
+  inset: 0;
+  transition: opacity 0.5s;
+}
+
+.light b + b {
   --glow: #ffc94d;
+}
+
+.light:not(.asks) b + b,
+.light.asks b:first-child {
+  opacity: 0;
 }
 
 .light.below {
@@ -618,7 +623,7 @@ body::-webkit-scrollbar,
   );
 }
 
-.light::after {
+.light b::before {
   content: "";
   position: absolute;
   inset: 0 -12%;
@@ -635,22 +640,22 @@ body::-webkit-scrollbar,
   animation: light-swell 4.4s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
 }
 
-.light b {
+.light b::after {
+  content: "";
   position: absolute;
-  z-index: 1;
   inset: auto 0 0;
   height: 2px;
   background: linear-gradient(to right, transparent, var(--glow) 30%, var(--glow) 70%, transparent);
   animation: light-reach 4.4s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
 }
 
-.light.above::after,
-.light.above b {
+.light.above b::before,
+.light.above b::after {
   animation-delay: -4.4s;
 }
 
-.light.resting::after,
-.light.resting b {
+.light.resting b::before,
+.light.resting b::after {
   animation-play-state: paused;
 }
 
@@ -665,8 +670,8 @@ body::-webkit-scrollbar,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .light::after,
-  .light b,
+  .light b::before,
+  .light b::after,
   .peek svg,
   .eyes,
   .game-pad,
@@ -674,7 +679,7 @@ body::-webkit-scrollbar,
     animation: none !important;
   }
 
-  .light::after {
+  .light b::before {
     transform: scaleY(0.7);
   }
 }
@@ -983,7 +988,9 @@ body::-webkit-scrollbar,
 
 /* Main */
 
+/* Clipped, so the question panel can slide past the bottom without a repaint of the page. */
 .main {
+  overflow: clip;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
@@ -993,6 +1000,7 @@ body::-webkit-scrollbar,
 }
 
 .topbar {
+  overflow-x: clip;
   position: relative;
   display: flex;
   align-items: center;
@@ -1026,14 +1034,12 @@ body::-webkit-scrollbar,
 .topbar::after {
   content: "";
   position: absolute;
-  right: 0;
   bottom: 0;
   left: 0;
+  width: 35%;
   height: 2px;
   opacity: 0;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  background-size: 35% 100%;
-  background-repeat: no-repeat;
   pointer-events: none;
 }
 
@@ -1048,12 +1054,8 @@ body::-webkit-scrollbar,
 }
 
 @keyframes loading-scan {
-  from {
-    background-position: -50% 0;
-  }
-  to {
-    background-position: 150% 0;
-  }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(286%); }
 }
 
 .head {
@@ -1302,7 +1304,7 @@ body::-webkit-scrollbar,
   cursor: pointer;
   transform: translateY(-50%) scaleX(calc(0.45 + var(--wave, 1) * 0.9));
   transform-origin: right center;
-  transition: transform 0.14s ease, background 0.14s ease, opacity 0.14s ease;
+  transition: transform 0.14s ease, opacity 0.14s ease;
 }
 
 .msg-rail-tick.assistant {
@@ -1450,20 +1452,23 @@ body::-webkit-scrollbar,
   overflow-wrap: anywhere;
 }
 
-.turn.user.jump-flash > :is(.bubble, .user-images:only-child) {
+.turn.user > :is(.bubble, .user-images:only-child) {
+  position: relative;
+}
+
+.turn.user.jump-flash > :is(.bubble, .user-images:only-child)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 38%, transparent);
+  opacity: 0;
+  pointer-events: none;
   animation: jump-flash 0.8s ease;
 }
 
 @keyframes jump-flash {
-  0% {
-    box-shadow: 0 0 0 0 transparent;
-  }
-  22% {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 38%, transparent);
-  }
-  100% {
-    box-shadow: 0 0 0 0 transparent;
-  }
+  22% { opacity: 1; }
 }
 
 .bubble.long:not(.expanded) .user-text {
@@ -1943,10 +1948,16 @@ body::-webkit-scrollbar,
   padding-bottom: 80px;
 }
 
+/* Its own layer, so a slide moves the panel and does not paint it again. */
 .question {
   position: relative;
   max-width: 44rem;
   margin: 0 auto;
+  will-change: translate;
+}
+
+.dock > :not(.dock-head) {
+  will-change: opacity;
 }
 
 .dock {
@@ -2085,6 +2096,8 @@ body::-webkit-scrollbar,
 
 .choice i svg {
   opacity: 0;
+  scale: 1.8;
+  transition: opacity 0.08s, scale 0.24s cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 
 .choice strong {
@@ -2130,6 +2143,7 @@ body::-webkit-scrollbar,
 
 .choice[aria-pressed="true"] i svg {
   opacity: 1;
+  scale: 1;
 }
 
 .other-line {
@@ -2285,6 +2299,101 @@ body::-webkit-scrollbar,
 
 .question.sent .hand {
   opacity: 0;
+}
+
+/* Materials. Each control shows what it is made of when you press it. Only movement and
+   opacity animate, so a press never waits for a repaint.
+   A key is solid, with an edge below its face. It sinks onto the edge and springs back. */
+:where(button) {
+  position: relative;
+}
+
+.btn,
+.done,
+.send,
+.choice,
+.history-btn {
+  --edge: var(--line-strong);
+  --depth: 3px;
+  transition: translate 0.24s cubic-bezier(0.3, 1.7, 0.5, 1);
+}
+
+.btn:not(.btn-primary, .screen-latest) {
+  background: var(--surface);
+}
+
+.done,
+.send,
+.btn-primary {
+  --edge: color-mix(in srgb, var(--accent) 58%, black);
+}
+
+.choice {
+  --depth: 2px;
+}
+
+.choice[aria-pressed="true"] {
+  --edge: var(--accent);
+}
+
+.btn::after,
+.done::after,
+.send::after,
+.choice::after,
+.history-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-bottom: var(--depth) solid var(--edge);
+  border-radius: inherit;
+  pointer-events: none;
+  transform: translateY(var(--depth));
+  transition: opacity 0.12s;
+}
+
+:is(.btn, .done, .send, .choice, .history-btn):active:not(:disabled) {
+  translate: 0 var(--depth);
+  transition-duration: 0.05s;
+}
+
+:is(.btn, .done, .send, .choice, .history-btn):active:not(:disabled)::after {
+  opacity: 0;
+  transition-duration: 0.05s;
+}
+
+/* Everything else is soft, like moss: it dents under the finger and fills up again. */
+button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(0 0 0 / 5%);
+  box-shadow: inset 0 2px 7px rgb(0 0 0 / 30%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s;
+}
+
+button:active:not(:disabled)::before {
+  opacity: 1;
+  transition-duration: 0.04s;
+}
+
+.icon-btn,
+.attach-image,
+.plain,
+.code-copy {
+  transition: scale 0.26s cubic-bezier(0.3, 1.7, 0.5, 1);
+}
+
+:is(.icon-btn, .attach-image, .plain, .code-copy):active:not(:disabled) {
+  scale: 0.92;
+  transition-duration: 0.05s;
+}
+
+summary:active,
+a:active {
+  opacity: 0.6;
 }
 
 /* Composer */
@@ -2574,8 +2683,9 @@ body::-webkit-scrollbar,
   transition: opacity 0.24s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-/* The session drawer also serves unfolded phones and tablets. */
-@media (max-width: 599px), (pointer: coarse) {
+/* The list is a drawer on a phone, also on its side. It stays beside the conversation
+   from 600 px. device-height, because the keyboard makes the page itself shorter. */
+@media (max-width: 599px), (pointer: coarse) and (max-device-height: 500px) {
   .app {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2861,6 +2971,35 @@ body::-webkit-scrollbar,
 
   .composer-hint {
     display: none;
+  }
+}
+
+/* An open foldable: a narrow list, so a long title takes a second line. */
+@media (min-width: 600px) and (max-width: 839px) {
+  .app {
+    grid-template-columns: 252px minmax(0, 1fr);
+  }
+
+  .brand {
+    gap: 8px;
+    padding-left: 12px;
+  }
+
+  .brand-name {
+    font-size: 16px;
+  }
+
+  .thread {
+    column-gap: 11px;
+    padding-inline: 13px;
+  }
+
+  .thread-title {
+    display: -webkit-box;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
   }
 }
 
