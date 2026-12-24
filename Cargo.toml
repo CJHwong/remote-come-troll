@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.89"
 
@@ -31,12 +31,12 @@ publish = false
 libc = "0.2"
 signal-hook = "0.4"
 rand = "0.10"
-rc-troll-tmux = { version = "0.4.0", path = "crates/tmux" }
-rc-troll-server = { version = "0.4.0", path = "crates/server" }
-rc-troll-hooks = { version = "0.4.0", path = "crates/hooks" }
-rc-troll-config = { version = "0.4.0", path = "crates/config" }
-rc-troll-logging = { version = "0.4.0", path = "crates/logging" }
-rc-troll-usage = { version = "0.4.0", path = "crates/usage" }
+rc-troll-tmux = { version = "0.4.1", path = "crates/tmux" }
+rc-troll-server = { version = "0.4.1", path = "crates/server" }
+rc-troll-hooks = { version = "0.4.1", path = "crates/hooks" }
+rc-troll-config = { version = "0.4.1", path = "crates/config" }
+rc-troll-logging = { version = "0.4.1", path = "crates/logging" }
+rc-troll-usage = { version = "0.4.1", path = "crates/usage" }
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tempfile = "3"
@@ -46,7 +46,7 @@ toml = "1.2"
 toml_edit = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rc-troll-macos = { version = "0.4.0", path = "crates/macos" }
+rc-troll-macos = { version = "0.4.1", path = "crates/macos" }
 
 [profile.release]
 strip = true
