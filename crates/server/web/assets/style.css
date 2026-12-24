@@ -7,11 +7,19 @@
 }
 
 @font-face {
-  font-family: "Instrument Sans";
+  font-family: "Atkinson Hyperlegible Next";
   font-style: normal;
-  font-weight: 400 700;
+  font-weight: 200 800;
   font-display: swap;
-  src: url("/static/fonts/instrument-sans-latin.woff2") format("woff2");
+  src: url("/static/fonts/atkinson-hyperlegible-next-latin.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Mono";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/static/fonts/atkinson-hyperlegible-mono-latin.woff2") format("woff2");
 }
 
 @font-face {
@@ -23,38 +31,42 @@
 }
 
 
-/* Threadline: porcelain desk, deep teal signal, one warm amber for attention. */
+/* Moss ground, green accents from the app icon, and light surfaces only where you read closely or type. */
 :root {
-  --bg: #f1f2ed;
-  --surface: #f8f8f4;
-  --surface-2: #e9ece4;
-  --surface-3: #dfe4da;
-  --ink: #141815;
-  --muted: #5d675f;
-  --faint: #8a938a;
-  --line: #d8ddd4;
-  --line-strong: #c6cdc2;
-  --accent: #0d6b57;
-  --accent-ink: #f3fbf7;
-  --accent-soft: #dbeae3;
-  --accent-line: #b7d5c8;
-  --user-bg: #e6eae3;
-  --user-ink: #18201a;
-  --warn: #9b5a0c;
-  --warn-soft: #f2e2cc;
-  --danger: #a43a33;
-  --session-working: #299051;
-  --session-ready: #3376bb;
-  --session-interrupted: #8450a6;
-  --claude: #8d6248;
-  --claude-soft: #f0e4da;
-  --codex: #4f6d76;
-  --codex-soft: #e3ecee;
-  --codex-accent: #0b7480;
-  --md-link: #1f5fa8;
-  --md-strong: #a33d56;
-  --md-code: #2d6a2f;
-  --md-heading: #8a5a00;
+  --bg: #ecede5;
+  --side: #dce0d3;
+  --side-current: #f3f4ee;
+  --surface: #fafaf6;
+  --surface-2: #dfe3d6;
+  --surface-3: #ced5c3;
+  --ink: #1b2119;
+  --muted: #485044;
+  --faint: #50594c;
+  --line: #c9cfbf;
+  --line-strong: #9ca692;
+  --accent: #2d5a34;
+  --accent-ink: #ffffff;
+  --accent-soft: #d3dfc8;
+  --accent-line: #a5bb98;
+  --user-bg: #c8dab2;
+  --user-ink: #18230f;
+  --warn: #7a4300;
+  --warn-soft: #f6dfa6;
+  --danger: #a81b33;
+  --session-working: #00775c;
+  --session-ready: #2a659f;
+  --session-interrupted: #7440a0;
+  --claude: #8a3f1f;
+  --claude-soft: #f7e3d8;
+  --codex: #41514a;
+  --codex-soft: #d9e2dc;
+  --codex-accent: #2d5a34;
+  --md-link: #164f96;
+  --md-strong: #1b2119;
+  --md-code: #2d5a34;
+  --md-heading: #2d5a34;
+  --screen: #171d16;
+  --screen-ink: #e3e9dd;
   --ansi-0: #3a403b;
   --ansi-1: #e07a72;
   --ansi-2: #7bd2a0;
@@ -71,102 +83,108 @@
   --ansi-13: #dbb8ee;
   --ansi-14: #9ae0e6;
   --ansi-15: #ffffff;
-  --code-keyword: #0d6b57;
-  --code-string: #2f6f4e;
-  --code-number: #8a5a12;
-  --code-title: #2f5f9e;
-  --code-builtin: #7a4b8a;
-  --code-attr: #8a5a12;
-  --code-comment: #5d675f;
+  --code-keyword: #2d5a34;
+  --code-string: #005f49;
+  --code-number: #7a4300;
+  --code-title: #164f96;
+  --code-builtin: #6a3a86;
+  --code-attr: #7a4300;
+  --code-comment: #50594c;
   --shadow: 0 1px 2px rgba(20, 24, 21, 0.04), 0 10px 30px rgba(20, 24, 21, 0.06);
-  --font-display: "Bricolage Grotesque", "Instrument Sans", sans-serif;
-  --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Instrument Sans", "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "Bricolage Grotesque", "Atkinson Hyperlegible Next", "PingFang TC", "Noto Sans TC", sans-serif;
+  --font-body: "Atkinson Hyperlegible Next", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* A terminal borrows box drawings from the system font. JetBrains Mono has the same character width. */
+  --font-terminal: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0c100e;
-    --surface: #111612;
-    --surface-2: #181d19;
-    --surface-3: #202620;
-    --ink: #e9ede8;
-    --muted: #a0a9a2;
-    --faint: #737d75;
-    --line: #252d27;
-    --line-strong: #333d36;
-    --accent: #7bd2b6;
-    --accent-ink: #0a1a14;
-    --accent-soft: #172a23;
-    --accent-line: #2a4c3f;
-    --user-bg: #1a211c;
-    --user-ink: #e6eae5;
-    --warn: #e2a45c;
-    --warn-soft: #2b2115;
-    --danger: #ec8a82;
-    --session-working: #65ca85;
-    --session-ready: #77b3ef;
-    --session-interrupted: #bf98df;
-  --claude: #d9a67f;
-  --claude-soft: #2b211a;
-  --codex: #9bc2cb;
-  --codex-soft: #1c282b;
-  --codex-accent: #8fe3ec;
-  --md-link: #7aa2f7;
-  --md-strong: #f7768e;
-  --md-code: #9ece6a;
-  --md-heading: #e0af68;
-  --code-keyword: #7bd2b6;
-  --code-string: #9fe0b8;
-  --code-number: #f0d48a;
-  --code-title: #a4c6f0;
-  --code-builtin: #dbb8ee;
-  --code-attr: #e2c06a;
-  --code-comment: #a0a9a2;
+    --bg: #171a16;
+    --side: #11140f;
+    --side-current: #2b3527;
+    --surface: #20241e;
+    --surface-2: #282d25;
+    --surface-3: #363d32;
+    --ink: #eceee7;
+    --muted: #b0b7a9;
+    --faint: #a2aa9b;
+    --line: #343a30;
+    --line-strong: #535c4d;
+    --accent: #a9cf93;
+    --accent-ink: #18230f;
+    --accent-soft: #2d3b27;
+    --accent-line: #4b6340;
+    --user-bg: #3d5732;
+    --user-ink: #f3f8ee;
+    --warn: #f0c05a;
+    --warn-soft: #3a2f14;
+    --danger: #ff8c98;
+    --session-working: #4fcfa9;
+    --session-ready: #8bbcf0;
+    --session-interrupted: #cba6ea;
+  --claude: #eb9c80;
+  --claude-soft: #3a261d;
+  --codex: #b3c6bb;
+  --codex-soft: #27332c;
+  --codex-accent: #a9cf93;
+  --md-link: #9cc4ff;
+  --md-strong: #eceee7;
+  --md-code: #a9cf93;
+  --md-heading: #a9cf93;
+  --code-keyword: #a9cf93;
+  --code-string: #8fe0be;
+  --code-number: #f0c05a;
+  --code-title: #9cc4ff;
+  --code-builtin: #d9b8f0;
+  --code-attr: #f0c05a;
+  --code-comment: #a2aa9b;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 36px rgba(0, 0, 0, 0.3);
   color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --bg: #0c100e;
-  --surface: #111612;
-  --surface-2: #181d19;
-  --surface-3: #202620;
-  --ink: #e9ede8;
-  --muted: #a0a9a2;
-  --faint: #737d75;
-  --line: #252d27;
-  --line-strong: #333d36;
-  --accent: #7bd2b6;
-  --accent-ink: #0a1a14;
-  --accent-soft: #172a23;
-  --accent-line: #2a4c3f;
-  --user-bg: #1a211c;
-  --user-ink: #e6eae5;
-  --warn: #e2a45c;
-  --warn-soft: #2b2115;
-  --danger: #ec8a82;
-  --session-working: #65ca85;
-  --session-ready: #77b3ef;
-  --session-interrupted: #bf98df;
-  --claude: #d9a67f;
-  --claude-soft: #2b211a;
-  --codex: #9bc2cb;
-  --codex-soft: #1c282b;
-  --codex-accent: #8fe3ec;
-  --md-link: #7aa2f7;
-  --md-strong: #f7768e;
-  --md-code: #9ece6a;
-  --md-heading: #e0af68;
-  --code-keyword: #7bd2b6;
-  --code-string: #9fe0b8;
-  --code-number: #f0d48a;
-  --code-title: #a4c6f0;
-  --code-builtin: #dbb8ee;
-  --code-attr: #e2c06a;
-  --code-comment: #a0a9a2;
+  --bg: #171a16;
+  --side: #11140f;
+  --side-current: #2b3527;
+  --surface: #20241e;
+  --surface-2: #282d25;
+  --surface-3: #363d32;
+  --ink: #eceee7;
+  --muted: #b0b7a9;
+  --faint: #a2aa9b;
+  --line: #343a30;
+  --line-strong: #535c4d;
+  --accent: #a9cf93;
+  --accent-ink: #18230f;
+  --accent-soft: #2d3b27;
+  --accent-line: #4b6340;
+  --user-bg: #3d5732;
+  --user-ink: #f3f8ee;
+  --warn: #f0c05a;
+  --warn-soft: #3a2f14;
+  --danger: #ff8c98;
+  --session-working: #4fcfa9;
+  --session-ready: #8bbcf0;
+  --session-interrupted: #cba6ea;
+  --claude: #eb9c80;
+  --claude-soft: #3a261d;
+  --codex: #b3c6bb;
+  --codex-soft: #27332c;
+  --codex-accent: #a9cf93;
+  --md-link: #9cc4ff;
+  --md-strong: #eceee7;
+  --md-code: #a9cf93;
+  --md-heading: #a9cf93;
+  --code-keyword: #a9cf93;
+  --code-string: #8fe0be;
+  --code-number: #f0c05a;
+  --code-title: #9cc4ff;
+  --code-builtin: #d9b8f0;
+  --code-attr: #f0c05a;
+  --code-comment: #a2aa9b;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 36px rgba(0, 0, 0, 0.3);
   color-scheme: dark;
 }
@@ -187,7 +205,7 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-body);
-  font-size: 14px;
+  font-size: 15px;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -271,7 +289,7 @@ body::-webkit-scrollbar,
   min-width: 0;
   min-height: 0;
   border-right: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--side);
 }
 
 .sidebar-inner {
@@ -361,7 +379,7 @@ body::-webkit-scrollbar,
   border-radius: 8px;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: 9px;
+  font-size: 12.5px;
   font-weight: 600;
   line-height: 15px;
   text-align: center;
@@ -401,7 +419,7 @@ body::-webkit-scrollbar,
   border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 13px;
   text-align: left;
 }
 
@@ -461,13 +479,13 @@ body::-webkit-scrollbar,
 }
 
 .threads-fade.top::before {
-  background: linear-gradient(to bottom, var(--surface), transparent);
+  background: linear-gradient(to bottom, var(--side), transparent);
   -webkit-mask-image: linear-gradient(to bottom, #000, transparent);
   mask-image: linear-gradient(to bottom, #000, transparent);
 }
 
 .threads-fade.bottom::before {
-  background: linear-gradient(to top, var(--surface), transparent);
+  background: linear-gradient(to top, var(--side), transparent);
   -webkit-mask-image: linear-gradient(to top, #000, transparent);
   mask-image: linear-gradient(to top, #000, transparent);
 }
@@ -507,7 +525,7 @@ body::-webkit-scrollbar,
 .group-label {
   padding: 12px 9px 4px;
   color: var(--faint);
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -515,7 +533,7 @@ body::-webkit-scrollbar,
   margin: 10px 3px 5px;
   border-radius: 9px;
   background: color-mix(in srgb, var(--warn) 7%, transparent);
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--ink);
 }
 
@@ -537,7 +555,7 @@ body::-webkit-scrollbar,
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
 }
 .offline-badge::after {
@@ -551,7 +569,7 @@ body::-webkit-scrollbar,
 .host-offline[open] .offline-badge::after { transform: translateY(1px) rotate(225deg); }
 .offline-description, .host-offline p {
   grid-column: 1 / -1;
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.45;
   color: var(--muted);
 }
@@ -565,7 +583,7 @@ body::-webkit-scrollbar,
   gap: 8px;
   padding: 8px 12px 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .spinner {
@@ -609,19 +627,19 @@ body::-webkit-scrollbar,
 }
 
 .thread[aria-current="true"] {
-  background: var(--accent-soft);
+  background: var(--side-current);
 }
 
 .dot {
   display: block;
-  width: 6px;
-  height: 6px;
-  margin-top: 5px;
+  width: 7px;
+  height: 7px;
+  margin-top: 8px;
   border-radius: 50%;
   background: var(--faint);
 }
 
-/* A 24 px target around the 6 px dot, clear of the title beside it. */
+/* A 25 px target around the 7 px dot, clear of the title beside it. */
 .thread .dot.attention { position: relative; cursor: pointer; }
 .thread .dot.attention::after { content: ""; position: absolute; inset: -9px; }
 
@@ -640,7 +658,7 @@ body::-webkit-scrollbar,
   display: block;
   overflow: hidden;
   color: var(--ink);
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -654,7 +672,7 @@ body::-webkit-scrollbar,
   overflow: hidden;
   margin-top: 2px;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -671,7 +689,7 @@ body::-webkit-scrollbar,
   padding: 0 4px;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 12.5px;
   line-height: 1.5;
 }
 
@@ -679,7 +697,7 @@ body::-webkit-scrollbar,
   padding-top: 1px;
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12.5px;
 }
 
 .side-foot {
@@ -691,7 +709,7 @@ body::-webkit-scrollbar,
   border-top: 1px solid var(--line);
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12.5px;
 }
 
 .side-foot span {
@@ -795,7 +813,7 @@ body::-webkit-scrollbar,
   overflow: hidden;
   margin-top: 3px;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -898,7 +916,7 @@ body::-webkit-scrollbar,
   margin-right: 3px;
   border-radius: 999px;
   padding: 4px 9px;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -1059,7 +1077,7 @@ body::-webkit-scrollbar,
   margin: 14px auto 0;
   padding-inline-start: 40px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .working-indicator::before {
@@ -1105,7 +1123,7 @@ body::-webkit-scrollbar,
   gap: 8px;
   padding: 9px 12px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.45;
 }
 
@@ -1126,9 +1144,9 @@ body::-webkit-scrollbar,
   padding: 9px 12px;
   max-height: 40vh;
   overflow: auto;
-  background: #0f1411;
-  color: #d7ddd8;
-  font: 11.5px/1.5 var(--font-mono);
+  background: var(--screen);
+  color: var(--screen-ink);
+  font: 13px/1.5 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1146,7 +1164,7 @@ body::-webkit-scrollbar,
   background: var(--user-bg);
   color: var(--user-ink);
   padding: 11px 15px;
-  font-size: 15.5px;
+  font-size: 17px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -1240,7 +1258,7 @@ body::-webkit-scrollbar,
   background: transparent;
   color: var(--accent);
   padding: 0;
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -1270,7 +1288,7 @@ body::-webkit-scrollbar,
   background: var(--accent-soft);
   color: var(--accent);
   font-family: var(--font-display);
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 700;
   line-height: 1;
 }
@@ -1301,7 +1319,7 @@ body::-webkit-scrollbar,
   gap: 4px;
   flex: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 1.4;
 }
@@ -1339,21 +1357,21 @@ body::-webkit-scrollbar,
   gap: 7px;
   margin-bottom: 6px;
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 600;
 }
 
 .who time {
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12.5px;
   font-weight: 400;
 }
 
 .prose {
   color: var(--ink);
-  font-size: 16.5px;
-  line-height: 1.75;
+  font-size: 17px;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 
@@ -1362,7 +1380,7 @@ body::-webkit-scrollbar,
 .prose > ol,
 .prose > .md-h,
 .prose > hr {
-  max-width: 48rem;
+  max-width: 36rem;
 }
 
 .prose p {
@@ -1413,7 +1431,7 @@ body::-webkit-scrollbar,
   border-radius: 5px;
   background: var(--surface-2);
   padding: 1.5px 5px;
-  font: 13px var(--font-mono);
+  font: 14.5px var(--font-mono);
 }
 
 .prose a {
@@ -1476,7 +1494,7 @@ body::-webkit-scrollbar,
   gap: 7px;
   padding: 3px 0;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 13px;
   list-style: none;
   cursor: pointer;
   user-select: none;
@@ -1515,7 +1533,7 @@ body::-webkit-scrollbar,
   padding: 7px 0;
   border-bottom: 1px solid var(--line);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .tool-row:last-child {
@@ -1540,7 +1558,7 @@ body::-webkit-scrollbar,
 .tool-state {
   flex: none;
   color: var(--faint);
-  font-size: 9.5px;
+  font-size: 12.5px;
 }
 
 .tool-output {
@@ -1549,9 +1567,9 @@ body::-webkit-scrollbar,
   max-height: 40vh;
   overflow: auto;
   border-radius: 6px;
-  background: #0f1411;
-  color: #d7ddd8;
-  font: 11.5px/1.5 var(--font-mono);
+  background: var(--screen);
+  color: var(--screen-ink);
+  font: 13px/1.5 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1580,7 +1598,7 @@ body::-webkit-scrollbar,
   table-layout: auto;
   border-collapse: collapse;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.5;
 }
 
@@ -1588,7 +1606,7 @@ body::-webkit-scrollbar,
   padding: 7px 9px;
   border-bottom: 1px solid var(--line-strong);
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 500;
   text-align: left;
   vertical-align: bottom;
@@ -1620,7 +1638,7 @@ body::-webkit-scrollbar,
   width: 32px;
   height: 32px;
   border-radius: 10px;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .welcome h2 {
@@ -1635,7 +1653,7 @@ body::-webkit-scrollbar,
   max-width: 36ch;
   margin: 0 auto;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 1.55;
 }
 
@@ -1711,7 +1729,7 @@ body::-webkit-scrollbar,
   display: block;
   padding: 2px 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.3;
   text-align: center;
 }
@@ -1746,7 +1764,7 @@ body::-webkit-scrollbar,
   display: flex;
   gap: 5px;
   align-items: center;
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 600;
 }
 .paste-review svg {
@@ -1763,8 +1781,8 @@ body::-webkit-scrollbar,
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.paste-excerpt { font: 12px/1.4 var(--font-mono); }
-.paste-review small { color: var(--muted); font-size: 11px; }
+.paste-excerpt { font: 13.5px/1.4 var(--font-mono); }
+.paste-review small { color: var(--muted); font-size: 13px; }
 #image-dialog {
   width: 100%;
   height: 100%;
@@ -1794,7 +1812,7 @@ body::-webkit-scrollbar,
 }
 #image-dialog .icon-btn:hover { background: rgb(255 255 255 / 12%); border-color: transparent; }
 #image-dialog .icon-btn svg { width: 21px; height: 21px; }
-#image-details { margin-right: auto; padding-left: 8px; color: #c5cdc8; font-size: 12px; }
+#image-details { margin-right: auto; padding-left: 8px; color: #c5cdc8; font-size: 13.5px; }
 @media (max-width: 380px) {
   #image-navigation:not([hidden]) + #image-details {
     flex: 1;
@@ -1834,14 +1852,14 @@ body::-webkit-scrollbar,
 #paste-dialog::backdrop { background: rgb(10 18 14 / 40%); }
 #paste-content {
   margin: 0;
-  font: 13px/1.6 var(--font-mono);
+  font: 14.5px/1.6 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 4;
   overscroll-behavior: contain;
 }
 #paste-dialog .dialog-foot { justify-content: space-between; }
-#paste-dialog .btn { min-height: 36px; font-size: 13px; }
+#paste-dialog .btn { min-height: 36px; font-size: 14.5px; }
 .composer.over { background: var(--accent-soft); }
 .composer.over,
 .composer:focus-within {
@@ -1857,7 +1875,7 @@ body::-webkit-scrollbar,
   outline: none;
   background: transparent;
   color: var(--ink);
-  font-size: 15.5px;
+  font-size: 17px;
   line-height: 1.5;
   padding: 4px 0;
   resize: none;
@@ -1907,7 +1925,7 @@ body::-webkit-scrollbar,
   max-width: min(100%, 64rem);
   margin: 6px auto 0;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 #composer-state {
@@ -2005,7 +2023,7 @@ body::-webkit-scrollbar,
   .mark {
     width: 24px;
     height: 24px;
-    font-size: 11px;
+    font-size: 13px;
   }
 
   .composer-wrap {
@@ -2150,7 +2168,7 @@ body::-webkit-scrollbar,
   background: color-mix(in srgb, var(--warn) 10%, transparent);
   color: var(--warn);
   padding: 8px 9px;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -2176,7 +2194,7 @@ body::-webkit-scrollbar,
   background: color-mix(in srgb, var(--danger) 9%, transparent);
   color: var(--danger);
   padding: 8px 10px;
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.45;
 }
 
@@ -2184,7 +2202,7 @@ body::-webkit-scrollbar,
   margin: 1em 0;
   overflow: hidden;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--surface);
 }
 
 .code-head {
@@ -2194,7 +2212,7 @@ body::-webkit-scrollbar,
   gap: 8px;
   padding: 4px 6px 4px 14px;
   border-bottom: 1px solid var(--line);
-  font: 11px/1.4 var(--font-mono);
+  font: 13px/1.4 var(--font-mono);
 }
 
 .code-lang {
@@ -2223,8 +2241,13 @@ body::-webkit-scrollbar,
   padding: 12px 14px;
   overflow-x: auto;
   color: var(--ink);
-  font: 13px/1.6 var(--font-mono);
+  font: 14.5px/1.6 var(--font-mono);
   white-space: pre;
+}
+
+/* A browser gives code its own typeface, so it does not take the one of the block. */
+.code-block code {
+  font: inherit;
 }
 
 .md-h {
@@ -2244,12 +2267,12 @@ body::-webkit-scrollbar,
 }
 
 .md-h2 {
-  font-size: 18px;
+  font-size: 20px;
 }
 
 .md-h3 {
   color: var(--ink);
-  font-size: 16.5px;
+  font-size: 18px;
 }
 
 .dialog {
@@ -2395,7 +2418,7 @@ body::-webkit-scrollbar,
   flex: none;
   min-height: 30px;
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .screen-tools button[aria-pressed="true"] {
@@ -2450,7 +2473,7 @@ body::-webkit-scrollbar,
 .dialog-note {
   margin: 0 0 10px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.45;
 }
 
@@ -2463,7 +2486,7 @@ body::-webkit-scrollbar,
   background: color-mix(in srgb, var(--warn) 12%, transparent);
   color: var(--warn);
   padding: 9px 10px;
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.45;
 }
 
@@ -2485,9 +2508,9 @@ body::-webkit-scrollbar,
   max-height: 48vh;
   overflow: auto;
   border-radius: 8px;
-  background: #0f1411;
-  color: #d7ddd8;
-  font-family: var(--font-mono);
+  background: var(--screen);
+  color: var(--screen-ink);
+  font-family: var(--font-terminal);
   font-size: var(--screen-font, 12px);
   line-height: 1.6;
   tab-size: 4;
@@ -2557,7 +2580,7 @@ body::-webkit-scrollbar,
   border-radius: 8px;
   background: transparent;
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13.5px;
   padding: 7px 11px;
 }
 
@@ -2602,7 +2625,7 @@ body::-webkit-scrollbar,
   gap: 7px;
   margin-bottom: 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .connect-status .dot {
@@ -2612,7 +2635,7 @@ body::-webkit-scrollbar,
 .connect-clients {
   margin: -4px 0 10px;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.45;
 }
 
@@ -2625,7 +2648,7 @@ body::-webkit-scrollbar,
   display: block;
   margin-bottom: 8px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -2639,7 +2662,7 @@ body::-webkit-scrollbar,
   flex: 1;
   min-width: 0;
   color: var(--ink);
-  font: 11px/1.5 var(--font-mono);
+  font: 13px/1.5 var(--font-mono);
   overflow-wrap: anywhere;
 }
 
@@ -2670,7 +2693,7 @@ body::-webkit-scrollbar,
   border-radius: 6px;
   background: var(--surface-2);
   color: var(--ink);
-  font: 11px/1.5 var(--font-mono);
+  font: 13px/1.5 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -2691,7 +2714,7 @@ body::-webkit-scrollbar,
 .device-summary {
   margin: 0 0 4px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .device-list {
@@ -2705,7 +2728,7 @@ body::-webkit-scrollbar,
   gap: 8px;
   padding: 7px 0;
   border-bottom: 1px solid var(--line);
-  font: 11px var(--font-mono);
+  font: 13px var(--font-mono);
 }
 
 .device:last-child {
@@ -2741,7 +2764,7 @@ body::-webkit-scrollbar,
   background: color-mix(in srgb, var(--warn) 10%, transparent);
   color: var(--muted);
   padding: 9px 10px;
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.5;
 }
 
@@ -2764,7 +2787,7 @@ body::-webkit-scrollbar,
   background: color-mix(in srgb, var(--danger) 9%, transparent);
   color: var(--danger);
   padding: 8px 10px;
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.45;
 }
 
@@ -2784,7 +2807,7 @@ body::-webkit-scrollbar,
   color: var(--ink);
   box-shadow: var(--shadow);
   padding: 9px 13px;
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.4;
 }
 
@@ -2840,7 +2863,7 @@ body::-webkit-scrollbar,
   gap: 7px;
   padding: 8px 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
   list-style: none;
 }
@@ -2859,7 +2882,7 @@ body::-webkit-scrollbar,
   background: var(--accent-soft);
   color: var(--accent);
   font-family: var(--font-display);
-  font-size: 9px;
+  font-size: 12.5px;
   font-weight: 700;
 }
 
@@ -2870,13 +2893,13 @@ body::-webkit-scrollbar,
 
 .teammate-type {
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12.5px;
 }
 
 .teammate-summary {
   margin: 0 0 6px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.45;
 }
 
@@ -2888,7 +2911,7 @@ body::-webkit-scrollbar,
   border-radius: 6px;
   background: var(--surface);
   color: var(--muted);
-  font: 11px/1.5 var(--font-mono);
+  font: 13px/1.5 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -2961,7 +2984,7 @@ body::-webkit-scrollbar,
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14.5px;
 }
 
 .panel-tabs button[aria-selected="true"] {
@@ -3025,7 +3048,7 @@ body::-webkit-scrollbar,
   margin: 3px 0 0;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 13px;
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3042,7 +3065,7 @@ body::-webkit-scrollbar,
   margin: 0;
   padding: 14px 16px max(24px, env(safe-area-inset-bottom, 0px));
   color: var(--ink);
-  font: 12.5px/1.65 var(--font-mono);
+  font: 14px/1.65 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -3320,7 +3343,7 @@ body::-webkit-scrollbar,
   overflow: hidden;
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3330,7 +3353,7 @@ body::-webkit-scrollbar,
   overflow: hidden;
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3338,7 +3361,7 @@ body::-webkit-scrollbar,
 .files-empty {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 14px;
 }
 
 .task-list {
@@ -3358,7 +3381,7 @@ body::-webkit-scrollbar,
 .task-section-head h3 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 650;
   letter-spacing: -0.01em;
 }
@@ -3366,13 +3389,13 @@ body::-webkit-scrollbar,
 .task-count {
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12.5px;
 }
 
 .task-empty {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .task-item {
@@ -3413,7 +3436,7 @@ body::-webkit-scrollbar,
   flex: none;
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -3423,7 +3446,7 @@ body::-webkit-scrollbar,
   overflow: hidden;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3431,7 +3454,7 @@ body::-webkit-scrollbar,
 .task-state {
   flex: none;
   color: var(--faint);
-  font-size: 9.5px;
+  font-size: 12.5px;
 }
 
 .task-state.running {
@@ -3450,13 +3473,13 @@ body::-webkit-scrollbar,
   padding: 0 8px;
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12.5px;
 }
 
 .task-prompt {
   margin: 2px 8px 0;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
@@ -3468,7 +3491,7 @@ body::-webkit-scrollbar,
   background: var(--surface-2);
   padding: 10px;
   color: var(--ink);
-  font: 11px/1.55 var(--font-mono);
+  font: 13px/1.55 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -3488,7 +3511,7 @@ body::-webkit-scrollbar,
   background: var(--surface);
   padding: 7px 14px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13.5px;
   cursor: pointer;
 }
 
@@ -3516,7 +3539,7 @@ body::-webkit-scrollbar,
   gap: 7px;
   padding: 3px 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
   list-style: none;
 }
@@ -3538,13 +3561,13 @@ body::-webkit-scrollbar,
 .usage {
   padding: 6px 8px;
   border-top: 1px solid var(--line);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .usage-host {
   margin: 4px 2px 1px;
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12.5px;
 }
 
 .usage-host.failed {
@@ -3554,7 +3577,7 @@ body::-webkit-scrollbar,
 .usage-error {
   margin: 0 2px 4px;
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12.5px;
   line-height: 1.35;
 }
 
@@ -3601,7 +3624,7 @@ body::-webkit-scrollbar,
   grid-column: span 2;
   overflow: hidden;
   color: var(--warn);
-  font-size: 10px;
+  font-size: 12.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3612,7 +3635,7 @@ body::-webkit-scrollbar,
   gap: 2px;
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12.5px;
 }
 
 .meter.wide {
@@ -3664,7 +3687,7 @@ body::-webkit-scrollbar,
 .usage-detail .note,
 .usage-detail .read {
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12.5px;
 }
 
 /* One line under the bar. A narrow drawer cuts it with an ellipsis. */
