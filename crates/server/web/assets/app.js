@@ -2,7 +2,7 @@ import { releasePreview } from "./image-viewer.js";
 import { attachmentDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 import { startUsage } from "./usage.js";
-import { peek } from "./troll.js";
+import { face, gamePad, peek } from "./troll.js";
 
 const DOT_LABEL = {
   working: "Working", attention: "Unread reply", ready: "Ready", failed: "Failed",
@@ -450,14 +450,15 @@ const settingsDialog = $("#settings-dialog");
 const configErrorEl = $("#config-error");
 const titleEl = $("#title");
 const metaEl = $("#meta");
+const headMark = $("#head-mark");
 const hostEl = $("#host");
-const headMetaEl = $("#head-meta");
 const jumpUserBtn = $("#jump-user");
 const jumpUserText = $("#jump-user-text");
 const statusEl = $("#status");
 const chatEl = $("#chat");
 const chatInner = $("#chat-inner");
 const workingIndicator = $("#working-indicator");
+workingIndicator.prepend(gamePad());
 const msgRail = $("#msg-rail");
 const historyMore = $("#history-more");
 const historyBtn = $("#history-btn");
@@ -713,7 +714,7 @@ function itemsHtml(messages) {
 }
 
 function assistantArticleHtml(runtime, firstSeq, time, body) {
-  return `<article class="turn assistant" data-runtime="${runtime}" data-seq="${firstSeq}"><div class="mark ${runtime}" aria-hidden="true">${runtimeIcon(runtime)}</div><div class="assistant-body"><div class="who">${runtimeLabel(runtime)}<time>${time}</time></div>${body}</div></article>`;
+  return `<article class="turn assistant" data-runtime="${runtime}" data-seq="${firstSeq}"><div class="assistant-body"><div class="who"><span class="sr-only">${runtimeLabel(runtime)}</span><time>${time}</time></div>${body}</div></article>`;
 }
 
 function renderTurn(turn, runtime) {
@@ -924,7 +925,8 @@ function renderChat() {
   const session = state.selected;
   if (!session) {
     chatInner.innerHTML =
-      '<div class="welcome"><div class="mark" aria-hidden="true">&gt;</div><h2>Choose a session</h2><p>Start Claude Code or Codex in tmux on this computer or an SSH machine.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
+      '<div class="welcome"><h2>Choose a session</h2><p>Start Claude Code or Codex in tmux on this computer or an SSH machine.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
+    chatInner.firstElementChild.prepend(face("asleep"));
     ui.chatStructure = "";
     ui.chatToolState = "";
     ui.railSignature = "";
@@ -1011,7 +1013,8 @@ function renderChat() {
   if (!html && hostOffline(session)) {
     html = `<div class="welcome"><h2>${escapeHtml(session.host)} is offline</h2><p>No messages are cached for this session. They’ll load when the machine reconnects.</p></div>`;
   }
-  chatInner.innerHTML = html || `<div class="welcome"><div class="mark" aria-hidden="true">&gt;</div><h2>No messages yet</h2><p>Write to the agent below. Its reply will appear here.</p></div>`;
+  chatInner.innerHTML = html || `<div class="welcome"><h2>No messages yet</h2><p>Write to the agent below. Its reply will appear here.</p></div>`;
+  chatInner.querySelector(".welcome")?.prepend(face(hostOffline(session) ? "stuck" : "awake"));
   highlightCodeBlocks();
   syncMessageRail();
   for (const details of chatInner.querySelectorAll("details[data-key]")) {
@@ -1098,11 +1101,9 @@ function updateJumpUser() {
   jumpTurn = turn;
   if (!turn) {
     jumpUserBtn.hidden = true;
-    headMetaEl.classList.remove("jump-active");
     return;
   }
   jumpUserBtn.hidden = false;
-  headMetaEl.classList.add("jump-active");
   const seq = `${state.selected.id}:${turn.dataset.seq || ""}`;
   if (jumpUserBtn.dataset.seq === seq) return;
   jumpUserBtn.dataset.seq = seq;
@@ -1506,12 +1507,7 @@ function renderHeader() {
   const needsInput = !unavailable && sameSelection(session) && needsTerminalInput(session);
   toolsToggle.disabled = !session || unavailable;
   if (toolsToggle.disabled && toolsPopover.matches(":popover-open")) toolsPopover.hidePopover();
-  screenButton.classList.toggle("prompt-action", needsInput);
-  const screenLabel = screenButton.querySelector(".tool-label");
-  const label = needsInput ? "Needs you" : "Terminal";
-  if (screenLabel.textContent !== label) screenLabel.textContent = label;
-  screenButton.title = needsInput ? "Needs you: open terminal prompt" : "Terminal";
-  screenButton.setAttribute("aria-label", screenButton.title);
+  headMark.hidden = !session;
   if (!session) {
     titleEl.textContent = "No session selected";
     metaEl.textContent = "Claude Code and Codex sessions in tmux appear here.";
@@ -1526,8 +1522,13 @@ function renderHeader() {
 
   titleEl.textContent = session.title || "(untitled)";
   const runtime = session.runtime || "claude";
-  const place = projectName(session.cwd) || session.profile || "session";
-  metaEl.innerHTML = `<span class="runtime ${runtime}">${runtimeIcon(runtime)}<span>${runtimeLabel(runtime)}</span></span><span class="meta-rest"> / ${escapeHtml(place)}${session.profile && session.profile !== place ? ` / ${escapeHtml(session.profile)}` : ""}</span>`;
+  const place = placeOf(session);
+  const profile = session.profile && session.profile !== place ? `, ${session.profile}` : "";
+  const machine = groupOf(session) === "Local" ? "" : `, on ${session.host}`;
+  metaEl.textContent = `${runtimeLabel(runtime)} in ${place}${profile}${machine}`;
+  headMark.className = `mark ${runtime}`;
+  if (headMark.dataset.runtime !== runtime) headMark.innerHTML = runtimeIcon(runtime);
+  headMark.dataset.runtime = runtime;
 
   const dot = dotState(session);
   const showStatus = !unavailable && !needsInput && dot !== "working" && dot !== "ready";
@@ -1553,8 +1554,8 @@ function renderComposer() {
   if (unavailable) composerEl.placeholder = `${session.host} is offline. This session is read-only.`;
   else if (!session) composerEl.placeholder = "Choose a session to write.";
   else if (terminalOffline) composerEl.placeholder = "Reconnecting...";
-  else if (prompt) composerEl.placeholder = "Open Terminal to answer the prompt.";
-  else composerEl.placeholder = "Message the agent...";
+  else if (prompt) composerEl.placeholder = "Open Terminal to answer.";
+  else composerEl.placeholder = `Tell ${runtimeLabel(session.runtime)} what to do`;
   // Opening the tray on a short phone screen shouldn't hide the last caption.
   const follow = attachmentTray.hidden && attachments.count() && nearBottom();
   attachments.render();
@@ -1563,18 +1564,14 @@ function renderComposer() {
     || attachments.busy() || ui.sending;
   composerState.textContent = terminalOffline
     ? "Reconnecting..."
-    : prompt
-      ? "Needs you. Open Terminal."
-      : composerEl.readOnly
-        ? "Sending..."
-        : "";
+    : composerEl.readOnly
+      ? "Sending..."
+      : "";
   const hint = $("#composer-hint-text");
   if (hint) {
     hint.textContent = unavailable
       ? "You can send messages when the machine reconnects."
-      : prompt
-        ? "Open Terminal to answer the prompt."
-        : "Enter to send. Shift+Enter for a new line.";
+      : "Enter to send. Shift+Enter for a new line.";
   }
 }
 
@@ -2721,6 +2718,9 @@ function terminalReadingOffset(previousLines, scrollTop) {
   return matches.length === 1 ? scrollTop + (matches[0] - first) * height : scrollTop;
 }
 
+/** A pane that is not full ends in empty rows. They push a short prompt out of a small view. */
+const trimScreen = (text) => text.replace(/(?:\s|\x1b\[[0-9;]*m)+$/, "");
+
 function showTerminal(view, data) {
   const follow = view.text === null || screenText.scrollHeight - screenText.scrollTop - screenText.clientHeight < 2;
   const { scrollTop, scrollLeft } = screenText;
@@ -2741,7 +2741,7 @@ function showTerminal(view, data) {
   if (view.text !== data.text) {
     const previousLines = follow ? null : screenText.textContent.split("\n");
     view.text = data.text;
-    screenText.innerHTML = ansiHtml(view.text || "(empty)");
+    screenText.innerHTML = ansiHtml(trimScreen(view.text) || "(empty)");
     screenText.scrollLeft = scrollLeft;
     screenText.scrollTop = follow ? screenText.scrollHeight : terminalReadingOffset(previousLines, scrollTop);
   }
