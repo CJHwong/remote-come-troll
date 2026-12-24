@@ -27,7 +27,7 @@ async (page) => {
   const row = (tab, id) => tab.locator(`.thread[data-session="${id}"]`);
   const title = (tab) => tab.locator(".dock-head span").textContent();
   async function choose(tab, id) {
-    if ((await tab.locator("#menu-btn").isVisible()) && !(await tab.locator(".app.menu-open").count())) {
+    if (!(await row(tab, id).isVisible())) {
       await tab.locator("#menu-btn").click();
     }
     await row(tab, id).click();
@@ -146,19 +146,45 @@ async (page) => {
 
   async function checkFoldable() {
     const { tab, close } = await open(FOLDABLE, true);
-    expect(!(await tab.locator("#menu-btn").isVisible()), "an open foldable hides its list behind a button");
     await choose(tab, "needle");
     const list = await tab.locator(".sidebar").boundingBox();
     const chat = await tab.locator(".chat").boundingBox();
     expect(list.x === 0 && list.width > 200 && chat.x >= list.width - 1, "the list is not beside the conversation");
+    const button = tab.locator("#menu-btn");
+    await button.click();
+    await tab.locator(".sidebar").waitFor({ state: "hidden" });
+    await tab.waitForTimeout(300);
+    const wide = await tab.locator(".chat").boundingBox();
+    expect(wide.x === 0 && wide.width === FOLDABLE.width, `the conversation did not take the room: ${JSON.stringify(wide)}`);
+    expect((await button.getAttribute("aria-expanded")) === "false", "the button does not say that the list is hidden");
+    // Folded, it is a phone, and the hidden list opens as its first page.
+    await tab.setViewportSize(PHONE);
+    await button.click();
+    await tab.waitForTimeout(350);
+    const drawer = await tab.locator(".sidebar").boundingBox();
+    expect(drawer.x === 0 && drawer.width === PHONE.width, `the folded list is ${JSON.stringify(drawer)}`);
+    await row(tab, "needle").click();
+    await tab.setViewportSize(FOLDABLE);
+    await tab.reload();
+    await tab.locator(".chat .turn").first().waitFor();
+    expect(!(await tab.locator(".sidebar").isVisible()), "the hidden list came back");
+    await button.click();
+    await tab.locator(".sidebar").waitFor();
     await close();
     // The keyboard makes the page shorter, not the screen.
     const typing = await open({ width: 720, height: 420 }, true, "light", FOLDABLE);
-    expect(!(await typing.tab.locator("#menu-btn").isVisible()), "the keyboard changed the layout");
+    expect(await typing.tab.locator(".sidebar").isVisible(), "the keyboard changed the layout");
     await typing.close();
     const side = await open({ width: 844, height: 390 }, true);
-    expect(await side.tab.locator("#menu-btn").isVisible(), "a phone on its side lost its list button");
+    expect(!(await side.tab.locator(".app.menu-open").count()) && !(await side.tab.locator(".sidebar").isVisible()), "a phone on its side has no drawer");
     await side.close();
+    const tablet = await open({ width: 1200, height: 900 }, true);
+    await tablet.tab.locator("#tools-toggle").click();
+    await tablet.tab.locator('[data-tool="files"]').click();
+    await tablet.tab.waitForTimeout(300);
+    const parts = await Promise.all([".sidebar", ".main", ".file-panel"].map((part) => tablet.tab.locator(part).boundingBox()));
+    expect(parts.every((part) => part.y === 0 && part.height === 900), `the tablet columns broke: ${JSON.stringify(parts)}`);
+    await tablet.close();
   }
 
   async function checkSheet() {
@@ -289,7 +315,7 @@ async (page) => {
       const problems = await tab.evaluate(inspect, touch);
       found.push(...problems.map((problem) => `${viewport.width} ${scheme} ${view}: ${problem}`));
     };
-    if ((await tab.locator("#menu-btn").isVisible()) && !(await tab.locator(".app.menu-open").count())) await tab.locator("#menu-btn").click();
+    if (!(await tab.locator(".sidebar").isVisible())) await tab.locator("#menu-btn").click();
     await look("list");
     await choose(tab, "needle");
     await look("conversation");

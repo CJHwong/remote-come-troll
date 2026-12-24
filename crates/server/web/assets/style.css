@@ -291,8 +291,9 @@ body::-webkit-scrollbar,
 }
 
 .app {
+  --list: clamp(240px, 30vw, 292px);
   display: grid;
-  grid-template-columns: clamp(240px, 30vw, 292px) minmax(0, 1fr);
+  grid-template-columns: var(--list) minmax(0, 1fr);
   height: 100%;
   height: 100dvh;
   min-height: 0;
@@ -2977,7 +2978,7 @@ a:active {
 /* An open foldable: a narrow list, so a long title takes a second line. */
 @media (min-width: 600px) and (max-width: 839px) {
   .app {
-    grid-template-columns: 252px minmax(0, 1fr);
+    --list: 252px;
   }
 
   .brand {
@@ -3000,6 +3001,39 @@ a:active {
     overflow-wrap: anywhere;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+  }
+}
+
+/* A touch screen with room for both: the button beside the title hides the list. The
+   columns change at once, and app.js slides the conversation over the difference. */
+@media (min-width: 600px) and (min-device-height: 501px) and (pointer: coarse) {
+  .menu-btn {
+    display: inline-grid;
+  }
+
+  .app:not(.list-closed) .menu-btn.waiting::after {
+    display: none;
+  }
+
+  /* Only after a press, so a hidden list does not slide away on each start. */
+  .app.list-moves .sidebar {
+    transition: transform 0.24s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s;
+  }
+
+  .app.list-closed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app.list-closed .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: var(--list);
+    visibility: hidden;
+    transform: translateX(-100%);
+  }
+
+  .app.list-moves.list-closed .sidebar {
+    transition-delay: 0s, 0.24s;
   }
 }
 
@@ -4178,11 +4212,11 @@ a:active {
 
 @media (min-width: 1100px) {
   .app.file-open {
-    grid-template-columns: clamp(240px, 30vw, 292px) minmax(0, 1fr) clamp(360px, 34vw, 520px);
+    grid-template-columns: var(--list) minmax(0, 1fr) clamp(360px, 34vw, 520px);
   }
 
   @media (pointer: coarse) {
-    .app.file-open {
+    .app.file-open.list-closed {
       grid-template-columns: minmax(0, 1fr) clamp(360px, 34vw, 520px);
     }
   }
