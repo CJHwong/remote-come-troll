@@ -2,6 +2,7 @@ import { releasePreview } from "./image-viewer.js";
 import { attachmentDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 import { startUsage } from "./usage.js";
+import { peek } from "./troll.js";
 
 const DOT_LABEL = {
   working: "Working", attention: "Unread reply", ready: "Ready", failed: "Failed",
@@ -439,8 +440,13 @@ const groupOf = (session) => (session.host && session.host !== "Local" ? session
 const app = $("#app");
 const mainEl = $(".main");
 const threadsEl = $("#threads");
-const threadsFadeTop = $("#threads-fade-top");
-const threadsFadeBottom = $("#threads-fade-bottom");
+const threadsScroll = $("#threads-scroll");
+const lightAbove = $("#light-above");
+const lightBelow = $("#light-below");
+const brandEl = $("#brand");
+const usageEl = $("#usage");
+const findInput = $("#find");
+const settingsDialog = $("#settings-dialog");
 const configErrorEl = $("#config-error");
 const titleEl = $("#title");
 const metaEl = $("#meta");
@@ -470,6 +476,7 @@ if (phoneView) {
   document.documentElement.classList.add("phone-app");
 }
 const drawerLayout = window.matchMedia("(max-width: 599px), (pointer: coarse)");
+const phoneLayout = window.matchMedia("(max-width: 599px)");
 const backdrop = $("#backdrop");
 const screenDialog = $("#screen-dialog");
 const screenText = $("#screen-text");
@@ -1317,21 +1324,128 @@ function offlineGroup(host, cached, expanded) {
   return notice;
 }
 
+/* The light at an edge of the list. It grows over the first rows that scroll past the
+   edge, and it turns yellow when one of the hidden sessions needs you. */
+const LIGHT_GROWS_OVER = 56;
+
+function showLight(light, hidden, asks) {
+  light.style.opacity = Math.min(1, Math.max(0, hidden / LIGHT_GROWS_OVER));
+  light.classList.toggle("resting", hidden < 1);
+  light.classList.toggle("asks", asks);
+}
+
 function updateThreadScroll() {
-  const max = threadsEl.scrollHeight - threadsEl.clientHeight;
-  threadsFadeTop.hidden = threadsEl.scrollTop <= 4;
-  threadsFadeBottom.hidden = max <= 4 || threadsEl.scrollTop >= max - 4;
+  const view = threadsScroll.getBoundingClientRect();
+  const middles = [...threadsEl.querySelectorAll(".thread.asks")].map((row) => {
+    const box = row.getBoundingClientRect();
+    return (box.top + box.bottom) / 2;
+  });
+  const below = threadsScroll.scrollHeight - threadsScroll.clientHeight - threadsScroll.scrollTop;
+  showLight(lightAbove, threadsScroll.scrollTop, middles.some((middle) => middle < view.top));
+  showLight(lightBelow, below, middles.some((middle) => middle > view.bottom));
+}
+
+let threadScrollFrame = 0;
+function scheduleThreadScroll() {
+  threadScrollFrame ||= requestAnimationFrame(() => {
+    threadScrollFrame = 0;
+    updateThreadScroll();
+  });
+}
+
+const asksYou = (session) => needsTerminalInput(session) && !hostOffline(session);
+const placeOf = (session) => projectName(session.cwd) || session.profile || "session";
+
+function matchesSearch(session, words) {
+  const text = [session.title, placeOf(session), groupOf(session), runtimeLabel(session.runtime)].join(" ");
+  return words.every((word) => text.toLowerCase().includes(word));
+}
+
+function threadLine(session, offline) {
+  const place = placeOf(session);
+  if (offline || (dotState(session) === "ready" && !asksYou(session))) return place;
+  const where = groupOf(session) === "Local" || !asksYou(session) ? place : `${place}, on ${session.host}`;
+  return `${stateLabel(session)} in ${where}`;
+}
+
+function threadMark(session, offline) {
+  const mark = el("span", `mark ${session.runtime || "claude"}`);
+  mark.setAttribute("aria-hidden", "true");
+  mark.innerHTML = runtimeIcon(session.runtime);
+  const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
+  if (dot.classList.contains("attention")) dot.title = "Clear the unread status";
+  mark.append(dot);
+  return { mark, dot };
+}
+
+function threadRow(session, offline) {
+  const button = el("button", "thread");
+  button.type = "button";
+  button.dataset.session = session.id;
+  button.dataset.host = session.host || "";
+  const title = session.title || "(untitled)";
+  const description = offline ? "Saved session. Machine offline" : stateLabel(session);
+  button.classList.toggle("cached", offline);
+  button.classList.toggle("asks", asksYou(session));
+  button.title = [title, description, offline ? "" : session.statusDetail].filter(Boolean).join(". ");
+  button.setAttribute("aria-label", `${title}. ${runtimeLabel(session.runtime)}. ${description}.`);
+  button.setAttribute("aria-current", String(sameSelection(session)));
+  const { mark, dot } = threadMark(session, offline);
+  // The row is one button, so the dot is a pointer shortcut inside it. A keyboard
+  // clears the row when it opens the session.
+  button.addEventListener("click", (event) => {
+    acknowledgeSession(session.id, session.host);
+    const clears = dot.classList.contains("attention") && event.target === dot;
+    if (!clears) selectSession(session.id, session.host);
+  });
+  const main = el("span", "thread-main");
+  main.append(el("span", "thread-title", title), el("span", "thread-meta", threadLine(session, offline)));
+  button.append(mark, main, el("span", "thread-time", relativeTime(session.updatedAt)));
+  return button;
+}
+
+function loadingRow() {
+  const row = el("div", "thread-loading");
+  row.append(el("span", "spinner"), el("span", "", "Loading sessions..."));
+  return row;
+}
+
+function machineGroup(group, sessions, expanded) {
+  const rows = sessions.filter((session) => groupOf(session) === group);
+  if (Object.hasOwn(state.remoteErrors, group) && group !== "Local") {
+    return [offlineGroup(group, rows.length, expanded.has(group)), ...rows.map((session) => threadRow(session, true))];
+  }
+  const loading = group !== "Local" && (state.remoteLoading || []).includes(group);
+  if (rows.length) return [el("div", "group-label", group), ...rows.map((session) => threadRow(session, false))];
+  return loading ? [el("div", "group-label", group), loadingRow()] : [];
+}
+
+function showSelectedThread() {
+  if (ui.selectedThreadId === selectionKey()) return;
+  for (const button of threadsEl.querySelectorAll(".thread[data-session]")) {
+    const rowKey = sessionKey(button.dataset.session, button.dataset.host);
+    button.setAttribute("aria-current", String(rowKey === selectionKey()));
+  }
+  ui.selectedThreadId = selectionKey();
+}
+
+/** On a phone the troll sits on the list. He sleeps while no agent needs you. */
+function renderPorch() {
+  const mood = state.sessions.some(asksYou) ? "awake" : "asleep";
+  const troll = brandEl.querySelector(".peek");
+  if (troll?.dataset.mood === mood) return;
+  troll?.remove();
+  brandEl.append(peek(mood));
 }
 
 function renderThreads() {
-  const visible = state.sessions;
-  const loadingHosts = (state.remoteLoading || []).filter((host) => host !== "Local");
-
-  const offlineHosts = Object.keys(state.remoteErrors).filter((host) => host !== "Local");
+  const words = findInput.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  $("#menu-btn").classList.toggle("waiting", state.sessions.some((session) => asksYou(session) && !sameSelection(session)));
   const signature = JSON.stringify([
+    words,
     state.remoteErrors,
     state.remoteLoading,
-    visible.map((session) => [
+    state.sessions.map((session) => [
       session.id,
       session.host,
       session.title,
@@ -1344,94 +1458,35 @@ function renderThreads() {
     ]),
   ]);
   if (signature === ui.sessionsSignature) {
-    if (ui.selectedThreadId !== selectionKey()) {
-      for (const button of threadsEl.querySelectorAll(".thread[data-session]")) {
-        const rowKey = sessionKey(button.dataset.session, button.dataset.host);
-        button.setAttribute("aria-current", String(rowKey === selectionKey()));
-      }
-      ui.selectedThreadId = selectionKey();
-    }
+    showSelectedThread();
     return;
   }
   ui.sessionsSignature = signature;
   ui.selectedThreadId = selectionKey();
+  renderPorch();
 
+  const found = state.sessions.filter((session) => matchesSearch(session, words));
+  const asking = found.filter(asksYou);
+  const rest = found.filter((session) => !asksYou(session));
+  const hosts = [
+    ...rest.map(groupOf),
+    ...(words.length ? [] : [...(state.remoteLoading || []), ...Object.keys(state.remoteErrors)]),
+  ];
+  const remote = [...new Set(hosts)].filter((host) => host !== "Local").sort((a, b) => a.localeCompare(b));
   const expanded = new Set(Array.from(threadsEl.querySelectorAll(".host-offline[open]"), (item) => item.dataset.host));
-  threadsEl.replaceChildren();
-  const remoteGroups = [
-    ...new Set([
-      ...visible
-        .filter((session) => groupOf(session) !== "Local")
-        .map((session) => groupOf(session)),
-      ...loadingHosts,
-      ...offlineHosts,
-    ]),
-  ].sort((a, b) => a.localeCompare(b));
-  for (const group of ["Local", ...remoteGroups]) {
-    const rows = visible.filter((session) => groupOf(session) === group);
-    const loading = loadingHosts.includes(group);
-    const offline = offlineHosts.includes(group);
-    if (!rows.length && !loading && !offline) continue;
-    if (offline) {
-      threadsEl.appendChild(offlineGroup(group, rows.length, expanded.has(group)));
-      if (!rows.length) continue;
-    } else {
-      threadsEl.appendChild(el("div", "group-label", group));
-    }
-    if (!rows.length) {
-      const row = el("div", "thread-loading");
-      row.append(el("span", "spinner"), el("span", "", "Loading sessions..."));
-      threadsEl.appendChild(row);
-      continue;
-    }
+  const rows = [
+    ...asking.map((session) => threadRow(session, false)),
+    ...["Local", ...remote].flatMap((group) => machineGroup(group, rest, expanded)),
+  ];
+  const nothing = words.length ? "No one by that name lives under this bridge." : "No tmux sessions.";
+  threadsEl.replaceChildren(...(rows.length ? rows : [el("p", "threads-empty", nothing)]));
+  updateThreadScroll();
+}
 
-    for (const session of rows) {
-      const button = el("button", "thread");
-      button.type = "button";
-      button.dataset.session = session.id;
-      button.dataset.host = session.host || "";
-      const description = offline ? "Saved session. Machine offline" : stateLabel(session);
-      button.classList.toggle("cached", offline);
-      button.title = [session.title || "(untitled)", description, offline ? "" : session.statusDetail].filter(Boolean).join(". ");
-      button.setAttribute(
-        "aria-label",
-        `${session.title || "(untitled)"}. ${runtimeLabel(session.runtime)}. ${description}.`,
-      );
-      button.setAttribute("aria-current", String(sameSelection(session)));
-      const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
-      dot.setAttribute("aria-hidden", "true");
-      const unreadDot = dot.classList.contains("attention");
-      if (unreadDot) dot.title = "Clear the unread status";
-      // The row is one button, so the dot is a pointer shortcut inside it. A keyboard
-      // clears the row when it opens the session.
-      button.addEventListener("click", (event) => {
-        acknowledgeSession(session.id, session.host);
-        if (!unreadDot || event.target !== dot) selectSession(session.id, session.host);
-      });
-
-      const main = el("span", "thread-main");
-      main.appendChild(el("span", "thread-title", session.title || "(untitled)"));
-
-      const meta = el("span", "thread-meta");
-      const runtime = el("span", `runtime ${session.runtime || "claude"}`);
-      runtime.innerHTML = `${runtimeIcon(session.runtime)}<span>${runtimeLabel(session.runtime)}</span>`;
-      meta.append(
-        runtime,
-        document.createTextNode(` / ${projectName(session.cwd) || session.profile || "session"}`),
-      );
-      main.appendChild(meta);
-
-      const time = el("span", "thread-time", relativeTime(session.updatedAt));
-      button.append(dot, main, time);
-      threadsEl.appendChild(button);
-    }
-  }
-
-  if (!visible.length && !loadingHosts.length && !offlineHosts.length) {
-    threadsEl.appendChild(
-      el("div", "group-label", "No tmux sessions."),
-    );
-  }
+/** On a phone the plan usage is the end of the list, so the rows get the height. */
+function placeUsage() {
+  if (phoneLayout.matches) threadsScroll.append(usageEl);
+  else $("#threads-wrap").after(usageEl);
   updateThreadScroll();
 }
 
@@ -3714,12 +3769,62 @@ function applyTheme() {
   if (stored === "light" || stored === "dark") document.documentElement.dataset.theme = stored;
 }
 
-function toggleTheme() {
-  const current = document.documentElement.dataset.theme;
-  const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const next = current ? (current === "dark" ? "light" : "dark") : systemDark ? "light" : "dark";
-  document.documentElement.dataset.theme = next;
-  storage.set("rct-theme", next);
+function themeChoice() {
+  const stored = storage.get("rct-theme");
+  return stored === "light" || stored === "dark" ? stored : "system";
+}
+
+function setTheme(choice) {
+  if (choice === "system") {
+    delete document.documentElement.dataset.theme;
+    storage.remove("rct-theme");
+  } else {
+    document.documentElement.dataset.theme = choice;
+    storage.set("rct-theme", choice);
+  }
+  renderSettings();
+}
+
+function renderSettings() {
+  for (const button of settingsDialog.querySelectorAll("[data-theme-choice]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.themeChoice === themeChoice()));
+  }
+}
+
+function bindSettings() {
+  for (const button of document.querySelectorAll(".settings-btn")) {
+    button.addEventListener("click", () => {
+      renderSettings();
+      settingsDialog.showModal();
+    });
+  }
+  settingsDialog.addEventListener("click", (event) => {
+    const choice = event.target.closest("[data-theme-choice]");
+    if (choice) setTheme(choice.dataset.themeChoice);
+    else if (event.target === settingsDialog || event.target.id === "settings-done") settingsDialog.close();
+  });
+}
+
+function bindFind() {
+  const mac = /Mac/.test(navigator.platform);
+  $("#find-key").textContent = mac ? "⌘K" : "Ctrl K";
+  findInput.addEventListener("input", renderThreads);
+  findInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !findInput.value) return;
+    event.stopPropagation();
+    event.preventDefault();
+    findInput.value = "";
+    renderThreads();
+  });
+  document.addEventListener("keydown", (event) => {
+    const pressed = event.key.toLowerCase() === "k" && (mac ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey;
+    // The terminal takes Ctrl+K for itself, and an open dialog keeps the focus.
+    if (!pressed || event.target.id === "terminal-input" || document.querySelector("dialog[open], .dialog:not([hidden])")) return;
+    event.preventDefault();
+    openMenu();
+    findInput.focus();
+    findInput.select();
+  });
 }
 
 function openMenu() {
@@ -3746,7 +3851,12 @@ function bind() {
     ui.selectedHost = storage.get("rct.selectedHost") || "";
   }
 
-  threadsEl.addEventListener("scroll", updateThreadScroll, { passive: true });
+  threadsScroll.addEventListener("scroll", scheduleThreadScroll, { passive: true });
+  new ResizeObserver(scheduleThreadScroll).observe(threadsScroll);
+  phoneLayout.addEventListener("change", placeUsage);
+  placeUsage();
+  bindFind();
+  bindSettings();
   composerEl.addEventListener("input", () => {
     draftEdited();
     resizeComposer();
@@ -3891,10 +4001,8 @@ function bind() {
   window.addEventListener("resize", () => {
     ui.railSignature = "";
     syncMessageRail();
-    updateThreadScroll();
     updateJumpUser();
   });
-  $("#theme-btn").addEventListener("click", toggleTheme);
   $("#menu-btn").addEventListener("click", openMenu);
   backdrop.addEventListener("click", closeMenu);
   fileClose.addEventListener("click", () => closePanel());
@@ -3957,7 +4065,7 @@ function bind() {
     node.addEventListener("click", () => closeDialog(node.getAttribute("data-close")));
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !dismissOverlay() && panelRoute) backWithinPanel();
+    if (event.key === "Escape" && !document.querySelector("dialog[open]") && !dismissOverlay() && panelRoute) backWithinPanel();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) pauseTerminal();
