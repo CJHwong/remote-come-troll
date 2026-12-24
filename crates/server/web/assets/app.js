@@ -2,6 +2,7 @@ import { releasePreview } from "./image-viewer.js";
 import { attachmentDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 import { startUsage } from "./usage.js";
+import { questionPanel } from "./question.js";
 import { face, gamePad, peek } from "./troll.js";
 
 const DOT_LABEL = {
@@ -1544,17 +1545,77 @@ function renderHeader() {
   screenButton.disabled = unavailable;
 }
 
+async function sessionRequest(session, action, body, timeoutMs) {
+  const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(timeoutMs),
+    body: JSON.stringify({ ...body, expectedHost: session.host, expectedPaneId: session.paneId }),
+  });
+  const reply = await response.json().catch(() => null);
+  return { response, reply };
+}
+
+const question = questionPanel($("#question"), {
+  agentName: (session) => runtimeLabel(session.runtime),
+  offline: () => terminalOffline,
+  newId: () => newRequestId(),
+  openTerminal: () => showPanel({ view: "terminal" }, $("#screen-btn")),
+  report: (message) => toast(message, "negative"),
+  screenHtml: (text) => ansiHtml(trimScreen(text)),
+  async readScreen(session, signal) {
+    const query = new URLSearchParams({ host: session.host, expectedPaneId: session.paneId });
+    const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}/screen?${query}`, { cache: "no-store", signal });
+    const data = await response.json();
+    if (!response.ok || typeof data.text !== "string") throw new Error(data.error || "Could not read the terminal.");
+    return trimScreen(data.text);
+  },
+  async sendKey(session, key) {
+    const unconfirmed = "Input delivery is unconfirmed. Check the terminal before typing again.";
+    const { response, reply } = await sessionRequest(session, "keys", { key }, 15000).catch(() => {
+      throw new Error(unconfirmed);
+    });
+    if (!response.ok || reply?.ok !== true) throw new Error(reply?.error || unconfirmed);
+  },
+  async sendAnswer(session, answer) {
+    try {
+      const { response, reply } = await sessionRequest(session, "answer", answer, 45000);
+      if (response.ok && reply?.ok === true) return { ok: true };
+      const uncertain = !reply?.error || ["unconfirmed", "in_progress"].includes(reply.code);
+      return { ok: false, uncertain, message: reply?.error };
+    } catch {
+      return { ok: false, uncertain: true };
+    }
+  },
+});
+
+function renderQuestion(session) {
+  mainEl.classList.toggle("asks", Boolean(session));
+  question.update(session);
+}
+
+/** A growing question panel covers no text: the conversation moves up with it. */
+function followQuestion() {
+  let height = 0;
+  new ResizeObserver(([entry]) => {
+    const grown = entry.contentRect.height - height;
+    height = entry.contentRect.height;
+    if (grown > 0 && !ui.anchorUser) chatEl.scrollTop += grown;
+  }).observe($("#question"));
+}
+
 function renderComposer() {
   const session = state.selected;
   const selected = sameSelection(session);
   const unavailable = selected && hostOffline(session);
   const prompt = selected && !unavailable && needsTerminalInput(session);
+  renderQuestion(prompt ? session : null);
   composerEl.disabled = !selected || unavailable || prompt || terminalOffline;
   composerEl.readOnly = Boolean(ui.sending && ui.sending === selectionKey());
   if (unavailable) composerEl.placeholder = `${session.host} is offline. This session is read-only.`;
   else if (!session) composerEl.placeholder = "Choose a session to write.";
   else if (terminalOffline) composerEl.placeholder = "Reconnecting...";
-  else if (prompt) composerEl.placeholder = "Open Terminal to answer.";
+  else if (prompt) composerEl.placeholder = `${runtimeLabel(session.runtime)} needs you`;
   else composerEl.placeholder = `Tell ${runtimeLabel(session.runtime)} what to do`;
   // Opening the tray on a short phone screen shouldn't hide the last caption.
   const follow = attachmentTray.hidden && attachments.count() && nearBottom();
@@ -3855,6 +3916,7 @@ function bind() {
   new ResizeObserver(scheduleThreadScroll).observe(threadsScroll);
   phoneLayout.addEventListener("change", placeUsage);
   placeUsage();
+  followQuestion();
   bindFind();
   bindSettings();
   composerEl.addEventListener("input", () => {

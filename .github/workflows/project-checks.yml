@@ -108,6 +108,7 @@ jobs:
           python3 tests/phone-auth-probe.py target/debug/rc-troll
           python3 tests/status-clear-probe.py target/debug/rc-troll
           python3 tests/usage-panel-probe.py target/debug/rc-troll
+          python3 tests/console-probe.py target/debug/rc-troll
       # The connect panel needs the pipe binary. Pairing codes and their countdown run
       # against the real server and pipe, not a mocked stream.
       - name: Exercise the connect panel and the pairing code rules
