@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Remote Come Troll</title>
   <link rel="icon" href="/static/favicon.svg?v=113" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=138">
+  <link rel="stylesheet" href="/static/style.css?v=140">
   <script src="/static/theme.js?v=113"></script>
 </head>
 <body>
@@ -80,16 +80,12 @@
           <svg class="menu-lines" viewBox="0 0 20 20"><path d="M3 6h14M3 10h14M3 14h14"/></svg>
           <svg class="menu-back" viewBox="0 0 20 20"><path d="M12.5 4l-6 6 6 6"/></svg>
         </button>
+        <span class="mark" id="head-mark" aria-hidden="true"></span>
         <div class="head">
           <h1 id="title">No session selected</h1>
           <p id="config-error" class="host-errors" role="alert" hidden></p>
           <div class="head-meta" id="head-meta">
             <span id="meta">Claude Code and Codex sessions in tmux appear here.</span><span class="host-chip" id="host" hidden></span>
-            <button class="jump-user" id="jump-user" type="button" aria-label="Jump to your message" title="Jump to your message" hidden>
-              <span class="jump-user-label">You</span>
-              <span class="jump-user-text" id="jump-user-text"></span>
-              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V6M6 10l4-4 4 4"/></svg>
-            </button>
           </div>
         </div>
         <div class="head-actions" role="group" aria-label="Session tools">
@@ -120,12 +116,17 @@
       </header>
 
       <div class="chat-wrap">
+        <button class="jump-user" id="jump-user" type="button" aria-label="Jump to your message" title="Jump to your message" hidden>
+          <span class="jump-user-label">You</span>
+          <span class="jump-user-text" id="jump-user-text"></span>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V6M6 10l4-4 4 4"/></svg>
+        </button>
         <div class="chat" id="chat">
           <div class="history-more" id="history-more" hidden>
             <button class="btn history-btn" id="history-btn" type="button">Load earlier messages</button>
           </div>
           <div class="chat-inner" id="chat-inner"></div>
-          <div class="working-indicator" id="working-indicator" role="status" hidden>Working…</div>
+          <div class="working-indicator" id="working-indicator" role="status" hidden><span>Working…</span></div>
         </div>
         <nav class="msg-rail" id="msg-rail" aria-label="Your messages" hidden></nav>
       </div>
@@ -328,6 +329,6 @@
   </div>
 
   <script src="/static/highlight.min.js?v=113"></script>
-  <script type="module" src="/static/app.js?v=137"></script>
+  <script type="module" src="/static/app.js?v=139"></script>
 </body>
 </html>
