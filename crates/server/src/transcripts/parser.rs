@@ -1,4 +1,5 @@
 use super::tools;
+use crate::question::Open;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -285,6 +286,8 @@ pub struct Timeline {
     queued: HashMap<String, VecDeque<i64>>,
     queued_total: usize,
     pending_bash: Option<i64>,
+    /// The question the agent waits on. Its result, or a new message, closes it.
+    pub question: Option<Open>,
     stamp: i64,
 }
 impl Timeline {
@@ -303,6 +306,7 @@ impl Timeline {
             queued: Default::default(),
             queued_total: 0,
             pending_bash: None,
+            question: None,
             stamp: 0,
         }
     }
@@ -426,6 +430,9 @@ impl Timeline {
         self.messages.back_mut().expect("just appended")
     }
     fn tool(&mut self, id: &str, name: &str, input: &Value, ts: &Value) {
+        if let Some(open) = Open::read(id, name, input) {
+            self.question = Some(open);
+        }
         let value = tools::make(id, if name.is_empty() { "tool" } else { name }, input);
         let seq = self.next;
         self.emit("assistant", "tool", "", ts)["tool"] = value.clone();
@@ -458,6 +465,7 @@ impl Timeline {
         }
     }
     fn finish(&mut self, id: &str, failed: bool, text: &str) {
+        self.question.take_if(|open| open.id == id);
         let Some((seq, mut tool)) = self.pending.remove(id) else {
             return;
         };
@@ -695,12 +703,22 @@ impl Timeline {
         if text.trim().is_empty() && urls.is_empty() {
             return;
         }
+        // An interrupted question gets no result. The next message shows it is over.
+        self.question = None;
         let msg = self.emit("user", "text", text, ts);
         if !urls.is_empty() {
             msg["images"] = json!(urls);
         }
     }
     fn codex_record(&mut self, rec: &Value) {
+        if rec["type"] == "event_msg"
+            && matches!(
+                str_at(&rec["payload"], "type"),
+                "turn_aborted" | "task_complete"
+            )
+        {
+            self.question = None;
+        }
         if rec["type"] != "response_item" {
             return;
         }
@@ -782,7 +800,7 @@ impl Timeline {
             .offsets
             .get(&first)
             .is_some_and(|b| b.offset > 0 || b.ordinal > 0);
-        json!({"messages":messages,"toolUpdates":updates,"reset":reset,"nextSeq":latest,"earliestSeq":first,"hasEarlier":earlier,"title":self.title})
+        json!({"messages":messages,"toolUpdates":updates,"reset":reset,"nextSeq":latest,"earliestSeq":first,"hasEarlier":earlier,"title":self.title,"question":self.question.as_ref().map(Open::public)})
     }
 }
 
@@ -817,6 +835,51 @@ mod tests {
             "out\nmore\nerr"
         );
         assert_eq!(clean_user_text("plain message"), "plain message");
+    }
+
+    #[test]
+    fn a_question_is_open_until_its_result_a_new_message_or_the_end_of_the_turn() {
+        let input = json!({"questions":[{"question":"Which one?","header":"Pick","options":[{"label":"One","description":""}]}]});
+        let claude = |role: &str, content| json!({"type":role,"timestamp":"t","message":{"role":role,"content":content}});
+        let ask = claude(
+            "assistant",
+            json!([{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":input}]),
+        );
+        let result = |id: &str| {
+            claude(
+                "user",
+                json!([{"type":"tool_result","tool_use_id":id,"content":"ok"}]),
+            )
+        };
+        let stopped = claude(
+            "user",
+            json!([{"type":"text","text":"[Request interrupted by user for tool use]"}]),
+        );
+        let other = claude("assistant", json!([{"type":"text","text":"Meanwhile"}]));
+        let codex = |kind: &str, payload| json!({"type":kind,"timestamp":"t","payload":payload});
+        let call = codex(
+            "response_item",
+            json!({"type":"function_call","call_id":"q1","name":"request_user_input","arguments":input.to_string()}),
+        );
+        let output = codex(
+            "response_item",
+            json!({"type":"function_call_output","call_id":"q1","output":"{}"}),
+        );
+        let aborted = codex("event_msg", json!({"type":"turn_aborted"}));
+        for (is_codex, ask, next, open) in [
+            (false, &ask, &other, true),
+            (false, &ask, &result("q0"), true),
+            (false, &ask, &result("q1"), false),
+            (false, &ask, &stopped, false),
+            (true, &call, &output, false),
+            (true, &call, &aborted, false),
+        ] {
+            let mut timeline = Timeline::new(is_codex, String::new());
+            timeline.feed(format!("{ask}\n").as_bytes(), 0);
+            assert_eq!(timeline.snapshot(0, 0)["question"]["id"], "q1");
+            timeline.feed(format!("{next}\n").as_bytes(), 0);
+            assert_eq!(timeline.question.is_some(), open, "after {next}");
+        }
     }
 
     #[test]

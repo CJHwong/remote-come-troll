@@ -4,7 +4,9 @@ use crate::{
     connect::Connect,
     discovery::{Discovery, Lookup, Session, select_row},
     error::{ApiError, Result},
-    files, images, terminal,
+    files, images,
+    question::Answer,
+    terminal,
     transcripts::Store,
 };
 use axum::{
@@ -166,7 +168,7 @@ impl App {
         v
     }
     async fn selected(&self, s: &Session, after: i64, since: i64, config: &Config) -> Value {
-        let mut v = json!({"id":s.session_id,"runtime":s.runtime,"title":s.title,"status":s.status,"statusDetail":s.status_detail,"dotState":s.dot(),"needsInput":s.needs_input,"cwd":s.cwd,"paneId":s.pane_id,"tmuxTarget":s.tmux_target,"host":s.host,"hasTranscript":!s.transcript_path.is_empty(),"messages":[],"toolUpdates":[],"reset":false,"nextSeq":0,"earliestSeq":0,"titleFromTranscript":""});
+        let mut v = json!({"id":s.session_id,"runtime":s.runtime,"title":s.title,"status":s.status,"statusDetail":s.status_detail,"dotState":s.dot(),"needsInput":s.needs_input,"cwd":s.cwd,"paneId":s.pane_id,"tmuxTarget":s.tmux_target,"host":s.host,"hasTranscript":!s.transcript_path.is_empty(),"question":null,"messages":[],"toolUpdates":[],"reset":false,"nextSeq":0,"earliestSeq":0,"titleFromTranscript":""});
         let limit = if s.host == "Local" {
             0.5
         } else {
@@ -562,6 +564,35 @@ async fn session_post(
                 )
                 .await
             };
+            audit_terminal(&a, context, &action, &id, &result);
+            result?
+        }
+        "answer" => {
+            let field = |key: &str| {
+                v[key]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| ApiError::new(400, "answers", format!("{key} is required")))
+            };
+            let answers = v["answers"]
+                .as_array()
+                .and_then(|answers| answers.iter().map(Answer::read).collect())
+                .ok_or_else(|| ApiError::new(400, "answers", "answers must be a list"))?;
+            let request = terminal::AnswerRequest {
+                question: field("questionId")?,
+                request: field("requestId")?,
+                host: field("expectedHost")?,
+                pane: field("expectedPaneId")?,
+                answers,
+            };
+            let result = terminal::answer(
+                &runtime.config,
+                &runtime.discovery,
+                &a.transcripts,
+                &id,
+                request,
+            )
+            .await;
             audit_terminal(&a, context, &action, &id, &result);
             result?
         }

@@ -4,6 +4,8 @@ mod tools;
 
 use crate::{
     discovery::Session,
+    error::ApiError,
+    question::Open,
     transport::{Host, remote_path_expr},
 };
 use parser::{Boundary, Timeline};
@@ -493,6 +495,23 @@ impl Store {
         }
         self.account(s, &usage, tailer.timeline.bytes());
         Some(tailer.timeline.snapshot(after, since))
+    }
+    /// The open question as the transcript has it now, never from the cache.
+    pub async fn question(&self, s: &Session) -> Result<Option<Open>, ApiError> {
+        let unread = |_| {
+            ApiError::new(
+                502,
+                "transcript",
+                "Could not read the session's transcript.",
+            )
+        };
+        let Some((entry, usage)) = self.tailer(s) else {
+            return Ok(None);
+        };
+        let mut tailer = entry.lock().await;
+        tailer.refresh().await.map_err(unread)?;
+        self.account(s, &usage, tailer.timeline.bytes());
+        Ok(tailer.timeline.question.clone())
     }
     pub async fn earlier(&self, s: &Session, before: i64, limit: usize) -> Option<Value> {
         let (entry, usage) = self.tailer(s)?;
