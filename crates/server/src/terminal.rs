@@ -17,6 +17,9 @@ use std::{
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+mod answer;
+pub use answer::{Request as AnswerRequest, answer};
+
 const PANE_FORMAT: &str = "#{pane_id}\t#{pane_pid}\t#{pane_title}\t#{pane_current_path}\t#{session_name}:#{window_index}.#{pane_index}\t#{@window_sidebar_seen}";
 
 const PROMPT_KEYS: [&str; 10] = [
