@@ -86,15 +86,12 @@ async (page) => {
         await tab.locator("#tools-toggle").click();
         check((await tab.locator('[data-tool="tasks"]').textContent()).includes("(1)"), "Tasks count missing from the tools menu");
         await tab.locator("#tools-toggle").click();
-        // An unfolded phone is wider than 600 px but still uses a coarse
-        // pointer, so it gets the tools menu, not the icon row.
+        // An unfolded phone has room for the tools, so they need no menu.
         await tab.setViewportSize({ width: 697, height: 837 });
         await tab.waitForFunction(() =>
-          getComputedStyle(document.querySelector("#tasks-btn")).display === "none"
-          && getComputedStyle(document.querySelector("#tools-toggle")).display !== "none");
-        await tab.locator("#tools-toggle").click();
-        check((await tab.locator('[data-tool="tasks"]').textContent()).includes("(1)"), "Tasks count missing at tablet width");
-        await tab.locator("#tools-toggle").click();
+          getComputedStyle(document.querySelector("#tasks-btn")).display !== "none"
+          && getComputedStyle(document.querySelector("#tools-toggle")).display === "none");
+        check(await tab.locator("#tasks-badge").isVisible(), "Tasks count missing in the open header");
       }
       await tab.evaluate(() => window.pushStateFixture(true, true));
       await tab.waitForFunction(() => document.querySelector(".host-offline") && !document.querySelector(".thread.cached"));

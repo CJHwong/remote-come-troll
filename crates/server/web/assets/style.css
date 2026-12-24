@@ -2913,8 +2913,8 @@ a:active {
   }
 }
 
-/* Touch targets for phones and tablets. A coarse pointer gets the tools menu
-   instead of the icon row, so the counts show as menu labels, not badges. */
+/* Touch targets for phones and tablets. A phone gets the tools menu instead of the
+   row, so the counts show as menu labels, not badges. */
 @media (pointer: coarse) {
   #connect-btn {
     display: none;
@@ -3020,6 +3020,39 @@ a:active {
 
   .app.list-moves.list-closed .sidebar {
     transition-delay: 0s, 0.24s;
+  }
+
+  /* There is room for the three tools, so they need no menu. The names give way to
+     icons when the list leaves too little room for the title. */
+  .topbar {
+    container-type: inline-size;
+  }
+
+  .app .head-actions > .icon-btn {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    width: auto;
+    min-width: 44px;
+    height: 44px;
+    padding-inline: 10px;
+    color: var(--ink);
+    font-size: 15.5px;
+  }
+
+  .app .head-actions > #tools-toggle {
+    display: none;
+  }
+
+  @container (min-width: 420px) {
+    .head-actions .tool-label {
+      display: inline;
+    }
+
+    .head-actions > .icon-btn svg {
+      display: none;
+    }
   }
 }
 
