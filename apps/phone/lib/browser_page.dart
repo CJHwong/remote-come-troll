@@ -508,7 +508,7 @@ class _BrowserPageState extends State<BrowserPage> {
                 probe: () => readHealth(widget.port),
                 onHealth: _session.health,
                 restart: widget.restart,
-                reconnecting: 'Reconnecting…',
+                reconnecting: 'Reconnecting',
                 offline: 'Connection unavailable',
                 retry: 'Try again',
                 leave: 'Show options',

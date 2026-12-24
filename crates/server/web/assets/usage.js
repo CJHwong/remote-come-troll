@@ -139,7 +139,7 @@ function detail(machine, reading) {
     box.append(el("p", "problem", reading.reason || "The last read failed."));
   }
   const when = machine.readAt ? `Read at ${clock(machine.readAt / 1000)}` : "";
-  box.append(el("div", "read", machine.reading ? `${when}. Reading again…` : when));
+  box.append(el("div", "read", machine.reading ? `${when}. Reading again` : when));
   return box;
 }
 

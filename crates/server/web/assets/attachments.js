@@ -102,9 +102,17 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     if (!list.length) drafts.delete(id);
     if (item.url) releasePreview(item.url);
   }
-  function clear(id) {
-    for (const item of [...(drafts.get(id) || [])]) discard(id, item);
-    update();
+  /** Moves the items out of the draft, for a message on its way. */
+  function take(id) {
+    const list = drafts.get(id) || [];
+    drafts.delete(id);
+    return list;
+  }
+  function putBack(id, list) {
+    if (list.length) drafts.set(id, [...list, ...(drafts.get(id) || [])]);
+  }
+  function release(list) {
+    for (const item of list) if (item.url) releasePreview(item.url);
   }
   function append(item, label) {
     const id = session();
@@ -184,7 +192,7 @@ export function attachmentDrafts({ input, session, update, edited, error, format
       append(item, file.name || "image");
       const list = items();
       const label = document.createElement("span");
-      label.textContent = "Preparing…";
+      label.textContent = "Preparing";
       const tile = item.tile;
       tile.prepend(label);
       // Decode one full-resolution source at a time on mobile.
@@ -285,13 +293,13 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     attach([...event.dataTransfer.files]);
     input.focus();
   });
-  function body(payload) {
+  function body(payload, list) {
     const data = new FormData();
     for (const [name, value] of Object.entries(payload)) {
       if (name === "text") data.append(name, new Blob([value], { type: "text/plain" }), "message.txt");
       else data.append(name, value);
     }
-    for (const item of items()) {
+    for (const item of list) {
       if (item.kind === "paste") {
         // FormData expands string newlines to CRLF. A Blob preserves the paste.
         data.append("paste", new Blob([item.text], { type: "text/plain" }), "paste.txt");
@@ -301,8 +309,5 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     }
     return data;
   }
-  // The pending turn outlives the draft once tmux acknowledges delivery.
-  const pendingImages = () => items().filter(item => item.kind === "image")
-    .map(item => URL.createObjectURL(item.blob));
-  return { render, busy, clear, body, pendingImages, count: () => items().length };
+  return { render, busy, take, putBack, release, body, count: () => items().length };
 }

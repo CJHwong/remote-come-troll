@@ -3,7 +3,7 @@
   font-style: normal;
   font-weight: 400 700;
   font-display: swap;
-  src: url("/static/fonts/bricolage-grotesque-latin.woff2") format("woff2");
+  src: url("fonts/bricolage-grotesque-latin.woff2") format("woff2");
 }
 
 @font-face {
@@ -11,7 +11,7 @@
   font-style: normal;
   font-weight: 200 800;
   font-display: swap;
-  src: url("/static/fonts/atkinson-hyperlegible-next-latin.woff2") format("woff2");
+  src: url("fonts/atkinson-hyperlegible-next-latin.woff2") format("woff2");
 }
 
 @font-face {
@@ -19,7 +19,7 @@
   font-style: normal;
   font-weight: 200 800;
   font-display: swap;
-  src: url("/static/fonts/atkinson-hyperlegible-mono-latin.woff2") format("woff2");
+  src: url("fonts/atkinson-hyperlegible-mono-latin.woff2") format("woff2");
 }
 
 @font-face {
@@ -27,7 +27,7 @@
   font-style: normal;
   font-weight: 400 500;
   font-display: swap;
-  src: url("/static/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  src: url("fonts/jetbrains-mono-latin.woff2") format("woff2");
 }
 
 
@@ -299,6 +299,18 @@ body::-webkit-scrollbar,
   overflow: hidden;
 }
 
+/* The list, the conversation and the side panel are three columns of one page. They
+   share these sizes, so the lines under their headers meet. Do not give one of them its
+   own height. */
+:root {
+  --bar: 64px;
+  --bar-two: 46px;
+  --gutter: 16px;
+  --main-gutter: 20px;
+  /* The space between the edge of an icon button and its picture. */
+  --icon-inset: 7px;
+}
+
 .app {
   --list: clamp(240px, 30vw, 292px);
   display: grid;
@@ -331,10 +343,19 @@ body::-webkit-scrollbar,
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
-  padding: 11px 10px 11px 16px;
+  gap: 12px;
+  height: var(--bar);
+  padding: 0 var(--gutter);
+  border-bottom: 1px solid var(--line);
   background: var(--band);
   color: var(--band-ink);
+}
+
+/* The letters of this typeface stand high in their line. This puts a title that stands
+   alone on the middle of the icons beside it. */
+.brand-name,
+.file-head-text:has(.file-meta[hidden]) h2 {
+  padding-top: 3px;
 }
 
 .brand-name {
@@ -359,6 +380,7 @@ body::-webkit-scrollbar,
 
 .brand-actions {
   display: flex;
+  margin-right: calc(-1 * var(--icon-inset));
   align-items: center;
   gap: 2px;
 }
@@ -441,70 +463,6 @@ body::-webkit-scrollbar,
 @keyframes troll-blink {
   0%, 95%, 100% { transform: none; }
   97.5% { transform: scaleY(0.08); }
-}
-
-/* Search and settings: under the name on a desktop, at the thumb on a phone. */
-.side-tools {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 12px 10px;
-}
-
-.find {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-  height: 38px;
-  padding: 0 11px;
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: var(--surface);
-  color: var(--muted);
-}
-
-.find:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.find svg {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-width: 1.7;
-}
-
-.find input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--ink);
-  font-size: 16px;
-  appearance: none;
-}
-
-.find input::placeholder {
-  color: var(--muted);
-}
-
-.find kbd {
-  flex: none;
-  font: 13px var(--font-body);
-}
-
-.side-tools .settings-btn {
-  display: none;
 }
 
 .icon-btn {
@@ -695,7 +653,7 @@ body::-webkit-scrollbar,
 }
 
 .group-label {
-  padding: 16px 16px 5px;
+  padding: 16px var(--gutter) 5px;
   color: var(--faint);
   font-size: 14px;
   font-weight: 600;
@@ -781,12 +739,12 @@ body::-webkit-scrollbar,
 
 .thread {
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
-  column-gap: 13px;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  column-gap: 12px;
   align-items: start;
   width: 100%;
   min-height: 60px;
-  padding: 9px 16px;
+  padding: 9px var(--gutter);
   border: 0;
   background: transparent;
   text-align: left;
@@ -810,8 +768,8 @@ body::-webkit-scrollbar,
    never the only sign. */
 .thread .mark:is(.claude, .codex) {
   position: relative;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 0;
   background: none;
 }
@@ -969,13 +927,21 @@ body::-webkit-scrollbar,
 .side-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   min-height: 38px;
-  padding: 4px 12px max(4px, env(safe-area-inset-bottom, 0px)) 16px;
+  padding: 4px var(--gutter) max(4px, env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--line);
   color: var(--faint);
   font-size: 13.5px;
+}
+
+#side-state {
+  margin-right: auto;
+}
+
+.side-foot .settings-btn {
+  display: none;
+  margin-right: calc(-1 * var(--icon-inset));
 }
 
 .side-foot span {
@@ -1016,12 +982,14 @@ body::-webkit-scrollbar,
   align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 13px max(20px, env(safe-area-inset-right, 0px)) 13px 20px;
+  min-height: var(--bar);
+  padding: 7px max(var(--main-gutter), env(safe-area-inset-right, 0px)) 7px max(var(--main-gutter), env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--line);
 }
 
 .menu-btn {
   display: none;
+  margin-left: calc(-1 * var(--icon-inset));
 }
 
 .menu-btn .menu-back {
@@ -1058,9 +1026,105 @@ body::-webkit-scrollbar,
   animation: loading-scan 1s linear infinite;
 }
 
-.main.is-loading .chat {
-  opacity: 0.55;
+/* The shape of a conversation, until the first messages of a session arrive. A quick
+   answer comes before it fades in, so it never flashes. */
+.skeleton {
+  display: grid;
+  gap: 14px;
+  padding-top: 24px;
+  animation: skeleton-in 0.3s 0.15s backwards;
+}
+
+.skeleton i {
+  height: 16px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  animation: skeleton-breathe 1.6s ease-in-out infinite alternate;
+}
+
+.skeleton i:nth-child(1) { width: 52%; height: 44px; margin: 0 0 14px auto; border-radius: 13px; }
+.skeleton i:nth-child(2) { width: 88%; }
+.skeleton i:nth-child(3) { width: 94%; }
+.skeleton i:nth-child(4) { width: 61%; }
+
+@keyframes skeleton-in { from { opacity: 0; } }
+@keyframes skeleton-breathe { to { opacity: 0.5; } }
+
+/* How far a message got, below its own text. */
+.delivery {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin: 0 2px;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: right;
+}
+
+.turn.user.sending {
+  animation: turn-sent 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes turn-sent { from { opacity: 0; translate: 0 18px; } }
+
+/* A fast answer needs no word. */
+.sending .delivery {
+  animation: skeleton-in 0.2s 0.5s backwards;
+}
+
+.turn:is(.failed, .unsure) .delivery {
+  color: var(--danger);
+}
+
+.delivery .plain {
+  flex: none;
+}
+
+/* A lost connection, and its return. It lies over the conversation and moves no text. */
+.connection {
+  position: absolute;
+  z-index: 6;
+  top: 52px;
+  left: 50%;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font-size: 14px;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
   pointer-events: none;
+  translate: -50% -14px;
+  transition: opacity 0.22s, translate 0.32s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s 0.32s;
+}
+
+.connection:is([data-state="lost"], [data-state="back"]) {
+  opacity: 1;
+  visibility: visible;
+  translate: -50% 0;
+  transition-delay: 0s;
+}
+
+.connection::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.connection[data-state="lost"]::before {
+  background: var(--warn);
+  animation: skeleton-breathe 0.8s ease-in-out infinite alternate;
 }
 
 @keyframes loading-scan {
@@ -1118,8 +1182,8 @@ body::-webkit-scrollbar,
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 42px;
-  padding: 0 max(20px, calc(50% - 22rem));
+  min-height: var(--bar-two);
+  padding: 0 max(var(--main-gutter), calc(50% - 22rem));
   border: 0;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
@@ -1177,6 +1241,11 @@ body::-webkit-scrollbar,
     padding-inline: 10px;
     color: var(--ink);
     font-size: 15px;
+  }
+
+  /* The last word ends where the text below it ends. */
+  .head-actions {
+    margin-right: -11px;
   }
 
   .head-actions > .icon-btn:not(#tools-toggle) svg {
@@ -1254,7 +1323,7 @@ body::-webkit-scrollbar,
   transition: opacity 0.12s ease;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 26px max(20px, env(safe-area-inset-right, 0px)) 10px 20px;
+  padding: 26px max(var(--main-gutter), env(safe-area-inset-right, 0px)) 10px max(var(--main-gutter), env(safe-area-inset-left, 0px));
 }
 
 .msg-rail {
@@ -2386,7 +2455,7 @@ a:active {
 /* Composer */
 
 .composer-wrap {
-  padding: 10px max(20px, env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) 20px;
+  padding: 10px max(var(--main-gutter), env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) max(var(--main-gutter), env(safe-area-inset-left, 0px));
 }
 
 .composer {
@@ -2589,7 +2658,7 @@ a:active {
 .composer textarea {
   flex: 1;
   min-width: 0;
-  min-height: 24px;
+  min-height: 34px;
   max-height: 160px;
   border: 0;
   outline: none;
@@ -2648,10 +2717,6 @@ a:active {
   font-size: 13px;
 }
 
-#composer-state {
-  color: var(--accent);
-}
-
 .backdrop {
   position: fixed;
   inset: 0;
@@ -2702,10 +2767,15 @@ a:active {
 }
 
 @media (max-width: 599px) {
+  :root {
+    --bar: 60px;
+    --gutter: 18px;
+    --main-gutter: 16px;
+  }
+
   .topbar {
     flex-wrap: nowrap;
     gap: 8px;
-    padding: 9px max(16px, env(safe-area-inset-right, 0px)) 9px max(16px, env(safe-area-inset-left, 0px));
   }
 
   .head {
@@ -2716,6 +2786,7 @@ a:active {
   .head-actions {
     flex: 0 0 auto;
     justify-content: flex-end;
+    margin-right: -14px;
   }
 
   .status-pill.unknown {
@@ -2723,7 +2794,7 @@ a:active {
   }
 
   .chat {
-    padding: 18px max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px));
+    padding-block: 18px 8px;
   }
 
   .chat-inner {
@@ -2735,7 +2806,7 @@ a:active {
   }
 
   .composer-wrap {
-    padding: 8px max(12px, env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+    padding-block: 8px calc(10px + env(safe-area-inset-bottom, 0px));
   }
 
   .composer-hint {
@@ -2765,36 +2836,30 @@ a:active {
     flex: none;
     width: 150px;
     font-size: 27px;
+    padding-top: 0;
     line-height: 27px;
     white-space: normal;
   }
 
   .side-foot {
-    order: 1;
-    padding-bottom: 4px;
+    min-height: calc(52px + env(safe-area-inset-bottom, 0px));
   }
 
-  .side-tools {
-    order: 2;
-    padding: 4px 8px max(10px, env(safe-area-inset-bottom, 0px)) 12px;
-  }
-
-  .side-tools .settings-btn {
+  .side-foot .settings-btn {
+    --icon-inset: 10px;
     display: inline-grid;
-    width: 46px;
-    height: 46px;
   }
 
-  .side-tools .settings-btn svg {
-    width: 22px;
-    height: 22px;
+  .side-foot .settings-btn svg {
+    width: 20px;
+    height: 20px;
   }
 
-  .find {
-    height: 46px;
+  /* The arrow is 20 px in a button of 40. */
+  .menu-btn {
+    --icon-inset: 10px;
   }
 
-  .find kbd,
   .menu-btn .menu-lines {
     display: none;
   }
@@ -2811,7 +2876,7 @@ a:active {
 
   .thread {
     min-height: 68px;
-    padding: 11px 18px;
+    padding-block: 11px;
   }
 
   .thread-title {
@@ -2820,10 +2885,6 @@ a:active {
 
   .thread-meta {
     font-size: 15.5px;
-  }
-
-  .group-label {
-    padding-inline: 18px;
   }
 
   .thread:not(.asks) + .group-label,
@@ -2835,6 +2896,17 @@ a:active {
 @media (min-width: 600px) {
   .brand .peek {
     display: none;
+  }
+
+  /* The first name stands on the line of the "You" bar and of the panel tabs. */
+  .group-label:first-child {
+    height: var(--bar-two);
+    padding-block: 0;
+    line-height: var(--bar-two);
+  }
+
+  .thread:first-child {
+    margin-top: 8px;
   }
 }
 
@@ -2897,25 +2969,18 @@ a:active {
 
 /* Expanded: tablet landscape and desktop. Keep the full session list. */
 @media (min-width: 840px) {
-  .topbar {
-    padding-left: max(24px, env(safe-area-inset-left, 0px));
-    padding-right: max(24px, env(safe-area-inset-right, 0px));
-  }
-
-  .chat {
-    padding-left: max(24px, env(safe-area-inset-left, 0px));
-    padding-right: max(24px, env(safe-area-inset-right, 0px));
-  }
-
-  .composer-wrap {
-    padding-left: max(24px, env(safe-area-inset-left, 0px));
-    padding-right: max(24px, env(safe-area-inset-right, 0px));
+  :root {
+    --main-gutter: 24px;
   }
 }
 
 /* Touch targets for phones and tablets. A phone gets the tools menu instead of the
    row, so the counts show as menu labels, not badges. */
 @media (pointer: coarse) {
+  :root {
+    --icon-inset: 12px;
+  }
+
   #connect-btn {
     display: none;
   }
@@ -2936,7 +3001,6 @@ a:active {
     height: 44px;
   }
 
-  .find kbd,
   .choice kbd {
     display: none;
   }
@@ -2963,13 +3027,16 @@ a:active {
 
 /* An open foldable: a narrow list, so a long title takes a second line. */
 @media (min-width: 600px) and (max-width: 839px) {
+  :root {
+    --gutter: 14px;
+  }
+
   .app {
     --list: 252px;
   }
 
   .brand {
-    gap: 8px;
-    padding-left: 12px;
+    gap: 10px;
   }
 
   .brand-name {
@@ -2977,8 +3044,7 @@ a:active {
   }
 
   .thread {
-    column-gap: 11px;
-    padding-inline: 13px;
+    column-gap: 10px;
   }
 
   .thread-title {
@@ -3028,6 +3094,10 @@ a:active {
     container-type: inline-size;
   }
 
+  .app .head-actions {
+    margin-right: -14px;
+  }
+
   .app .head-actions > .icon-btn {
     display: inline-flex;
     gap: 6px;
@@ -3046,6 +3116,10 @@ a:active {
   }
 
   @container (min-width: 420px) {
+    .app .head-actions {
+      margin-right: -11px;
+    }
+
     .head-actions .tool-label {
       display: inline;
     }
@@ -3360,7 +3434,7 @@ a:active {
   flex: none;
   align-items: center;
   gap: 6px;
-  padding: 6px max(12px, env(safe-area-inset-right, 0px)) 6px max(12px, env(safe-area-inset-left, 0px));
+  padding: 6px max(var(--panel-gutter), env(safe-area-inset-right, 0px)) 6px max(var(--panel-gutter), env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
   scrollbar-width: none;
@@ -3812,34 +3886,40 @@ a:active {
   line-height: 1.45;
 }
 
+/* The same note as the connection, for an error that has no place of its own. */
 .toast-wrap {
   position: fixed;
   left: 50%;
-  bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
   z-index: 60;
-  max-width: min(480px, calc(100vw - 32px));
-  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(440px, calc(100vw - 32px));
+  opacity: 0;
+  visibility: hidden;
+  translate: -50% 14px;
+  transition: opacity 0.22s, translate 0.32s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s 0.32s;
+}
+
+.toast-wrap[data-state="shown"] {
+  opacity: 1;
+  visibility: visible;
+  translate: -50% 0;
+  transition-delay: 0s;
 }
 
 .toast {
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
   background: var(--surface);
-  color: var(--ink);
   box-shadow: var(--shadow);
-  padding: 9px 13px;
-  font-size: 13.5px;
+  color: var(--ink);
+  font-size: 14.5px;
   line-height: 1.4;
 }
 
 .toast.negative {
-  color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 30%, var(--line));
-}
-
-.toast.positive {
-  color: var(--accent);
-  border-color: var(--accent-line);
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
 }
 
 @media (max-width: 599px) {
@@ -3966,6 +4046,7 @@ a:active {
 }
 
 .file-panel {
+  --panel-gutter: 16px;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -3977,17 +4058,21 @@ a:active {
 
 .file-head {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px 12px;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--bar);
+  padding: 7px var(--panel-gutter);
   border-bottom: 1px solid var(--line);
 }
 
 .file-head-text {
   flex: 1;
   min-width: 0;
-  align-self: center;
+}
+
+#panel-back {
+  margin-left: calc(-1 * var(--icon-inset));
 }
 
 .panel-tabs {
@@ -3995,8 +4080,8 @@ a:active {
   flex: none;
   gap: 4px;
   border-bottom: 1px solid var(--line);
-  --start: max(12px, env(safe-area-inset-left));
-  --end: max(12px, env(safe-area-inset-right));
+  --start: max(var(--panel-gutter), env(safe-area-inset-left));
+  --end: max(var(--panel-gutter), env(safe-area-inset-right));
   position: relative;
   padding: 0 var(--end) 0 var(--start);
 }
@@ -4017,7 +4102,7 @@ a:active {
 
 .panel-tabs button {
   flex: 1;
-  min-height: 46px;
+  min-height: calc(var(--bar-two) - 1px);
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -4060,6 +4145,7 @@ a:active {
 
 .file-actions {
   display: flex;
+  margin-right: calc(-1 * var(--icon-inset));
   align-items: center;
   gap: 4px;
 }
@@ -4072,9 +4158,10 @@ a:active {
   overflow: hidden;
   margin: 0;
   font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 650;
   letter-spacing: -0.02em;
+  line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4085,7 +4172,7 @@ a:active {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4276,13 +4363,15 @@ a:active {
   }
 
   .file-head {
-    align-items: center;
-    padding: max(6px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left));
+    --icon-inset: 14px;
+    min-height: calc(var(--bar) + env(safe-area-inset-top, 0px));
+    padding: max(7px, env(safe-area-inset-top, 0px)) max(var(--panel-gutter), env(safe-area-inset-right, 0px)) 7px max(var(--panel-gutter), env(safe-area-inset-left, 0px));
   }
 
   /* The phone app positions its WebView below the system status bar. */
   .phone-app .file-head {
-    padding-top: 6px;
+    min-height: var(--bar);
+    padding-top: 7px;
   }
 
   #tasks-dialog .panel-content {
@@ -4367,6 +4456,8 @@ a:active {
 
 .file-list {
   display: flex;
+  /* The names line up with the title. Only the pressed shape is wider. */
+  margin-inline: -9px;
   flex-direction: column;
   gap: 2px;
 }
@@ -4419,7 +4510,7 @@ a:active {
 }
 
 .files-empty {
-  margin: 0;
+  margin: 0 9px;
   color: var(--muted);
   font-size: 14px;
 }
@@ -4619,7 +4710,7 @@ a:active {
    that reports one window draws one full-width bar, never an empty column.
    A tap expands the row in place, so a phone never covers the list. */
 .usage {
-  padding: 6px 8px;
+  padding: 6px calc(var(--gutter) - 2px);
   border-top: 1px solid var(--line);
   font-size: 13px;
 }

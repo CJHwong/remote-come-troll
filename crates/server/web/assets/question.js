@@ -236,7 +236,7 @@ export function questionPanel(root, api) {
   /* The end of the terminal, and its keys */
 
   function drawKeys() {
-    screen = el("pre", { className: "screen dock-screen", tabIndex: 0, ariaLabel: "End of the terminal", textContent: "Reading the terminal..." });
+    screen = el("pre", { className: "screen dock-screen", tabIndex: 0, ariaLabel: "End of the terminal", textContent: "Reading the terminal" });
     const keys = KEYS.map(([label, key]) => {
       const node = button("btn", () => press(key), label);
       node.ariaLabel = `Send ${key}`;
@@ -399,7 +399,7 @@ export function questionPanel(root, api) {
     mine.state = "sending";
     mine.error = "";
     root.classList.add("busy");
-    root.querySelector(".done").textContent = "Sending...";
+    root.querySelector(".done").textContent = "Sending";
     const answers = mine.answers.map((answer) => ({ picked: [...answer.picked].sort((a, b) => a - b), other: answer.other.trim() }));
     const result = await api.sendAnswer(asked, { questionId: asked.question.id, requestId: mine.request, answers });
     root.classList.remove("busy");

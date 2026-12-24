@@ -33,7 +33,7 @@ async (page) => {
   if (phase === "expired") {
     const expired = await waitForMessage("auth-expired");
     if (expired.length !== 1) throw new Error(`auth-expired posted ${expired.length} times`);
-    await page.getByText("Reconnecting…").first().waitFor({ timeout: 5000 });
+    await page.locator('#connection[data-state="lost"]').waitFor({ timeout: 5000 });
     const kept = await page.evaluate(() => {
       const composer = document.getElementById("composer");
       return composer && composer.dataset.probe === "same-node" ? composer.value : null;

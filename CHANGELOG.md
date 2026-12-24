@@ -17,11 +17,10 @@ first screen shows the old background for a moment.
   cannot confirm one.
 - A permission prompt shows the end of the terminal and its keys in place of the message
   box, so you no longer open **Terminal** first.
-- Find a session by its title, project, machine or agent.
 
 ### Changed
 
-- On a phone the session list fills the screen, with search and settings at the bottom.
+- On a phone the session list fills the screen, with settings at the bottom.
   Sessions that need you come first. The troll sleeps while no agent needs you.
 - Each row shows the agent's logo with its state on the corner, and says the state in
   words. An unread reply is now blue, because red marks a failed turn.
@@ -37,6 +36,17 @@ first screen shows the old background for a moment.
   then it fills up again. The question panel follows your finger and then settles.
 - The side panel slides in and out, and its left edge glides when you enlarge it. A new
   tab comes in from its own side, and the line below the tabs moves with it.
+- The lines under the three headers meet, and names, icons and text share one left edge.
+- A session opens at once. One you had open before shows its conversation while the news
+  loads, and a new one shows its title. The console keeps recent conversations in memory
+  only.
+- A message you send moves into the conversation at once, with a short word below it:
+  **Sending**, **Sent**, **Queued** or **Not sent** with the reason. **Edit** brings a
+  failed message back.
+- Without a connection you can still write. Only **Send** waits. A small sign says
+  **Reconnecting** after two seconds, and **Back online** when it returns.
+- A button shows its own result, such as **Copied**. Only an error opens a message.
+- The browser keeps the files of the console until a new version, so it starts faster.
 - Animations only move or fade, so they stay smooth on a slower phone.
 - A reply uses the full width of the column. The message it answers stays in a bar above.
 - Light and dark moved into **Settings**, which can also follow the system again.

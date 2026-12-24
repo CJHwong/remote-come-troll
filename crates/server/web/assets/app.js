@@ -2,6 +2,8 @@ import { releasePreview } from "./image-viewer.js";
 import { attachmentDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 import { startUsage } from "./usage.js";
+import { connection } from "./connection.js";
+import * as outbox from "./outbox.js";
 import { startCushions } from "./cushion.js";
 import * as panelMotion from "./panel-motion.js";
 import { questionPanel } from "./question.js";
@@ -71,7 +73,6 @@ const ui = {
   selectedThreadId: null,
   chatStructure: "",
   chatToolState: "",
-  toastTimer: null,
   scrollBottom: false,
   anchorUser: false,
   railTurns: [],
@@ -107,6 +108,8 @@ const ui = {
   taskLoading: new Set(),
   loadingTimer: null,
   loadingStartedAt: 0,
+  sending: new Set(),
+  confirmed: false,
 };
 
 const storage = {
@@ -448,7 +451,6 @@ const lightAbove = $("#light-above");
 const lightBelow = $("#light-below");
 const brandEl = $("#brand");
 const usageEl = $("#usage");
-const findInput = $("#find");
 const settingsDialog = $("#settings-dialog");
 const configErrorEl = $("#config-error");
 const titleEl = $("#title");
@@ -469,8 +471,8 @@ const composerEl = $("#composer");
 const attachmentTray = $("#attachments");
 const sendBtn = $("#send");
 const sideState = $("#side-state");
+const connectionEl = $("#connection");
 const sendError = $("#send-error");
-const composerState = $("#composer-state");
 const attachments = attachmentDrafts({
   input: composerEl, session: () => selectionKey(), update: renderComposer,
   edited: draftEdited, error: showSendError, formatBytes,
@@ -759,9 +761,16 @@ function turnMarker(index) {
   return `<!--t:${index}-->`;
 }
 
-function pendingTurnHtml(pending) {
-  const bubble = pending.text ? `<div class="bubble">${escapeHtml(pending.text)}</div>` : "";
-  return `<article class="turn user pending" data-seq="pending">${userImagesHtml(pending.images)}${bubble}</article>`;
+function waitingTurnHtml(entry) {
+  const bubble = entry.shown ? `<div class="bubble">${escapeHtml(entry.shown)}</div>` : "";
+  const edit = ["failed", "unsure"].includes(entry.state) ? '<button class="plain" type="button" data-edit>Edit</button>' : "";
+  return `<article class="turn user pending ${entry.state}" data-seq="pending" data-id="${entry.id}">${userImagesHtml(entry.images)}${bubble}<p class="delivery" role="status">${escapeHtml(outbox.noteOf(entry))}${edit}</p></article>`;
+}
+
+const waitingTurnsHtml = () => outbox.waiting(selectionKey()).map(waitingTurnHtml).join("");
+
+function removeWaitingTurns() {
+  for (const turn of chatInner.querySelectorAll(".turn.user.pending")) turn.remove();
 }
 
 function findTurnMarker(index) {
@@ -808,7 +817,7 @@ function replaceChatTail(startTurn, turns, runtime, openKeys, session, fingerpri
     .slice(startTurn)
     .map((turn, offset) => turnMarker(startTurn + offset) + renderTurn(turn, runtime))
     .join("");
-  chatInner.insertAdjacentHTML("beforeend", html + (ui.pending ? pendingTurnHtml(ui.pending) : ""));
+  chatInner.insertAdjacentHTML("beforeend", html + waitingTurnsHtml());
   highlightCodeBlocks();
   for (const details of chatInner.querySelectorAll("details[data-key]")) {
     if (openKeys.has(details.dataset.key)) details.open = true;
@@ -903,26 +912,35 @@ function appendNewTurns(startTurn, turns, runtime, session, fingerprints) {
     .slice(startTurn)
     .map((turn, offset) => turnMarker(startTurn + offset) + renderTurn(turn, runtime))
     .join("");
-  const pending = chatInner.querySelector(".turn.user.pending");
-  if (pending) pending.remove();
-  chatInner.insertAdjacentHTML("beforeend", html + (ui.pending ? pendingTurnHtml(ui.pending) : ""));
+  removeWaitingTurns();
+  chatInner.insertAdjacentHTML("beforeend", html + waitingTurnsHtml());
   highlightCodeBlocks();
   finishChatUpdate(session, fingerprints, turns.length);
   return true;
 }
 
 function syncPendingTurn(session) {
-  const existing = chatInner.querySelector(".turn.user.pending");
-  if (!ui.pending) {
-    if (existing) existing.remove();
-  } else if (!existing) {
-    chatInner.insertAdjacentHTML("beforeend", pendingTurnHtml(ui.pending));
-  }
+  removeWaitingTurns();
+  chatInner.insertAdjacentHTML("beforeend", waitingTurnsHtml());
+  alignAnchoredUser();
   if (sameSelection(session)) finishSessionLoading();
   syncMessageRail();
   updateMessageRail();
   updateJumpUser();
   return true;
+}
+
+/** The shape of a conversation, while the first messages of a session are on their way. */
+function showSkeleton() {
+  if (ui.renderedSessionId === null && chatInner.firstElementChild?.className === "skeleton") return;
+  chatInner.innerHTML = '<div class="skeleton" aria-label="Loading the conversation"><i></i><i></i><i></i><i></i></div>';
+  ui.chatStructure = "";
+  ui.chatToolState = "";
+  ui.renderedSessionId = null;
+  ui.renderedMessages = [];
+  ui.renderedTurnCount = 0;
+  syncMessageRail();
+  updateJumpUser();
 }
 
 function renderChat() {
@@ -942,13 +960,17 @@ function renderChat() {
     updateJumpUser();
     return;
   }
+  if (!messagesReady(session.id)) {
+    showSkeleton();
+    return;
+  }
   const sameSession = ui.renderedSessionId === session.id;
   const forced = sameSession && !ui.chatStructure;
   const fingerprints = ui.messages.map(messageFingerprint);
   const structure = [
     session.id,
     hostOffline(session),
-    ui.pending ? "pending" : "",
+    outbox.waiting(selectionKey()).map((entry) => `${entry.id}:${entry.state}`).join(),
     fingerprints.join(","),
   ].join("|");
   const toolStates = ui.messages
@@ -1011,9 +1033,7 @@ function renderChat() {
     }
   }
   let html = turns.map((turn, index) => turnMarker(index) + renderTurn(turn, runtime)).join("");
-  if (ui.pending) {
-    html += pendingTurnHtml(ui.pending);
-  }
+  html += waitingTurnsHtml();
   if (!html && hostOffline(session)) {
     html = `<div class="welcome"><h2>${escapeHtml(session.host)} is offline</h2><p>No messages are cached for this session. They’ll load when the machine reconnects.</p></div>`;
   }
@@ -1070,8 +1090,6 @@ function patchToolStates() {
 }
 
 function lastUserTurn() {
-  const pending = chatInner.querySelector(".turn.user.pending");
-  if (pending) return pending;
   const turns = chatInner.querySelectorAll(".turn.user");
   return turns.length ? turns[turns.length - 1] : null;
 }
@@ -1309,7 +1327,7 @@ function offlineGroup(host, cached, expanded) {
   heading.append(el("strong", "", host), el("span", "offline-badge", "Offline"));
   heading.title = "Show connection details";
   const status = el("span", "offline-description", cached
-    ? "Showing saved sessions. Reconnecting…"
+    ? "Showing saved sessions while it reconnects."
     : "Can’t reach this machine. Retrying automatically.");
   heading.append(status);
   const error = String(state.remoteErrors[host]);
@@ -1395,11 +1413,6 @@ function followFocusedRow() {
 const asksYou = (session) => needsTerminalInput(session) && !hostOffline(session);
 const placeOf = (session) => projectName(session.cwd) || session.profile || "session";
 
-function matchesSearch(session, words) {
-  const text = [session.title, placeOf(session), groupOf(session), runtimeLabel(session.runtime)].join(" ");
-  return words.every((word) => text.toLowerCase().includes(word));
-}
-
 function threadLine(session, offline) {
   const place = placeOf(session);
   if (offline || (dotState(session) === "ready" && !asksYou(session))) return place;
@@ -1445,7 +1458,7 @@ function threadRow(session, offline) {
 
 function loadingRow() {
   const row = el("div", "thread-loading");
-  row.append(el("span", "spinner"), el("span", "", "Loading sessions..."));
+  row.append(el("span", "spinner"), el("span", "", "Loading sessions"));
   return row;
 }
 
@@ -1479,10 +1492,8 @@ function renderPorch() {
 }
 
 function renderThreads() {
-  const words = findInput.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   $("#menu-btn").classList.toggle("waiting", state.sessions.some((session) => asksYou(session) && !sameSelection(session)));
   const signature = JSON.stringify([
-    words,
     state.remoteErrors,
     state.remoteLoading,
     state.sessions.map((session) => [
@@ -1505,12 +1516,12 @@ function renderThreads() {
   ui.selectedThreadId = selectionKey();
   renderPorch();
 
-  const found = state.sessions.filter((session) => matchesSearch(session, words));
-  const asking = found.filter(asksYou);
-  const rest = found.filter((session) => !asksYou(session));
+  const asking = state.sessions.filter(asksYou);
+  const rest = state.sessions.filter((session) => !asksYou(session));
   const hosts = [
     ...rest.map(groupOf),
-    ...(words.length ? [] : [...(state.remoteLoading || []), ...Object.keys(state.remoteErrors)]),
+    ...(state.remoteLoading || []),
+    ...Object.keys(state.remoteErrors),
   ];
   const remote = [...new Set(hosts)].filter((host) => host !== "Local").sort((a, b) => a.localeCompare(b));
   const expanded = new Set(Array.from(threadsEl.querySelectorAll(".host-offline[open]"), (item) => item.dataset.host));
@@ -1518,8 +1529,7 @@ function renderThreads() {
     ...asking.map((session) => threadRow(session, false)),
     ...["Local", ...remote].flatMap((group) => machineGroup(group, rest, expanded)),
   ];
-  const nothing = words.length ? "No one by that name lives under this bridge." : "No tmux sessions.";
-  threadsEl.replaceChildren(...(rows.length ? rows : [el("p", "threads-empty", nothing)]));
+  threadsEl.replaceChildren(...(rows.length ? rows : [el("p", "threads-empty", "No tmux sessions.")]));
   followFocusedRow();
   updateThreadScroll();
 }
@@ -1610,7 +1620,7 @@ const question = questionPanel($("#question"), {
     return trimScreen(data.text);
   },
   async sendKey(session, key) {
-    const unconfirmed = "Input delivery is unconfirmed. Check the terminal before typing again.";
+    const unconfirmed = "Your keys may not have arrived. Check the terminal before you type again.";
     const { response, reply } = await sessionRequest(session, "keys", { key }, 15000).catch(() => {
       throw new Error(unconfirmed);
     });
@@ -1648,12 +1658,12 @@ function renderComposer() {
   const selected = sameSelection(session);
   const unavailable = selected && hostOffline(session);
   const prompt = selected && !unavailable && needsTerminalInput(session);
-  renderQuestion(prompt ? session : null);
-  composerEl.disabled = !selected || unavailable || prompt || terminalOffline;
-  composerEl.readOnly = Boolean(ui.sending && ui.sending === selectionKey());
+  // A remembered session can hold a question that has an answer by now.
+  renderQuestion(prompt && ui.confirmed ? session : null);
+  // A lost connection stops Send only. The draft stays open for writing.
+  composerEl.disabled = !selected || unavailable || prompt;
   if (unavailable) composerEl.placeholder = `${session.host} is offline. This session is read-only.`;
   else if (!session) composerEl.placeholder = "Choose a session to write.";
-  else if (terminalOffline) composerEl.placeholder = "Reconnecting...";
   else if (prompt) composerEl.placeholder = `${runtimeLabel(session.runtime)} needs you`;
   else composerEl.placeholder = `Tell ${runtimeLabel(session.runtime)} what to do`;
   // Opening the tray on a short phone screen shouldn't hide the last caption.
@@ -1661,12 +1671,7 @@ function renderComposer() {
   attachments.render();
   if (follow) chatEl.scrollTop = chatEl.scrollHeight;
   sendBtn.disabled = composerEl.disabled || (!composerEl.value.trim() && !attachments.count())
-    || attachments.busy() || ui.sending;
-  composerState.textContent = terminalOffline
-    ? "Reconnecting..."
-    : composerEl.readOnly
-      ? "Sending..."
-      : "";
+    || attachments.busy() || terminalOffline || ui.sending.has(selectionKey());
   const hint = $("#composer-hint-text");
   if (hint) {
     hint.textContent = unavailable
@@ -1732,7 +1737,7 @@ function renderHistoryMore() {
   const show = Boolean(state.selected && !hostOffline(state.selected) && ui.hasEarlier);
   historyMore.hidden = !show;
   historyBtn.disabled = ui.earlierLoading;
-  historyBtn.textContent = ui.earlierLoading ? "Loading earlier messages..." : "Load earlier messages";
+  historyBtn.textContent = ui.earlierLoading ? "Loading earlier messages" : "Load earlier messages";
 }
 
 async function loadEarlier() {
@@ -1849,6 +1854,7 @@ function applyMessages(selected) {
     ui.anchorUser = false;
     ui.earliest = typeof selected.earliestSeq === "number" ? selected.earliestSeq : 0;
     ui.hasEarlier = Boolean(selected.hasEarlier);
+    if (selected.nextSeq < ui.after) outbox.restart(key);
   }
   for (const message of selected.messages || []) ui.messages.push(message);
   for (const update of selected.toolUpdates || []) {
@@ -1856,15 +1862,7 @@ function applyMessages(selected) {
     if (index >= 0) ui.messages[index] = update;
   }
   ui.after = typeof selected.nextSeq === "number" ? selected.nextSeq : ui.after;
-  if (ui.pending) {
-    const text = ui.pending.text;
-    const shown = ui.messages.some(
-      (message) => message.role === "user" && (ui.pending.count
-        ? message.seq >= ui.pending.after && (message.images?.length || 0) >= ui.pending.images.length
-        : String(message.text || "").trim() === text),
-    );
-    if (shown) clearPending();
-  }
+  for (const entry of outbox.settle(key, ui.messages)) attachments.release(entry.attached);
 }
 
 function apply(data) {
@@ -1908,6 +1906,7 @@ function apply(data) {
   if (data.selected && sameSelection(data.selected)) {
     sessionChanged = sessionKey(data.selected.id, data.selected.host) !== ui.messagesSessionId;
     state.selected = data.selected;
+    ui.confirmed = true;
     applyMessages(data.selected);
   } else if (!data.selected && ui.selectedId) {
     const still = state.sessions.find(sameSelection);
@@ -2019,21 +2018,7 @@ function authExpired() {
 }
 
 function showReauth(visible) {
-  let note = document.getElementById("phone-reauth");
-  if (!visible) {
-    if (note) note.hidden = true;
-    return;
-  }
-  if (!note) {
-    note = document.createElement("div");
-    note.id = "phone-reauth";
-    note.setAttribute("role", "status");
-    note.style.cssText =
-      "position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:1000;padding:6px 12px;border-radius:8px;background:rgba(40,40,40,.88);color:#fff;font:13px/1.3 system-ui,sans-serif";
-    note.textContent = "Reconnecting…";
-    document.body.appendChild(note);
-  }
-  note.hidden = false;
+  connection(connectionEl, "sign-in", visible);
 }
 
 /// The phone app calls this with the device token for this computer. The token
@@ -2085,7 +2070,7 @@ async function checkSession() {
 function nextDelay() {
   if (ui.failures) return Math.min(1000 * 2 ** ui.failures, 30000);
   if (ui.selectedId && !state.selected) return 250;
-  if (ui.pending) return 800;
+  if (outbox.waiting(selectionKey()).length) return 800;
   if (dotState(state.selected) === "working") return 1000;
   return 2500;
 }
@@ -2159,7 +2144,8 @@ function setPollState(offline) {
   terminalOffline = offline;
   if (changed && offline) pauseTerminal();
   if (changed && !offline) void refreshScreen();
-  const label = offline ? "Reconnecting to server…" : "Server connected";
+  connection(connectionEl, "server", offline);
+  const label = offline ? "Reconnecting" : "Server connected";
   if (sideState.textContent !== label) sideState.replaceChildren(el("i"), document.createTextNode(label));
   sideState.classList.toggle("offline", offline);
   renderComposer();
@@ -2201,50 +2187,77 @@ function selectSession(id, host = "") {
     closeMenu();
     return;
   }
-  // Let the drawer finish closing before the new transcript renders. The two
-  // on the same frame drop frames on a phone. The drawer takes 240 ms.
-  const deferEvents = drawerLayout.matches && ui.sidebarOpen;
+  rememberConversation();
   switchComposer(id, host);
-  ui.after = 0;
-  ui.since = 0;
-  clearPending();
+  const known = recallConversation();
   ui.scrollBottom = true;
   ui.anchorUser = false;
   rememberSelection();
   closePanel(false);
   closeMenu();
   clearTimeout(ui.loadingTimer);
-  ui.loadingStartedAt = Date.now();
-  mainEl.classList.add("is-loading");
-  mainEl.setAttribute("aria-busy", "true");
-  ui.loadingTimer = setTimeout(finishSessionLoading, 5000);
+  if (!known) {
+    ui.loadingStartedAt = Date.now();
+    mainEl.classList.add("is-loading");
+    mainEl.setAttribute("aria-busy", "true");
+    ui.loadingTimer = setTimeout(finishSessionLoading, 5000);
+  }
   renderThreads();
   renderHeader();
   renderComposer();
-  if (deferEvents) setTimeout(startEvents, 240);
-  else startEvents();
+  startEvents();
+  // The drawer starts to close first. Its slide then runs beside this work.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (ui.selectedId === id && ui.selectedHost === host) render();
+  }));
 }
 
-function setPending(text, count, images) {
-  clearPending();
-  ui.pending = { text: text.trim(), count, images, after: ui.after };
-  ui.anchorUser = true;
-  ui.scrollBottom = false;
-  renderChat();
-  ui.pendingTimer = setTimeout(() => {
-    clearPending();
-    toast("The transcript has not shown your message yet. Check the terminal.");
-  }, 45000);
+// Recent conversations stay in memory only, so nothing private is written to the device.
+const RECENT_CONVERSATIONS = 12;
+const recent = new Map();
+
+function rememberConversation() {
+  const selected = state.selected;
+  if (!sameSelection(selected) || !messagesReady(selected.id)) return;
+  const key = selectionKey();
+  recent.delete(key);
+  recent.set(key, { selected, messages: ui.messages, after: ui.after, since: ui.since, earliest: ui.earliest, hasEarlier: ui.hasEarlier });
+  if (recent.size > RECENT_CONVERSATIONS) recent.delete(recent.keys().next().value);
 }
 
-function clearPending() {
-  clearTimeout(ui.pendingTimer);
-  ui.pendingTimer = null;
-  if (ui.pending) {
-    ui.pending.images.forEach(releasePreview);
-    ui.pending = null;
-    renderChat();
-  }
+/** Shows what is known about the session now. The server then sends only what changed. */
+function recallConversation() {
+  const key = selectionKey();
+  const row = state.sessions.find(sameSelection);
+  const kept = recent.get(key);
+  // The server gives no profile with a conversation, so the line below the title has none.
+  const known = { title: kept?.selected.title || row?.title, profile: "", reset: false };
+  state.selected = row ? { ...kept?.selected, ...row, ...known } : null;
+  ui.confirmed = false;
+  ui.messages = kept?.messages || [];
+  ui.messagesSessionId = kept ? key : null;
+  ui.after = kept?.after || 0;
+  ui.since = kept?.since || 0;
+  ui.earliest = kept?.earliest || 0;
+  ui.hasEarlier = Boolean(kept?.hasEarlier);
+  return Boolean(kept);
+}
+
+function refreshOutbox() {
+  if (state.selected) renderChat();
+  renderComposer();
+}
+
+/** Puts a message that was not sent back into the box, before anything written since. */
+function editUnsent(id) {
+  const key = selectionKey();
+  const entry = outbox.take(key, id);
+  if (!entry) return;
+  composerEl.value = [entry.text, composerEl.value].filter(Boolean).join("\n");
+  attachments.putBack(key, entry.attached);
+  resizeComposer();
+  refreshOutbox();
+  composerEl.focus();
 }
 
 function resizeComposer() {
@@ -2263,12 +2276,8 @@ function hideSendError() {
 }
 
 function draftEdited() {
-  // A receipt for the previous send would cover the new attachment tray.
-  if (toastEl.classList.contains("sent")) toastWrap.hidden = true;
   hideSendError();
 }
-
-const UNCERTAIN_DELIVERY = "Delivery is uncertain. The text may be in the terminal draft or already sent. Check the terminal before you send again.";
 
 function newRequestId() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -2280,7 +2289,7 @@ async function sendMessage() {
   const session = state.selected;
   const count = attachments.count();
   if (hostOffline(session) || composerEl.disabled || (!text.trim() && !count)
-      || attachments.busy() || !sameSelection(session) || ui.sending) return;
+      || attachments.busy() || !sameSelection(session) || sendBtn.disabled) return;
   const sessionId = session.id;
   const draftKey = sessionKey(session.id, session.host);
   // One id per Send click. The server remembers recent ids, so a replay of this request
@@ -2289,57 +2298,48 @@ async function sendMessage() {
   const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId, requestId };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
-  ui.sending = draftKey;
+  ui.sending.add(draftKey);
   hideSendError();
-  const images = attachments.pendingImages();
+  const attached = attachments.take(draftKey);
+  const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
   const pastes = count - images.length;
   const summary = pastes > 1 ? pastes + " text pastes" : pastes ? "Pasted text" : "";
-  setPending(text.trim() || summary, count, images);
-  renderComposer();
+  const entry = outbox.post(draftKey, { text: text.trim(), shown: text.trim() || summary, images, attached, after: ui.after });
+  composerEl.value = "";
+  ui.drafts.delete(draftKey);
+  resizeComposer();
+  ui.anchorUser = true;
+  ui.scrollBottom = false;
+  refreshOutbox();
   try {
     const action = count ? "attachments" : "messages";
     const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/${action}`, {
       method: "POST",
       signal: controller.signal,
       headers: count ? { "X-RC-Troll-Attachments": "1" } : { "Content-Type": "application/json" },
-      body: count ? attachments.body(payload) : JSON.stringify(payload),
+      body: count ? attachments.body(payload, attached) : JSON.stringify(payload),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const error = new Error(data.error || `HTTP ${response.status}`);
-      error.data = data;
+    if (!response.ok || data.ok !== true) {
+      const error = new Error(data.error || (response.ok ? "" : `HTTP ${response.status}`));
+      error.code = response.ok ? "unconfirmed" : data.code;
       throw error;
     }
-    if (data.ok !== true) {
-      throw new Error(UNCERTAIN_DELIVERY);
-    }
-    ui.drafts.delete(draftKey);
-    if (count) attachments.clear(draftKey);
-    if (selectionKey() === draftKey) {
-      composerEl.value = "";
-      resizeComposer();
-      toast(data.queued === true ? "Queued" : "Sent to pane", "sent");
-    }
+    outbox.arrived(draftKey, entry, data.queued === true, refreshOutbox);
     if (!ui.events) schedule(250);
   } catch (error) {
-    const message = controller.signal.aborted || error instanceof TypeError
-      ? UNCERTAIN_DELIVERY
-      : error.message || "The message was not sent.";
-    if (selectionKey() !== draftKey) {
-      toast(message, "negative");
-      return;
-    }
-    clearPending();
-    showSendError(message);
-    // An uncertain or partial delivery needs the user to look at the terminal before
-    // anything else is sent. Nothing retries on its own.
-    const uncertain = controller.signal.aborted || error instanceof TypeError
-      || ["unconfirmed", "draft_only"].includes(error.data?.code);
-    if (uncertain || ["permission_prompt", "thread_unknown", "status_unavailable"].includes(error.data?.code)) openScreen();
+    // Nothing retries on its own. An uncertain or partial delivery needs a look at the
+    // terminal before anything else is sent.
+    const unsure = controller.signal.aborted || error instanceof TypeError || ["unconfirmed", "draft_only"].includes(error.code);
+    entry.state = unsure ? "unsure" : "failed";
+    entry.reason = error.message;
+    const here = selectionKey() === draftKey;
+    if (!here) toast(`A message to ${session.title || "another session"} was not confirmed. Open that session to see it.`, "negative");
+    else if (unsure || ["permission_prompt", "thread_unknown", "status_unavailable"].includes(error.code)) openScreen();
   } finally {
     clearTimeout(timeout);
-    ui.sending = null;
-    renderComposer();
+    ui.sending.delete(draftKey);
+    refreshOutbox();
   }
 }
 
@@ -2766,11 +2766,7 @@ function changeTerminalFont(delta) {
 
 function copyTerminalScreen() {
   const text = screenText.textContent || "";
-  if (!text.trim()) {
-    toast("Nothing to copy");
-    return;
-  }
-  void copyText(text, "Terminal copied");
+  void copyFrom($("#screen-copy"), text.trim() && text);
 }
 
 function startTerminal() {
@@ -2784,7 +2780,7 @@ function startTerminal() {
   }
   terminalView = { target, text: null, prompt: "", timer: null, read: null, ready: false,
     queue: [], flush: null, sending: false, notice: "" };
-  screenText.textContent = "Reading the pane...";
+  screenText.textContent = "Reading the terminal";
   screenWarning.hidden = true;
   screenKeys.hidden = true;
   void refreshScreen();
@@ -2820,7 +2816,7 @@ function verifyTerminalTarget(view, capturedPane = view.target.paneId) {
   if (!hostOffline(current) && current?.host === view.target.host && current?.paneId === view.target.paneId &&
       capturedPane === view.target.paneId) return true;
   stopTerminal();
-  screenText.textContent = "The selected pane changed. Reopen Terminal to read it.";
+  screenText.textContent = "This terminal moved. Open Terminal again to read it.";
   screenWarning.hidden = true;
   return false;
 }
@@ -2885,12 +2881,12 @@ async function refreshScreen() {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    if (typeof data.text !== "string") throw new Error("Could not read the pane.");
+    if (typeof data.text !== "string") throw new Error("Could not read the terminal.");
     if (!terminalVisible(view) || view.read !== controller || !verifyTerminalTarget(view, data.paneId)) return;
     if ((data.id !== undefined && data.id !== view.target.id) ||
         (data.host !== undefined && data.host !== view.target.host)) {
       stopTerminal();
-      screenText.textContent = "The selected session changed. Reopen Terminal to read it.";
+      screenText.textContent = "The open session changed. Open Terminal again to read it.";
       return;
     }
     showTerminal(view, data);
@@ -2899,7 +2895,7 @@ async function refreshScreen() {
       view.prompt = "";
       discardTerminalInput(view);
       screenKeys.hidden = true;
-      screenWarning.querySelector("span").textContent = error.message || "Could not read the pane.";
+      screenWarning.querySelector("span").textContent = error.message || "Could not read the terminal.";
       screenWarning.hidden = false;
       if (view.text === null) screenText.textContent = "";
     }
@@ -2919,7 +2915,7 @@ function discardTerminalInput(view) {
   view.queue.length = 0;
   view.ready = false;
   keyboard.setReady(false);
-  if (uncertain) view.notice = "Input delivery is unconfirmed. Check the terminal before typing again.";
+  if (uncertain) view.notice = "Your keys may not have arrived. Check the terminal before you type again.";
 }
 
 // Only adjacent text can share a request. Paste and named keys retain their boundaries.
@@ -2936,7 +2932,7 @@ function queueTerminalInput(input) {
   } else {
     if (view.queue.length >= 256) {
       discardTerminalInput(view);
-      view.notice = "Input was too fast for the connection. Check the terminal before continuing.";
+      view.notice = "Some keys were too fast for the connection. Check the terminal before you go on.";
       screenWarning.querySelector("span").textContent = view.notice;
       screenWarning.hidden = false;
       screenKeys.hidden = true;
@@ -2971,13 +2967,13 @@ async function flushTerminalInput(view) {
     });
     const reply = await response.json().catch(() => null);
     if (!response.ok || reply?.ok !== true) {
-      throw new Error(reply?.error || "Input delivery is unconfirmed. Check the terminal before typing again.");
+      throw new Error(reply?.error || "Your keys may not have arrived. Check the terminal before you type again.");
     }
   } catch (error) {
     if (view === terminalView) {
       discardTerminalInput(view);
       view.notice = controller.signal.aborted || error instanceof TypeError
-        ? "Input delivery is unconfirmed. Check the terminal before typing again." : error.message;
+        ? "Your keys may not have arrived. Check the terminal before you type again." : error.message;
       screenWarning.querySelector("span").textContent = view.notice;
       screenWarning.hidden = false;
       screenKeys.hidden = true;
@@ -3054,10 +3050,9 @@ function renderConnectDevices(devices) {
   host.replaceChildren(summary, ...(rows.length ? [list] : []));
 }
 
-async function copyText(text, message) {
+async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
-    toast(message, "positive");
     return true;
   } catch {
     const field = el("textarea");
@@ -3067,35 +3062,30 @@ async function copyText(text, message) {
     field.style.opacity = "0";
     document.body.appendChild(field);
     field.select();
-    try {
-      document.execCommand("copy");
-      toast(message, "positive");
-      return true;
-    } catch {
-      toast("Could not copy.", "negative");
-      return false;
-    } finally {
-      field.remove();
-    }
+    const copied = document.execCommand("copy");
+    field.remove();
+    return copied;
   }
 }
 
-async function copyCode(button) {
-  const code = button.closest(".code-block")?.querySelector("code");
-  if (!code) return;
-  if (!(await copyText(code.textContent || "", "Code copied"))) return;
-  button.textContent = "Copied";
-  clearTimeout(button.copiedTimer);
-  button.copiedTimer = setTimeout(() => {
-    button.textContent = "Copy";
-  }, 1500);
+/** A button says its own result, in its own place, and then takes its name back. */
+function answerOn(button, words) {
+  button.dataset.name ||= button.textContent;
+  button.textContent = words;
+  clearTimeout(button.answerTimer);
+  button.answerTimer = setTimeout(() => { button.textContent = button.dataset.name; }, 1500);
+}
+
+async function copyFrom(button, text) {
+  if (!text) answerOn(button, "Nothing to copy");
+  else answerOn(button, (await copyText(text)) ? "Copied" : "Could not copy");
 }
 
 async function connectAction(action, button, payload = {}) {
   const label = button?.textContent;
   if (button) {
     button.disabled = true;
-    button.textContent = "Working...";
+    button.textContent = "Working";
   }
   ui.connectRevision++;
   try {
@@ -3109,17 +3099,6 @@ async function connectAction(action, button, payload = {}) {
     state.connect = data;
     renderConnect();
     if (action !== "stop" && !data.running) throw new Error(data.error || "Remote access did not start.");
-    toast(
-      action === "pair"
-        ? "New pairing code is ready."
-        : action === "rotate"
-        ? "New address issued."
-        : action === "revoke"
-          ? "Device access revoked."
-          : action === "start"
-            ? "Remote access is on."
-            : "Remote access is off.",
-    );
   } catch (error) {
     toast(error.message || "The connection action failed.", "negative");
   } finally {
@@ -3215,7 +3194,7 @@ function renderConnect() {
   const previousQr = connectBody.querySelector(".qr-card img");
   connectBody.replaceChildren();
   if (!data) {
-    connectBody.appendChild(el("p", "dialog-note", "Reading connection state..."));
+    connectBody.appendChild(el("p", "dialog-note", "Reading the connection"));
     return;
   }
 
@@ -3297,7 +3276,7 @@ async function openConnect() {
   ui.connectView = "";
   state.connect = null;
   openDialog("connect");
-  connectBody.innerHTML = `<p class="dialog-note">Reading connection state...</p>`;
+  connectBody.innerHTML = `<p class="dialog-note">Reading the connection</p>`;
   await refreshConnect();
   startConnectPolling();
 }
@@ -3518,7 +3497,7 @@ async function verifyFileLinks() {
 async function readPanelFile(target, targetLine) {
   const request = ui.fileRequest;
   fileTitle.textContent = targetLine ? `${target}:${targetLine}` : target;
-  fileMeta.textContent = "Reading...";
+  fileMeta.textContent = "Reading";
   filePreview.scrollTop = filePreview.scrollLeft = 0;
   fileText.className = "";
   fileText.textContent = "";
@@ -3636,7 +3615,7 @@ function renderFiles() {
     return !checked || now - checked.at >= FILE_CHECK_TTL_MS;
   });
   let empty = "No files in this session.";
-  if (unchecked.length) empty = ui.fileCheckAvailable === false ? "Could not verify session files." : "Checking files…";
+  if (unchecked.length) empty = ui.fileCheckAvailable === false ? "Could not verify session files." : "Checking files";
   const signature = JSON.stringify([sessionId, known, known.length ? "" : empty]);
   if (signature !== fileListSignature) {
     const focusedPath = filesList.contains(document.activeElement) ? document.activeElement.dataset.path : null;
@@ -3798,7 +3777,7 @@ function shellTaskRow(message) {
   if (canExpand && ui.taskOpen.has(key)) {
     const output = ui.taskOutputs.get(key);
     const pre = el("pre", "task-output");
-    if (ui.taskLoading.has(key)) pre.textContent = "Loading…";
+    if (ui.taskLoading.has(key)) pre.textContent = "Loading";
     else if (!output?.text) pre.textContent = "No output recorded.";
     else pre.textContent = (output.truncated ? "Earlier output is hidden.\n" : "") + output.text;
     row.appendChild(pre);
@@ -3873,15 +3852,13 @@ async function toggleTaskOutput(message) {
 }
 
 let toastTimer = null;
+/** Only for an error that has no other place on the page. */
 function toast(message, variant = "info") {
   clearTimeout(toastTimer);
   toastEl.textContent = message;
   toastEl.className = `toast ${variant === "info" ? "" : variant}`.trim();
-  toastWrap.hidden = false;
-  toastTimer = setTimeout(() => {
-    toastWrap.hidden = true;
-  }, 4200);
-  ui.toastTimer = toastTimer;
+  toastWrap.dataset.state = "shown";
+  toastTimer = setTimeout(() => { toastWrap.dataset.state = ""; }, 5000);
 }
 
 /* Theme and menu */
@@ -3924,28 +3901,6 @@ function bindSettings() {
     const choice = event.target.closest("[data-theme-choice]");
     if (choice) setTheme(choice.dataset.themeChoice);
     else if (event.target === settingsDialog || event.target.id === "settings-done") settingsDialog.close();
-  });
-}
-
-function bindFind() {
-  const mac = /Mac/.test(navigator.platform);
-  $("#find-key").textContent = mac ? "⌘K" : "Ctrl K";
-  findInput.addEventListener("input", renderThreads);
-  findInput.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !findInput.value) return;
-    event.stopPropagation();
-    event.preventDefault();
-    findInput.value = "";
-    renderThreads();
-  });
-  document.addEventListener("keydown", (event) => {
-    const pressed = event.key.toLowerCase() === "k" && (mac ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey;
-    // The terminal takes Ctrl+K for itself, and an open dialog keeps the focus.
-    if (!pressed || event.target.id === "terminal-input" || document.querySelector("dialog[open], .dialog:not([hidden])")) return;
-    event.preventDefault();
-    openMenu();
-    findInput.focus();
-    findInput.select();
   });
 }
 
@@ -4009,7 +3964,6 @@ function bind() {
   phoneLayout.addEventListener("change", placeUsage);
   placeUsage();
   followQuestion();
-  bindFind();
   bindSettings();
   composerEl.addEventListener("input", () => {
     draftEdited();
@@ -4033,9 +3987,14 @@ function bind() {
       openFile(link.dataset.path, Number(link.dataset.line) || 0, link);
       return;
     }
+    const edit = event.target.closest("[data-edit]");
+    if (edit) {
+      editUnsent(edit.closest(".turn").dataset.id);
+      return;
+    }
     const copy = event.target.closest(".code-copy");
     if (copy) {
-      void copyCode(copy);
+      void copyFrom(copy, copy.closest(".code-block")?.querySelector("code")?.textContent);
       return;
     }
     const more = event.target.closest(".user-more");

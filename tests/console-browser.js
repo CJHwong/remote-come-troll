@@ -48,20 +48,55 @@ async (page) => {
     expect(Number(await light.evaluate((node) => node.style.opacity)) === 1, "the light is off over hidden rows");
     await tab.locator("#threads-scroll").evaluate((list) => { list.scrollTop = 0; });
     await tab.waitForFunction(() => document.querySelector("#light-above").style.opacity === "0");
-    await tab.locator("#find").fill("needle gate");
-    await tab.waitForFunction(() => document.querySelectorAll(".thread").length === 1);
-    expect(await row(tab, "needle").isVisible(), "the search found another session");
-    await tab.locator("#find").fill("nothing like this");
-    await tab.locator(".threads-empty").waitFor();
-    await tab.locator("#find").press("Escape");
-    await row(tab, "asks").waitFor();
-    await tab.locator(".side-tools .settings-btn").click();
+    await tab.locator(".side-foot .settings-btn").click();
     await tab.locator('[data-theme-choice="dark"]').click();
     expect((await tab.locator("html").getAttribute("data-theme")) === "dark", "dark was not applied");
     await tab.locator('[data-theme-choice="system"]').click();
     expect((await tab.locator("html").getAttribute("data-theme")) === null, "system kept a fixed theme");
     await tab.locator("#settings-done").click();
     await close();
+  }
+
+  /** The list, the conversation and the side panel are one page, so their lines meet. */
+  async function checkLines() {
+    const same = (name, values) => expect(
+      values.every((value) => value !== null && Math.abs(value - values[0]) <= 0.6),
+      `${name} do not line up: ${values}`,
+    );
+    for (const [viewport, touch] of [[DESKTOP, false], [{ width: 884, height: 1000 }, true], [FOLDABLE, true], [PHONE, true]]) {
+      const { tab, close } = await open(viewport, touch);
+      const at = `${viewport.width} px:`;
+      const phone = viewport === PHONE;
+      const edge = (side, selectors) => tab.evaluate(([side, selectors]) => selectors.map((selector) => {
+        const node = [...document.querySelectorAll(selector)].find((one) => one.getBoundingClientRect().width);
+        return node ? node.getBoundingClientRect()[side] : null;
+      }), [side, selectors]);
+      if (phone && !(await tab.locator(".app.menu-open").count())) await tab.locator("#menu-btn").click();
+      await tab.waitForTimeout(400);
+      same(`${at} the left edges of the list`, await edge("left", [phone ? ".brand-name" : ".brand-icon", ".thread .mark", "#side-state"]));
+      if (!phone) same(`${at} the names in the list`, await edge("left", [".brand-name", ".thread-title"]));
+      same(`${at} the right edges of the list`, await edge("right", [".settings-btn svg", ".thread-time"]));
+      await choose(tab, "needle");
+      const middle = await tab.evaluate(() => ["#composer", "#send"].map((selector) => {
+        const box = document.querySelector(selector).getBoundingClientRect();
+        return box.top + Math.max(box.height, document.querySelector(selector).scrollHeight) / 2;
+      }));
+      same(`${at} the empty message box and its button`, middle);
+      same(`${at} the conversation and the message box`, await edge("left", ["#chat-inner", ".composer"]));
+      const tool = phone ? "#tools-toggle svg" : "#screen-btn .tool-label, #screen-btn svg";
+      if (viewport !== DESKTOP) same(`${at} the tools and the text`, await edge("right", ["#chat-inner", tool]));
+      if (phone) {
+        await tab.locator("#tools-toggle").click();
+        await tab.locator('[data-tool="files"]').click();
+      } else await tab.locator("#files-btn").click();
+      await tab.waitForTimeout(500);
+      same(`${at} the lines under the headers`, await edge("bottom", [".topbar", ".file-head", ...(phone ? [] : [".brand"])]));
+      await tab.evaluate(() => { document.querySelector("#jump-user").hidden = false; });
+      same(`${at} the second lines`, await edge("bottom", [".jump-user", ".panel-tabs"]));
+      same(`${at} the title and the tabs`, await edge("left", ["#file-title", "#tab-tasks"]));
+      same(`${at} the close button and the tabs`, await edge("right", ["#file-close svg", "#tab-terminal"]));
+      await close();
+    }
   }
 
   async function fillAnswers(tab) {
@@ -232,6 +267,71 @@ async (page) => {
     await close();
   }
 
+  // The page never waits for a slow connection to show what it already knows.
+  async function checkInstant() {
+    const { tab, close } = await open(DESKTOP, false);
+    const chat = () => tab.locator("#chat-inner").innerText();
+    await choose(tab, "done-1");
+    await choose(tab, "done-2");
+    // No answer comes for these changes, so only the page itself can show them.
+    await tab.evaluate(() => {
+      window.Working = window.EventSource;
+      window.EventSource = class extends EventTarget { close() {} };
+    });
+    await row(tab, "done-1").click();
+    await tab.waitForTimeout(150);
+    expect((await chat()).includes("Split the table") && !(await tab.locator(".main.is-loading").count()), "a known session did not open at once");
+    await row(tab, "needle").click();
+    await tab.locator(".skeleton").waitFor();
+    expect((await tab.locator("#title").textContent()).includes("needle"), "a new session shows another title");
+    expect(!(await chat()).includes("Split the table"), "a new session shows another conversation");
+    await tab.evaluate(() => { window.EventSource = window.Working; });
+    await row(tab, "done-1").click();
+
+    // A message leaves the box at once, and says how far it got.
+    let answer;
+    await tab.route("**/sessions/done-1/messages", async (route) => {
+      const reply = await new Promise((resolve) => { answer = resolve; });
+      await route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify(reply.body) });
+    });
+    const box = tab.locator("#composer");
+    const send = async (text, status, body) => {
+      await box.fill(text);
+      await tab.locator("#send").click();
+      const last = tab.locator(".turn.user.pending").last();
+      expect((await last.innerText()).includes(text) && (await box.inputValue()) === "", "a sent message stays in the box");
+      expect((await last.getAttribute("class")).includes("sending"), "a message on its way does not say so");
+      await box.fill("written meanwhile");
+      while (!answer) await tab.waitForTimeout(20);
+      answer({ status, body });
+      answer = null;
+      await tab.locator(".turn.user.sending").waitFor({ state: "detached" });
+      return tab.locator(".turn.user.pending").last();
+    };
+    const sent = await send("First message", 200, { ok: true });
+    expect((await sent.locator(".delivery").innerText()) === "Sent", "a sent message does not say so");
+    const failed = await send("Second message", 409, { error: "The agent is busy." });
+    expect((await failed.locator(".delivery").innerText()).startsWith("Not sent. The agent is busy."), "a failed message hides the reason");
+    await failed.locator("[data-edit]").click();
+    expect((await box.inputValue()) === "Second message\nwritten meanwhile", `Edit gave ${await box.inputValue()}`);
+
+    // A short gap says nothing. A long one says so, and the draft stays open.
+    const online = (value) => tab.evaluate((is) => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, get: () => is });
+      window.dispatchEvent(new Event(is ? "online" : "offline"));
+    }, value);
+    const note = () => tab.locator("#connection").getAttribute("data-state");
+    await online(false);
+    await tab.waitForTimeout(700);
+    expect(!(await note()), "a short gap shows a note");
+    expect((await box.isEnabled()) && (await tab.locator("#send").isDisabled()), "a lost connection must stop Send only");
+    await tab.locator('#connection[data-state="lost"]').waitFor();
+    await online(true);
+    await tab.locator('#connection[data-state="back"]').waitFor();
+    await tab.waitForFunction(() => !document.querySelector("#connection").dataset.state);
+    await close();
+  }
+
   async function checkSheet() {
     const { tab, close } = await open(PHONE, true);
     await choose(tab, "asks");
@@ -376,7 +476,7 @@ async (page) => {
     const problems = [];
     const wide = document.documentElement.scrollWidth - innerWidth;
     if (wide > 0) problems.push(`the page is ${wide} px too wide`);
-    const inText = ".file-link, .image-ref, .user-more, #composer, #find";
+    const inText = ".file-link, .image-ref, .user-more, #composer";
     for (const node of document.querySelectorAll("body *")) {
       const box = node.getBoundingClientRect();
       if (!box.width || box.right <= 0 || box.left >= innerWidth) continue;
@@ -430,10 +530,11 @@ async (page) => {
     return found;
   }
 
+  await checkLines();
   await checkList();
   await checkAnswers();
   await checkKeys();
-  await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow()]);
+  await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant()]);
   const found = [];
   for (const scheme of ["light", "dark"]) {
     found.push(...(await Promise.all([
