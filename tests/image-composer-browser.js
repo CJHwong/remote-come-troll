@@ -141,8 +141,12 @@ async (page) => {
       status: 409, contentType: "application/json", body: JSON.stringify({error: "Retry fixture"}),
     }), { times: 1 });
     await tab.locator("#send").click();
-    await tab.waitForSelector("#send-error:not([hidden])");
-    check(await image.count() === 1 && await composer.inputValue() === (mobile ? "" : "Review this"), "Lost draft");
+    // The message keeps its place and its reason, and Edit gives all of it back.
+    const unsent = tab.locator(".turn.user.failed");
+    check((await unsent.innerText()).includes("Not sent. Retry fixture"), "A failed message hides its reason");
+    check(await image.count() === 0 && await composer.inputValue() === "", "The box did not clear");
+    await unsent.locator("[data-edit]").click();
+    check(await unsent.count() === 0 && await image.count() === 1 && await composer.inputValue() === (mobile ? "" : "Review this"), "Lost draft");
     await tab.waitForSelector("#send:enabled");
     const done = tab.waitForResponse(r => r.url().endsWith("/probe/attachments"));
     await tab.locator("#send").click();
@@ -223,9 +227,11 @@ async (page) => {
     // A rejected message must leave the draft editable and the pane untouched.
     await paste("x".repeat(32769));
     await tab.locator("#send").click();
-    await tab.waitForSelector("#send-error:not([hidden])");
-    check((await tab.locator("#send-error").innerText()).includes("32768") && await cards.count() === 1,
-      "Missing size warning or lost text after error");
+    await unsent.waitFor();
+    check((await unsent.innerText()).includes("32768"), "Missing size warning");
+    await unsent.locator("[data-edit]").click();
+    check(await cards.count() === 1,
+      "Lost text after error");
     await tab.locator(".attachment-remove").click();
     if (mobile) {
       await composer.focus();

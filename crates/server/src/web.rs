@@ -24,6 +24,7 @@ use axum::{
 use qrcode::{QrCode, render::svg};
 use rust_embed::RustEmbed;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     convert::Infallible,
@@ -733,15 +734,50 @@ async fn connect(
         }
     }
 }
+/// One name for the exact content of all assets. A new build gets a new name.
+fn assets_version() -> String {
+    let mut all = Sha256::new();
+    for path in Assets::iter() {
+        if let Some(file) = Assets::get(&path) {
+            all.update(path.as_bytes());
+            all.update(file.metadata.sha256_hash());
+        }
+    }
+    all.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The page names its files under the version, and their own relative links stay under it.
+/// So a browser can keep each file, and still gets all of them again after an update.
+fn page() -> String {
+    include_str!("../web/page.html")
+        .replace("\"/static/", &format!("\"/static/{}/", assets_version()))
+}
+
 async fn asset(Path(path): Path<String>) -> Response {
-    match Assets::get(&path) {
+    let is_version = |part: &str| part.len() == 16 && part.bytes().all(|b| b.is_ascii_hexdigit());
+    // A page from before an update still asks under its old version. It gets the new file,
+    // but must not keep it under that name.
+    let (name, keep) = match path.split_once('/') {
+        Some((version, name)) if version == assets_version() => {
+            (name, "private, max-age=31536000, immutable")
+        }
+        Some((version, name)) if is_version(version) => (name, "no-store"),
+        _ => (path.as_str(), "no-store"),
+    };
+    match Assets::get(name) {
         Some(f) => (
-            [(
-                header::CONTENT_TYPE,
-                mime_guess::from_path(path)
-                    .first_or_octet_stream()
-                    .to_string(),
-            )],
+            [
+                (
+                    header::CONTENT_TYPE,
+                    mime_guess::from_path(name)
+                        .first_or_octet_stream()
+                        .to_string(),
+                ),
+                (header::CACHE_CONTROL, keep.to_owned()),
+            ],
             f.data.into_owned(),
         )
             .into_response(),
@@ -750,8 +786,11 @@ async fn asset(Path(path): Path<String>) -> Response {
 }
 async fn headers(request: axum::extract::Request<Body>, next: Next) -> Response {
     let mut r = next.run(request).await;
+    // Only an asset under its version says otherwise. Everything else can be private.
+    r.headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(axum::http::HeaderValue::from_static("no-store"));
     for (k, v) in [
-        ("cache-control", "no-store"),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
         ("x-frame-options", "DENY"),
@@ -782,7 +821,7 @@ pub fn router(a: Shared) -> Router {
     Router::new()
         .route(
             "/",
-            get(|| async { Html(include_str!("../web/page.html")) }),
+            get(|| async { Html(page()) }),
         )
         .route("/static/{*path}", get(asset))
         .route(
@@ -843,6 +882,36 @@ mod tests {
         let rows = vec![row("abc", "office"), row("def", "lab")];
         assert_eq!(select_row(&rows, "abc", None).unwrap().host, "office");
         assert!(select_row(&rows, "xyz", None).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_browser_keeps_an_asset_only_under_its_version() {
+        use tower::util::ServiceExt;
+        async fn kept(path: String) -> (StatusCode, String) {
+            let app = Router::new()
+                .route("/static/{*path}", get(asset))
+                .layer(middleware::from_fn(headers));
+            let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+            let reply = app.oneshot(request).await.unwrap();
+            let keep = reply.headers()[header::CACHE_CONTROL].to_str().unwrap();
+            (reply.status(), keep.to_owned())
+        }
+        let version = assets_version();
+        assert!(page().contains(&format!("\"/static/{version}/app.js\"")));
+        assert!(!page().contains("\"/static/app.js\""));
+        let forever = "private, max-age=31536000, immutable".to_owned();
+        let current = kept(format!("/static/{version}/app.js")).await;
+        assert_eq!(current, (StatusCode::OK, forever));
+        for path in [
+            "app.js",
+            "0123456789abcdef/app.js",
+            "fonts/OFL-jetbrainsmono.txt",
+        ] {
+            let reply = kept(format!("/static/{path}")).await;
+            assert_eq!(reply, (StatusCode::OK, "no-store".to_owned()), "{path}");
+        }
+        let missing = kept(format!("/static/{version}/none.js")).await;
+        assert_eq!(missing, (StatusCode::NOT_FOUND, "no-store".to_owned()));
     }
 
     #[tokio::test]

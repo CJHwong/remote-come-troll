@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <title>Remote Come Troll</title>
-  <link rel="icon" href="/static/favicon.svg?v=113" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=144">
-  <script src="/static/theme.js?v=113"></script>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/theme.js"></script>
 </head>
 <body>
   <svg class="icon-defs" aria-hidden="true">
@@ -32,7 +32,7 @@
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-inner">
         <header class="brand" id="brand">
-          <img class="brand-icon" src="/static/app-icon.svg?v=113" alt="" width="30" height="30">
+          <img class="brand-icon" src="/static/app-icon.svg" alt="" width="30" height="30">
           <span class="brand-name">Remote Come Troll</span>
           <div class="brand-actions">
             <button class="icon-btn" id="connect-btn" type="button" aria-label="Connect" title="Connect">
@@ -43,17 +43,6 @@
             </button>
           </div>
         </header>
-
-        <div class="side-tools">
-          <label class="find">
-            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.7" cy="8.7" r="5.2"/><path d="M12.7 12.7l4.3 4.3"/></svg>
-            <input id="find" type="search" placeholder="Find a session" aria-label="Find a session" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
-            <kbd id="find-key" aria-hidden="true"></kbd>
-          </label>
-          <button class="icon-btn settings-btn" type="button" aria-label="Settings" title="Settings">
-            <svg><use href="#i-settings"/></svg>
-          </button>
-        </div>
 
         <div class="threads-wrap" id="threads-wrap">
           <div class="threads" id="threads-scroll">
@@ -66,10 +55,14 @@
         <section class="usage" id="usage" aria-label="Plan usage" hidden></section>
 
         <footer class="side-foot">
-          <span id="side-state" class="sse" role="status"><i></i> Connecting</span>
+          <span id="side-state" class="sse" role="status"><i></i>Connecting</span>
           <!-- The phone app fills this slot with a connection button that
                opens its native connection sheet. The browser leaves it empty. -->
           <span id="phone-connection-slot"></span>
+          <!-- A phone has no room for this in the header, and the thumb is here. -->
+          <button class="icon-btn settings-btn" type="button" aria-label="Settings" title="Settings">
+            <svg><use href="#i-settings"/></svg>
+          </button>
         </footer>
       </div>
     </aside>
@@ -116,6 +109,7 @@
       </header>
 
       <div class="chat-wrap">
+        <p class="connection" id="connection" role="status"></p>
         <button class="jump-user" id="jump-user" type="button" aria-label="Jump to your message" title="Jump to your message" hidden>
           <span class="jump-user-label">You</span>
           <span class="jump-user-text" id="jump-user-text"></span>
@@ -147,7 +141,6 @@
         </div>
         <div class="composer-hint">
           <span id="composer-hint-text">Enter to send. Shift+Enter for a new line.</span>
-          <span id="composer-state"></span>
         </div>
       </div>
     </main>
@@ -325,11 +318,11 @@
     </section>
   </div>
 
-  <div class="toast-wrap" id="toast-wrap" hidden>
+  <div class="toast-wrap" id="toast-wrap">
     <div class="toast" id="toast" role="status"></div>
   </div>
 
-  <script src="/static/highlight.min.js?v=113"></script>
-  <script type="module" src="/static/app.js?v=143"></script>
+  <script src="/static/highlight.min.js"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>
