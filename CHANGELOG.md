@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A pane that you drop on **+ New** in the tmux sidebar no longer gets a window without
+  its sidebar when another layout update is waiting.
+
 ## [0.4.1] - 2026-12-24
 
 Only the names of the hooks changed. The phone app needs no update.

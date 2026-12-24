@@ -103,7 +103,7 @@ pub fn with_entry(
 ) -> io::Result<()> {
     if matches!(
         action,
-        "enable" | "ensure" | "resized" | "attach" | "toggle"
+        "enable" | "ensure" | "prepare" | "resized" | "attach" | "toggle"
     ) {
         return sidebars(options, action);
     }
@@ -164,7 +164,7 @@ pub fn with_entry(
             let (window, pane) = created
                 .split_once('\t')
                 .ok_or_else(|| io::Error::other("Missing new window target"))?;
-            let prepared = sidebars(options, "ensure");
+            let prepared = sidebars(options, "prepare");
             // Release startup even if layout preparation fails, so no shell stays blocked.
             let released = model::tmux(&options.socket, &["wait-for", "-S", &token]);
             prepared?;
@@ -656,6 +656,8 @@ fn queue_slot(options: &Options, action: &str) -> io::Result<Option<fs::File>> {
     )
 }
 
+/// `prepare` is an `ensure` that never skips. Its caller shows a new window next,
+/// so the rail must exist when this returns, not after a run that still waits.
 fn sidebars(options: &Options, action: &str) -> io::Result<()> {
     if !rt::exists(options) {
         return Ok(());
@@ -725,7 +727,7 @@ fn sidebars(options: &Options, action: &str) -> io::Result<()> {
         }
     }
     if let Err(error) = ensure(options) {
-        if matches!(action, "ensure" | "resized" | "attach") {
+        if matches!(action, "ensure" | "prepare" | "resized" | "attach") {
             rt::log(&error.to_string());
             return Ok(());
         }

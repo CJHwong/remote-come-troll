@@ -1151,7 +1151,7 @@ fn prepare_broken_window(options: &Options, pane: &str, window: &str) {
     let window = window.to_owned();
     std::thread::spawn(move || {
         let result = (|| {
-            crate::actions::with_entry(&options, "ensure", None, None)?;
+            crate::actions::with_entry(&options, "prepare", None, None)?;
             model::focus_pane(&options.socket, &pane, &window)
         })();
         if let Err(error) = result {

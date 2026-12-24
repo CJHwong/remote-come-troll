@@ -6112,6 +6112,50 @@ fn shared_sidebar_drop_on_new_focuses_the_broken_pane_with_a_rail() {
     assert!(!log.contains("Closing empty window"), "{log}");
 }
 
+/// A layout run that already waits makes a hook skip its own run. A drop on
+/// + New must not skip: it shows the window next, and the window needs its rail.
+#[test]
+fn shared_sidebar_drop_on_new_waits_for_its_rail_while_a_layout_run_is_queued() {
+    use std::os::fd::AsRawFd;
+    let mut setup = move_setup();
+    let sandbox = &setup.sandbox;
+    let sidebar = setup.sidebar.clone();
+    let second = setup.second.clone();
+    let source_row = sandbox
+        .tmux(&["capture-pane", "-p", "-t", &sidebar])
+        .lines()
+        .position(|line| line.contains("A two"))
+        .unwrap() as u16;
+    let first_window = sandbox.tmux(&["display-message", "-p", "-t", &setup.first, "#{window_id}"]);
+    let slots = fs::read_dir(sandbox.root.join("state"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("layout-queue-"))
+        .map(|path| fs::File::open(path).unwrap())
+        .collect::<Vec<_>>();
+    assert!(!slots.is_empty(), "no layout run used a queue slot");
+    for slot in &slots {
+        assert_eq!(unsafe { libc::flock(slot.as_raw_fd(), libc::LOCK_EX) }, 0);
+    }
+    setup
+        .client
+        .drag(sandbox, &sidebar, (5, source_row), (4, 0));
+    let shown = [
+        "display-message",
+        "-p",
+        "-t",
+        "move:",
+        "#{window_id}\t#{@window_sidebar_pane}",
+    ];
+    let mut state = String::new();
+    setup.client.wait("the broken window is shown", || {
+        state = sandbox.tmux(&shown);
+        !state.starts_with(&format!("{first_window}\t"))
+    });
+    let (_, rail) = state.split_once('\t').unwrap_or((&state, ""));
+    assert!(!rail.is_empty(), "{second} is shown without a sidebar");
+}
+
 /// Reordering after a break must not empty a window. The sidebar can act on a
 /// row from an older frame, so the drop re-checks the live pane count before a
 /// join removes the last content pane.
