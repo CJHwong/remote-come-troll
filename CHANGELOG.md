@@ -26,6 +26,11 @@ first screen shows the old background for a moment.
 - Each row shows the agent's logo with its state on the corner, and says the state in
   words. An unread reply is now blue, because red marks a failed turn.
 - The light at the edge of the list turns yellow when a session out of view needs you.
+- On an open foldable or a tablet the session list stays beside the conversation. A phone
+  still opens it with a button.
+- Each control reacts to a press. A key sinks and springs back, a choice presses in, and a
+  row dents. The question panel follows your finger and then settles.
+- Animations only move or fade, so they stay smooth on a slower phone.
 - A reply uses the full width of the column. The message it answers stays in a bar above.
 - Light and dark moved into **Settings**, which can also follow the system again.
 - The console has a soft moss background with green accents, in light and dark.

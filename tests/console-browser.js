@@ -10,8 +10,8 @@ async (page) => {
   const DESKTOP = { width: 1280, height: 800 };
   const browser = page.context().browser();
 
-  async function open(viewport, touch, colorScheme = "light") {
-    const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme });
+  async function open(viewport, touch, colorScheme = "light", screen = viewport) {
+    const context = await browser.newContext({ viewport, screen, hasTouch: touch, isMobile: touch, colorScheme });
     const tab = await context.newPage();
     tab.setDefaultTimeout(8000);
     const errors = [];
@@ -134,13 +134,103 @@ async (page) => {
     await tab.locator(".dock-keys").getByText("Enter").click();
     expect((await sent).postDataJSON().key === "Enter", "the wrong key was sent");
     await tab.locator(".dock-head").click();
-    expect(!(await tab.locator(".dock-screen").isVisible()), "the panel did not fold");
+    await tab.locator(".dock-screen").waitFor({ state: "hidden" });
     await choose(tab, "asks");
     // A digit picks a choice, but not while you type.
     await tab.locator("body").press("2");
     expect((await tab.locator(".choice").nth(1).getAttribute("aria-pressed")) === "true", "a digit picked nothing");
     await tab.locator(".other-line").press("3");
     expect((await tab.locator('.choice[aria-pressed="true"]').count()) === 1, "a typed digit picked a choice");
+    await close();
+  }
+
+  async function checkFoldable() {
+    const { tab, close } = await open(FOLDABLE, true);
+    expect(!(await tab.locator("#menu-btn").isVisible()), "an open foldable hides its list behind a button");
+    await choose(tab, "needle");
+    const list = await tab.locator(".sidebar").boundingBox();
+    const chat = await tab.locator(".chat").boundingBox();
+    expect(list.x === 0 && list.width > 200 && chat.x >= list.width - 1, "the list is not beside the conversation");
+    await close();
+    // The keyboard makes the page shorter, not the screen.
+    const typing = await open({ width: 720, height: 420 }, true, "light", FOLDABLE);
+    expect(!(await typing.tab.locator("#menu-btn").isVisible()), "the keyboard changed the layout");
+    await typing.close();
+    const side = await open({ width: 844, height: 390 }, true);
+    expect(await side.tab.locator("#menu-btn").isVisible(), "a phone on its side lost its list button");
+    await side.close();
+  }
+
+  async function checkSheet() {
+    const { tab, close } = await open(PHONE, true);
+    await choose(tab, "asks");
+    const head = tab.locator(".dock-head");
+    const down = () => tab.locator("#question").evaluate((panel) => parseFloat(getComputedStyle(panel).translate.split(" ")[1]) || 0);
+    const box = await head.boundingBox();
+    const [x, y] = [box.x + 60, box.y + box.height / 2];
+    await tab.mouse.move(x, y);
+    await tab.mouse.down();
+    await tab.mouse.move(x, y + 40, { steps: 4 });
+    expect(Math.abs((await down()) - 40) < 2, `the panel moved ${await down()} px for a finger that moved 40 px`);
+    await tab.waitForTimeout(300);
+    await tab.mouse.up();
+    await tab.waitForTimeout(400);
+    expect((await down()) === 0 && (await head.getAttribute("aria-expanded")) === "true", "a short pull did not settle back");
+    await tab.mouse.move(x, y);
+    await tab.mouse.down();
+    await tab.mouse.move(x, y + 260, { steps: 6 });
+    await tab.mouse.up();
+    await tab.locator(".choices").waitFor({ state: "hidden" });
+    expect((await head.getAttribute("aria-expanded")) === "false" && (await down()) === 0, "a long pull did not fold the panel");
+    await head.click();
+    await tab.locator(".choices").waitFor();
+    await tab.waitForTimeout(400);
+    expect((await head.getAttribute("aria-expanded")) === "true", "a press did not open the panel");
+    await close();
+  }
+
+  // Runs in the page: animations that repaint, because only these can skip it.
+  const slowMotion = () => {
+    const free = /^(transform|translate|scale|rotate|opacity|visibility|none)$/;
+    const found = [];
+    const properties = (style) => [...style].filter((name) => !name.startsWith("animation-") && !free.test(name));
+    const walk = (rules) => {
+      for (const rule of rules) {
+        if (rule instanceof CSSKeyframesRule) {
+          for (const step of rule.cssRules) found.push(...properties(step.style).map((name) => `${rule.name}: ${name}`));
+          continue;
+        }
+        const moving = rule.style?.transitionProperty || "";
+        found.push(...moving.split(",").map((name) => name.trim()).filter((name) => name && !free.test(name)).map((name) => `${rule.selectorText}: ${name}`));
+        if (rule.cssRules) walk(rule.cssRules);
+      }
+    };
+    for (const sheet of document.styleSheets) walk(sheet.cssRules);
+    return found;
+  };
+
+  async function checkMaterials() {
+    const { tab, close } = await open(PHONE, true);
+    const slow = await tab.evaluate(slowMotion);
+    expect(!slow.length, `these animations repaint on each frame:\n${slow.join("\n")}`);
+    await choose(tab, "asks");
+    const press = async (locator, read) => {
+      const box = await locator.boundingBox();
+      await tab.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await tab.mouse.down();
+      await tab.waitForTimeout(120);
+      const value = await locator.evaluate(read);
+      await tab.mouse.up();
+      return value;
+    };
+    const sunk = await press(tab.locator(".choice").first(), (node) => getComputedStyle(node).translate);
+    expect(sunk === "0px 2px", `a pressed choice is at ${sunk}`);
+    const key = await press(tab.locator(".done"), (node) => getComputedStyle(node).translate);
+    expect(key === "0px 3px", `a pressed key is at ${key}`);
+    await tab.locator("#menu-btn").click();
+    await tab.waitForTimeout(350);
+    const dent = await press(row(tab, "permission"), (node) => getComputedStyle(node, "::before").opacity);
+    expect(Number(dent) === 1, `a pressed row has a dent of ${dent}`);
     await close();
   }
 
@@ -227,6 +317,7 @@ async (page) => {
   await checkList();
   await checkAnswers();
   await checkKeys();
+  await Promise.all([checkFoldable(), checkSheet(), checkMaterials()]);
   const found = [];
   for (const scheme of ["light", "dark"]) {
     found.push(...(await Promise.all([

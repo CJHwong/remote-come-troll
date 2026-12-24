@@ -33,6 +33,97 @@ function words(question, answer) {
   return [...picked, answer.other.trim()].filter(Boolean).join(", ");
 }
 
+/** The panel is a sheet. It follows the finger, then settles open or folded. */
+function sheet(root, dock, head, settle) {
+  const body = () => [...dock.children].filter((part) => part !== head);
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let running = [];
+  let depth = 0;
+  let from = null;
+  let moved = 0;
+  let started = 0;
+  let dragged = false;
+
+  /** How far the open panel goes down until only its title shows. */
+  function measure() {
+    dock.classList.remove("folded");
+    const open = dock.offsetHeight;
+    dock.classList.add("folded");
+    depth = Math.max(open - dock.offsetHeight, 1);
+    dock.classList.remove("folded");
+  }
+  function place(down) {
+    root.style.translate = `0 ${down}px`;
+    for (const part of body()) part.style.opacity = 1 - Math.min(down / depth, 1);
+  }
+  function stop() {
+    for (const one of running) one.cancel();
+    running = [];
+  }
+  function clear() {
+    root.style.translate = "";
+    for (const part of body()) part.style.opacity = "";
+  }
+  const shift = () => parseFloat(getComputedStyle(root).translate.split(" ")[1]) || 0;
+
+  function finish(fold, start) {
+    const end = fold ? depth : 0;
+    const timing = { duration: still.matches ? 0 : 260, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" };
+    const opacity = (down) => 1 - Math.min(Math.max(down, 0) / depth, 1);
+    const slide = root.animate({ translate: [`0 ${start}px`, `0 ${end}px`] }, timing);
+    running = [slide, ...body().map((part) => part.animate({ opacity: [opacity(start), opacity(end)] }, timing))];
+    slide.onfinish = () => {
+      dock.classList.toggle("folded", fold);
+      stop();
+      clear();
+    };
+    settle(fold);
+  }
+  function grab() {
+    const folded = dock.classList.contains("folded");
+    const start = running.length ? shift() : folded ? null : 0;
+    stop();
+    measure();
+    return start ?? depth;
+  }
+
+  head.onpointerdown = (event) => {
+    if (event.button) return;
+    from = { pointer: event.clientY, panel: null };
+    started = event.timeStamp;
+    moved = 0;
+    dragged = false;
+    head.setPointerCapture(event.pointerId);
+  };
+  head.onpointermove = (event) => {
+    if (!from) return;
+    moved = event.clientY - from.pointer;
+    if (!dragged && Math.abs(moved) < 6) return;
+    if (!dragged) from.panel = grab();
+    dragged = true;
+    const down = from.panel + moved;
+    place(down < 0 ? down / 5 : Math.min(down, depth));
+  };
+  head.onpointerup = head.onpointercancel = (event) => {
+    if (from && dragged) {
+      const down = Math.min(from.panel + moved, depth);
+      const speed = moved / Math.max(event.timeStamp - started, 1);
+      const flicked = Math.abs(speed) > 0.5;
+      clear();
+      finish(flicked ? speed > 0 : down > depth / 2, down < 0 ? down / 5 : down);
+    }
+    from = null;
+    if (event.type === "pointercancel") dragged = false;
+  };
+  head.onclick = () => {
+    if (!dragged) {
+      const fold = head.ariaExpanded === "true";
+      finish(fold, grab());
+    }
+    dragged = false;
+  };
+}
+
 /** `api` holds readScreen, sendKey, sendAnswer, screenHtml, openTerminal, offline, report, newId and agentName. */
 export function questionPanel(root, api) {
   const folded = new Set();
@@ -115,6 +206,9 @@ export function questionPanel(root, api) {
 
   /** It folds to one line, so the reply above it can be read on a small screen. */
   function frame({ title, content, foot }) {
+    // A new view can arrive while the old one still slides.
+    for (const slide of root.getAnimations()) slide.cancel();
+    root.style.translate = "";
     const head = button("dock-head", null, el("span", { textContent: plain(title) }));
     head.insertAdjacentHTML("beforeend", CARET);
     const dock = el(
@@ -125,32 +219,15 @@ export function questionPanel(root, api) {
       foot,
     );
     const id = sessionId();
-    const fold = (value) => {
+    const settle = (value) => {
       folded[value ? "add" : "delete"](id);
-      dock.classList.toggle("folded", value);
       root.classList.toggle("folded", value);
       head.ariaExpanded = String(!value);
       if (!value && screen) void read();
     };
-    fold(folded.has(id));
-    let from = null;
-    let dragged = false;
-    head.onpointerdown = (event) => {
-      from = event.clientY;
-      dragged = false;
-      head.setPointerCapture(event.pointerId);
-    };
-    head.onpointermove = (event) => {
-      const moved = from === null ? 0 : event.clientY - from;
-      if (dragged || Math.abs(moved) < 28) return;
-      dragged = true;
-      fold(moved > 0);
-    };
-    head.onpointerup = head.onpointercancel = () => { from = null; };
-    head.onclick = () => {
-      if (!dragged) fold(!dock.classList.contains("folded"));
-      dragged = false;
-    };
+    dock.classList.toggle("folded", folded.has(id));
+    settle(folded.has(id));
+    sheet(root, dock, head, settle);
     return dock;
   }
 
