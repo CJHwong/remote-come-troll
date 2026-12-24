@@ -26,8 +26,9 @@ first screen shows the old background for a moment.
 - Each row shows the agent's logo with its state on the corner, and says the state in
   words. An unread reply is now blue, because red marks a failed turn.
 - The light at the edge of the list turns yellow when a session out of view needs you.
-- On an open foldable or a tablet the session list stays beside the conversation. A phone
-  still opens it with a button.
+- On an open foldable or a tablet the session list stays beside the conversation. The
+  button beside the title hides it, and the console remembers that. A phone, or a folded
+  foldable, still opens the list as its own page.
 - Each control reacts to a press. A key sinks and springs back, a choice presses in, and a
   row dents. The question panel follows your finger and then settles.
 - Animations only move or fade, so they stay smooth on a slower phone.

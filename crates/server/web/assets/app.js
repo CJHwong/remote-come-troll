@@ -3889,8 +3889,34 @@ function bindFind() {
   });
 }
 
+const listClosed = () => app.classList.contains("list-closed");
+
+/** The button opens the drawer on a phone, and hides or shows the list beside a conversation. */
+function labelMenuButton() {
+  const label = drawerLayout.matches ? "Open sessions" : listClosed() ? "Show sessions" : "Hide sessions";
+  const button = $("#menu-btn");
+  button.title = button.ariaLabel = label;
+  button.setAttribute("aria-expanded", String(drawerLayout.matches ? ui.sidebarOpen : !listClosed()));
+}
+
+function closeList(closed) {
+  if (closed === listClosed()) return;
+  const main = $(".main");
+  const before = main.getBoundingClientRect().left;
+  app.classList.add("list-moves");
+  app.classList.toggle("list-closed", closed);
+  storage.set("rct.list", closed ? "closed" : "open");
+  labelMenuButton();
+  const moved = before - main.getBoundingClientRect().left;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  main.animate({ translate: [`${moved}px 0`, "0 0"] }, { duration: 240, easing: "cubic-bezier(0.32, 0.72, 0, 1)" });
+}
+
 function openMenu() {
-  if (!drawerLayout.matches) return;
+  if (!drawerLayout.matches) {
+    closeList(false);
+    return;
+  }
   $("#menu-btn").setAttribute("aria-expanded", "true");
   ui.sidebarOpen = true;
   app.classList.add("menu-open");
@@ -3898,7 +3924,7 @@ function openMenu() {
 }
 
 function closeMenu() {
-  $("#menu-btn").setAttribute("aria-expanded", "false");
+  if (drawerLayout.matches) $("#menu-btn").setAttribute("aria-expanded", "false");
   ui.sidebarOpen = false;
   app.classList.remove("menu-open");
   backdrop.classList.remove("visible");
@@ -4066,7 +4092,12 @@ function bind() {
     syncMessageRail();
     updateJumpUser();
   });
-  $("#menu-btn").addEventListener("click", openMenu);
+  app.classList.toggle("list-closed", storage.get("rct.list") === "closed");
+  labelMenuButton();
+  $("#menu-btn").addEventListener("click", () => {
+    if (drawerLayout.matches) openMenu();
+    else closeList(!listClosed());
+  });
   backdrop.addEventListener("click", closeMenu);
   fileClose.addEventListener("click", () => closePanel());
   fileBackdrop.addEventListener("click", () => closePanel());
@@ -4085,6 +4116,7 @@ function bind() {
   });
   drawerLayout.addEventListener("change", () => {
     if (!drawerLayout.matches) closeMenu();
+    labelMenuButton();
   });
   toolsPopover.addEventListener("beforetoggle", (event) => {
     if (event.newState === "open") {
