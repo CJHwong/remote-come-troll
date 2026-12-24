@@ -6,8 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+The web console has new colors and type. Install the new phone app too, or its
+first screen shows the old background for a moment.
+
+### Changed
+
+- The console has a soft moss background with green accents, in light and dark.
+- Text uses Atkinson Hyperlegible, a typeface made for easy reading. Small text is
+  larger and darker, and a line of a reply is shorter. The terminal keeps its typeface.
+
 ### Fixed
 
+- Code blocks in a reply now use the console's code typeface instead of Courier.
 - A pane that you drop on **+ New** in the tmux sidebar no longer gets a window without
   its sidebar when another layout update is waiting.
 

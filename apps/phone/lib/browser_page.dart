@@ -148,7 +148,7 @@ class _BrowserPageState extends State<BrowserPage> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(cream)
+      ..setBackgroundColor(ground)
       ..setVerticalScrollBarEnabled(false)
       ..setHorizontalScrollBarEnabled(false)
       ..addJavaScriptChannel(
@@ -394,7 +394,7 @@ class _BrowserPageState extends State<BrowserPage> {
     };
     final theme = Theme.of(context);
     return Container(
-      color: cream.withValues(alpha: 0.96),
+      color: ground.withValues(alpha: 0.96),
       alignment: Alignment.center,
       padding: const EdgeInsets.all(28),
       child: Column(
@@ -454,7 +454,7 @@ class _BrowserPageState extends State<BrowserPage> {
         await SystemNavigator.pop();
       },
       child: Scaffold(
-        backgroundColor: cream,
+        backgroundColor: ground,
         body: SafeArea(
           bottom: false,
           child: Stack(
@@ -473,7 +473,7 @@ class _BrowserPageState extends State<BrowserPage> {
                 ),
               if (_error != null)
                 Container(
-                  color: cream,
+                  color: ground,
                   alignment: Alignment.center,
                   padding: const EdgeInsets.all(28),
                   child: Column(

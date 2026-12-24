@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 
-const cream = Color(0xFFF1F2ED);
-const surface = Color(0xFFF8F8F4);
-const ink = Color(0xFF141815);
-const ink2 = Color(0xFF5D675F);
-const line = Color(0xFFD8DDD4);
-const green = Color(0xFF0D6B57);
-const amber = Color(0xFF9B5A0C);
+const ground = Color(0xFFECEDE5);
+const surface = Color(0xFFFAFAF6);
+const ink = Color(0xFF1B2119);
+const ink2 = Color(0xFF485044);
+const line = Color(0xFFC9CFBF);
+const green = Color(0xFF2D5A34);
+const amber = Color(0xFF7A4300);
 
 ThemeData buildTheme() {
   return ThemeData(
@@ -15,7 +15,7 @@ ThemeData buildTheme() {
     splashColor: Colors.transparent,
     highlightColor: Colors.transparent,
     hoverColor: Colors.transparent,
-    scaffoldBackgroundColor: cream,
+    scaffoldBackgroundColor: ground,
     colorScheme:
         ColorScheme.fromSeed(
           seedColor: green,
