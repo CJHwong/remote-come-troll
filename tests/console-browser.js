@@ -150,6 +150,9 @@ async (page) => {
     const list = await tab.locator(".sidebar").boundingBox();
     const chat = await tab.locator(".chat").boundingBox();
     expect(list.x === 0 && list.width > 200 && chat.x >= list.width - 1, "the list is not beside the conversation");
+    const tools = ["#tasks-btn", "#files-btn", "#screen-btn"].map((name) => tab.locator(name));
+    const flat = async () => (await Promise.all(tools.map((tool) => tool.isVisible()))).every(Boolean) && !(await tab.locator("#tools-toggle").isVisible());
+    expect(await flat(), "an open foldable hides the tools in a menu");
     const button = tab.locator("#menu-btn");
     await button.click();
     await tab.locator(".sidebar").waitFor({ state: "hidden" });
@@ -159,6 +162,7 @@ async (page) => {
     expect((await button.getAttribute("aria-expanded")) === "false", "the button does not say that the list is hidden");
     // Folded, it is a phone, and the hidden list opens as its first page.
     await tab.setViewportSize(PHONE);
+    expect(!(await tools[0].isVisible()), "a folded phone has no room for the tools");
     await button.click();
     await tab.waitForTimeout(350);
     const drawer = await tab.locator(".sidebar").boundingBox();
@@ -179,12 +183,53 @@ async (page) => {
     expect(!(await side.tab.locator(".app.menu-open").count()) && !(await side.tab.locator(".sidebar").isVisible()), "a phone on its side has no drawer");
     await side.close();
     const tablet = await open({ width: 1200, height: 900 }, true);
-    await tablet.tab.locator("#tools-toggle").click();
-    await tablet.tab.locator('[data-tool="files"]').click();
+    await tablet.tab.locator("#files-btn").click();
     await tablet.tab.waitForTimeout(300);
     const parts = await Promise.all([".sidebar", ".main", ".file-panel"].map((part) => tablet.tab.locator(part).boundingBox()));
     expect(parts.every((part) => part.y === 0 && part.height === 900), `the tablet columns broke: ${JSON.stringify(parts)}`);
     await tablet.close();
+  }
+
+  // A new order moves the open session out of sight, and the list follows it.
+  async function checkFollow() {
+    const { tab, close } = await open({ width: 1280, height: 520 }, false);
+    await tab.evaluate(() => {
+      const Real = window.EventSource;
+      window.EventSource = class extends Real {
+        constructor(url) {
+          super(url);
+          this.addEventListener("state", (event) => { if (event.isTrusted) window.lastState = JSON.parse(event.data); });
+          window.place = (id, last) => {
+            const others = window.lastState.sessions.filter((one) => one.id !== id);
+            const one = window.lastState.sessions.find((row) => row.id === id);
+            const sessions = last ? [...others, one] : [one, ...others];
+            this.dispatchEvent(new MessageEvent("state", { data: JSON.stringify({ ...window.lastState, sessions }) }));
+          };
+        }
+      };
+    });
+    await choose(tab, "done-3");
+    await tab.waitForFunction(() => window.lastState?.selected?.id === "done-3");
+    const hidden = () => tab.evaluate(() => {
+      const row = document.querySelector('.thread[aria-current="true"]').getBoundingClientRect();
+      const list = document.querySelector("#threads-scroll").getBoundingClientRect();
+      return Math.round(Math.max(list.top - row.top, row.bottom - list.bottom, 0));
+    });
+    // The press on the row counts as a touch, so the list rests first.
+    await tab.waitForTimeout(2600);
+    for (const last of [true, false, true]) {
+      await tab.evaluate((end) => window.place("done-3", end), last);
+      await tab.waitForTimeout(700);
+      expect((await hidden()) === 0, `the open session is ${await hidden()} px out of sight at the ${last ? "end" : "start"}`);
+    }
+    await tab.locator("#threads-scroll").hover();
+    await tab.mouse.wheel(0, 5);
+    await tab.evaluate(() => window.place("done-3", false));
+    await tab.waitForTimeout(500);
+    expect((await hidden()) > 0, "the list moved while a person scrolled it");
+    await tab.waitForTimeout(3000);
+    expect((await hidden()) === 0, "the list did not follow after the scroll");
+    await close();
   }
 
   async function checkSheet() {
@@ -388,7 +433,7 @@ async (page) => {
   await checkList();
   await checkAnswers();
   await checkKeys();
-  await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion()]);
+  await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow()]);
   const found = [];
   for (const scheme of ["light", "dark"]) {
     found.push(...(await Promise.all([

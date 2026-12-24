@@ -1358,6 +1358,40 @@ function scheduleThreadScroll() {
   });
 }
 
+// The light covers this much of a row at each end of the list.
+const LIGHT_COVERS = 56;
+const LIST_RESTS_IN = 2500;
+let focusedPlace = "";
+let listMovedAt = -LIST_RESTS_IN;
+let followTimer = 0;
+
+/** Brings the open session back into sight, but never under a finger that still scrolls. */
+function showFocusedRow(behavior = "smooth") {
+  clearTimeout(followTimer);
+  const row = threadsEl.querySelector('.thread[aria-current="true"]');
+  if (!row) return;
+  const wait = LIST_RESTS_IN - (performance.now() - listMovedAt);
+  if (wait > 0) {
+    followTimer = setTimeout(showFocusedRow, wait);
+    return;
+  }
+  const view = threadsScroll.getBoundingClientRect();
+  const box = row.getBoundingClientRect();
+  const above = Math.min(0, box.top - view.top - LIGHT_COVERS);
+  const below = Math.max(0, box.bottom - view.bottom + LIGHT_COVERS);
+  const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (above || below) threadsScroll.scrollBy({ top: above || below, behavior: calm ? "auto" : behavior });
+}
+
+/** A list that only changes a title must not scroll, so this looks at the place of the row. */
+function followFocusedRow() {
+  const rows = [...threadsEl.querySelectorAll(".thread")];
+  const place = `${selectionKey()}\n${rows.findIndex((row) => row.ariaCurrent === "true")}`;
+  if (place === focusedPlace) return;
+  focusedPlace = place;
+  showFocusedRow();
+}
+
 const asksYou = (session) => needsTerminalInput(session) && !hostOffline(session);
 const placeOf = (session) => projectName(session.cwd) || session.profile || "session";
 
@@ -1432,6 +1466,7 @@ function showSelectedThread() {
     button.setAttribute("aria-current", String(rowKey === selectionKey()));
   }
   ui.selectedThreadId = selectionKey();
+  followFocusedRow();
 }
 
 /** On a phone the troll sits on the list. He sleeps while no agent needs you. */
@@ -1485,6 +1520,7 @@ function renderThreads() {
   ];
   const nothing = words.length ? "No one by that name lives under this bridge." : "No tmux sessions.";
   threadsEl.replaceChildren(...(rows.length ? rows : [el("p", "threads-empty", nothing)]));
+  followFocusedRow();
   updateThreadScroll();
 }
 
@@ -3943,6 +3979,8 @@ function openMenu() {
   }
   $("#menu-btn").setAttribute("aria-expanded", "true");
   ui.sidebarOpen = true;
+  listMovedAt = -LIST_RESTS_IN;
+  showFocusedRow("auto");
   app.classList.add("menu-open");
   backdrop.classList.add("visible");
 }
@@ -3964,6 +4002,9 @@ function bind() {
   }
 
   threadsScroll.addEventListener("scroll", scheduleThreadScroll, { passive: true });
+  for (const name of ["pointerdown", "touchmove", "wheel"]) {
+    threadsScroll.addEventListener(name, () => { listMovedAt = performance.now(); }, { passive: true });
+  }
   new ResizeObserver(scheduleThreadScroll).observe(threadsScroll);
   phoneLayout.addEventListener("change", placeUsage);
   placeUsage();

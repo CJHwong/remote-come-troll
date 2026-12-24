@@ -29,6 +29,10 @@ first screen shows the old background for a moment.
 - On an open foldable or a tablet the session list stays beside the conversation. The
   button beside the title hides it, and the console remembers that. A phone, or a folded
   foldable, still opens the list as its own page.
+- The list scrolls to the open session when a new order moves it out of sight. It waits
+  until you stop scrolling.
+- **Tasks**, **Files** and **Terminal** stand in the header of an open foldable or a
+  tablet, without a menu.
 - Each control feels like a cushion of moss. The side under your finger sinks first, and
   then it fills up again. The question panel follows your finger and then settles.
 - The side panel slides in and out, and its left edge glides when you enlarge it. A new
