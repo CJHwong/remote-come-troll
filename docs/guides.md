@@ -143,9 +143,19 @@ SSH navigation selects the pane on the remote machine. If tmux has a custom inst
 
 1. Start Claude Code or Codex in a tmux pane. The web console and phone show verified tmux sessions. The Mac menu also includes standalone terminal tabs.
 2. Right-click the menu bar icon and choose **Start Server**, then **Open Web Console**. The app passes a one-time owner code; the page exchanges it for a private session. Opening <http://127.0.0.1:8787> by hand does not authenticate, so use the menu item or `rc-troll serve --open`.
-3. Select a session. Use the composer to send a message, [review a long paste](#paste-text) or [attach an image](#paste-images). Select **Terminal** to answer a prompt directly in the pane.
+3. Select a session. Use the composer to send a message, [review a long paste](#paste-text) or [attach an image](#paste-images). When an agent waits for you, a yellow panel takes the place of the composer. See [Answer a question](#answer-a-question).
 
-A red dot marks an unread reply. Open the session to clear it, or press the dot to clear it and stay where you are. The session the page opens by itself stays unread until you click it. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel, but not the tmux sidebar.
+Each row shows the agent's logo with its state on the corner. **?** in yellow means that the session needs you, **!** in red that its last turn failed, and a turning ring that it works. Sessions that need you come first. Type in **Find a session** to filter by title, project, machine or agent.
+
+A blue dot marks an unread reply. Open the session to clear it, or press the dot to clear it and stay where you are. The session the page opens by itself stays unread until you click it. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel, but not the tmux sidebar.
+
+#### Answer a question
+
+The panel shows the question that Claude Code or Codex asks, with its choices. Pick one, or type your own answer in **Something else**. With several questions, the panel shows them one at a time and lists every answer before **Send answers**. Nothing is sent before that. Your picks stay with the session while you look at another one.
+
+The server checks that the same question is still open, and then presses the keys in the agent's own dialog. If the question has changed, or someone moved it at the terminal, nothing is sent and the panel says so. If the server cannot confirm the answer, the panel opens **Terminal** and does not send it again.
+
+A permission prompt has no choices here. The panel shows the end of the terminal and the keys to answer it. **Terminal keys** shows the same view for a question. Press the title to fold the panel and read the reply above it.
 
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 

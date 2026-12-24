@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Check the session list, the question panel and the page layout in a browser.
+
+Run after `cargo build --bin rc-troll`:
+
+    python3 tests/console-probe.py target/debug/rc-troll
+
+Made-up sessions run in a private tmux server with a temporary home. It never starts
+a real agent. question-probe.py answers the real clients.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from importlib.machinery import SourceFileLoader
+
+HERE = Path(__file__).resolve().parent
+shared = SourceFileLoader(
+    "status_clear_probe", str(HERE / "status-clear-probe.py")
+).load_module()
+
+PROMPT = "Do you want to proceed?\\n > 1. Yes\\n   2. No\\n"
+REPLY = """The split is ready. **Old clients keep working**, see `models.py`.
+
+## What changes
+
+- `accounts` keeps the name
+
+```sql
+SELECT name, owner, created_at, updated_at FROM accounts WHERE owner IS NOT NULL;
+```
+
+| Table | Rows |
+|---|---|
+| accounts | 40,000 |
+"""
+
+
+def question(text, header, many, labels):
+    options = [{"label": one, "description": f"About {one}"} for one in labels]
+    return {
+        "question": text,
+        "header": header,
+        "multiSelect": many,
+        "options": options,
+    }
+
+
+QUESTIONS = [
+    question(
+        "Which `services` should it show?",
+        "Services",
+        True,
+        ["Sign in", "Search", "Upload"],
+    ),
+    question(
+        "How often should it update?", "Updates", False, ["Every minute", "Hourly"]
+    ),
+]
+
+
+def message(role, *content):
+    return {
+        "type": role,
+        "timestamp": "2099-01-01T10:00:00.000Z",
+        "message": {"role": role, "content": list(content)},
+    }
+
+
+def tool(name, call, given):
+    return {"type": "tool_use", "id": call, "name": name, "input": given}
+
+
+def transcript(name):
+    records = [
+        message(
+            "user", {"type": "text", "text": "Split the table, and keep old clients."}
+        ),
+        message("assistant", tool("Bash", "run-1", {"command": "pytest accounts"})),
+        message(
+            "user", {"type": "tool_result", "tool_use_id": "run-1", "content": "ok"}
+        ),
+        message("assistant", {"type": "text", "text": REPLY}),
+    ]
+    if name == "asks":
+        records.append(
+            message(
+                "assistant",
+                tool("AskUserQuestion", "ask-1", {"questions": QUESTIONS}),
+            )
+        )
+    return "".join(json.dumps(record) + "\n" for record in records)
+
+
+# The name of a session, and the hook event that leaves it in its state.
+SESSIONS = {
+    "asks": {"event": "PermissionRequest", "tool": "AskUserQuestion"},
+    "permission": {"event": "PermissionRequest", "tool": "Bash"},
+    "busy": {"event": "UserPromptSubmit"},
+    "failed": {"event": "StopFailure"},
+    "needle": {"event": "SessionStart"},
+    **{f"done-{number}": {"event": "Stop"} for number in range(10)},
+}
+
+
+def start(tmux, home, log):
+    projects = home / ".claude/projects/work"
+    projects.mkdir(parents=True)
+    records = home / ".claude/sessions"
+    records.mkdir(parents=True)
+    work = home / "gateway"
+    work.mkdir()
+    now = int(time.time())
+    for name, event in SESSIONS.items():
+        shown = f"printf '{PROMPT}'; exec sleep 300"
+        info = tmux("new-session", "-dP", "-F", "#{pane_id} #{pane_pid}", shown)
+        pane, pid = info.split()
+        path = projects / f"{name}.jsonl"
+        path.write_text(transcript(name))
+        record = {
+            "sessionId": name,
+            "pid": int(pid),
+            "cwd": str(work),
+            "tmux": pane,
+            "name": f"Fix the {name} and a long title after it",
+        }
+        (records / f"{pid}.json").write_text(json.dumps(record))
+        line = {
+            "v": 1,
+            "session": name,
+            "agent": "claude",
+            "agent_pid": int(pid),
+            "ts": now,
+            "tmux": pane,
+            "cwd": str(work),
+            "transcript_path": str(path),
+            "agent_home": str(home / ".claude"),
+            **event,
+        }
+        with log.open("a") as stream:
+            stream.write(json.dumps(line) + "\n")
+
+
+def drive(root, origin, token):
+    session = f"rct-console-{os.getpid()}"
+    script = root / "console.js"
+    source = (HERE / "console-browser.js").read_text()
+    script.write_text(source.replace("ORIGIN", origin).replace("TOKEN", token))
+    try:
+        shared.browser(root, session, "open")
+        result = shared.browser(root, session, "run-code", f"--filename={script}")
+        assert "Console checks passed." in result, result
+        print("Console checks passed.")
+    finally:
+        subprocess.run(
+            ["playwright-cli", f"-s:{session}", "close"], cwd=root, capture_output=True
+        )
+
+
+def check(binary, root):
+    home = root / "home"
+    events = home / ".local/state/rc-troll/hosts"
+    events.mkdir(parents=True)
+    env = dict(os.environ, HOME=str(home), TMUX_TMPDIR=str(root))
+    for key in shared.ENV_KEYS:
+        env.pop(key, None)
+
+    def tmux(*args):
+        command = ["tmux", "-f", "/dev/null", *args]
+        return subprocess.check_output(command, env=env, text=True).strip()
+
+    port = shared.free_port()
+    config = root / "config.toml"
+    config.write_text(f"version=1\n[server]\nport={port}\n[usage]\nproviders=[]\n")
+    server = None
+    try:
+        host = os.uname().nodename.removesuffix(".local")
+        start(tmux, home, events / f"{host}-2099-01-01.jsonl")
+        server = subprocess.Popen(
+            [binary, "serve", "--no-connect", "--config", str(config)],
+            env=env,
+            stdout=subprocess.DEVNULL,
+        )
+        token = shared.wait_for_token(home)
+        shared.wait_for_listener(port)
+        drive(root, f"http://127.0.0.1:{port}", token)
+    finally:
+        if server:
+            server.terminate()
+            server.wait(timeout=10)
+        subprocess.run(["tmux", "kill-server"], env=env, capture_output=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    with tempfile.TemporaryDirectory(prefix="rct-console-") as directory:
+        check(Path(sys.argv[1]).resolve(), Path(directory))

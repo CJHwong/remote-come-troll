@@ -62,7 +62,9 @@ count what is running under it.
 When Codex calls `request_user_input_async`, its immediate tool return confirms
 that the question was posted. The menu, tmux sidebar and web console keep it
 pending while Codex continues working. Visiting the pane clears the unread
-indicator. The web and phone composer still directs you to **Terminal** to answer.
+indicator. The web and phone console shows the end of the terminal and its keys, because
+Codex records no such question that the console can answer. A synchronous
+`request_user_input` question shows [its choices](guides.md#answer-a-question).
 
 The recorder keeps the tool name and turn ID. It does not record the question
 or your answer. Each `UserPromptSubmit` in that turn counts as a response to one

@@ -9,14 +9,32 @@ All notable changes to this project are recorded here. The format follows
 The web console has new colors and type. Install the new phone app too, or its
 first screen shows the old background for a moment.
 
+### Added
+
+- Answer a question from Claude Code or Codex with its choices, on the phone or the
+  desktop. Pick one or several, or type your own answer. The server checks that the same
+  question is still open first. It never sends an answer twice, and it says so when it
+  cannot confirm one.
+- A permission prompt shows the end of the terminal and its keys in place of the message
+  box, so you no longer open **Terminal** first.
+- Find a session by its title, project, machine or agent.
+
 ### Changed
 
+- On a phone the session list fills the screen, with search and settings at the bottom.
+  Sessions that need you come first. The troll sleeps while no agent needs you.
+- Each row shows the agent's logo with its state on the corner, and says the state in
+  words. An unread reply is now blue, because red marks a failed turn.
+- The light at the edge of the list turns yellow when a session out of view needs you.
+- A reply uses the full width of the column. The message it answers stays in a bar above.
+- Light and dark moved into **Settings**, which can also follow the system again.
 - The console has a soft moss background with green accents, in light and dark.
 - Text uses Atkinson Hyperlegible, a typeface made for easy reading. Small text is
   larger and darker, and a line of a reply is shorter. The terminal keeps its typeface.
 
 ### Fixed
 
+- A short prompt in **Terminal** no longer opens with its first lines out of view.
 - Code blocks in a reply now use the console's code typeface instead of Courier.
 - A pane that you drop on **+ New** in the tmux sidebar no longer gets a window without
   its sidebar when another layout update is waiting.

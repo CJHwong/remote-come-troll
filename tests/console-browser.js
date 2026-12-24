@@ -1,0 +1,240 @@
+// The session list, the question panel and the page layout in Playwright.
+// console-probe.py fills ORIGIN and TOKEN. The answers here are stand-ins:
+// question-probe.py answers the real clients.
+async (page) => {
+  const expect = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  const PHONE = { width: 390, height: 844 };
+  const FOLDABLE = { width: 720, height: 800 };
+  const DESKTOP = { width: 1280, height: 800 };
+  const browser = page.context().browser();
+
+  async function open(viewport, touch, colorScheme = "light") {
+    const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme });
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(8000);
+    const errors = [];
+    tab.on("pageerror", (error) => errors.push(String(error)));
+    await tab.goto("ORIGIN/#token=TOKEN");
+    await tab.locator('.thread[data-session="asks"]').waitFor({ state: "attached" });
+    // The page picks a session by itself, and then a phone closes the list.
+    await tab.locator('.thread[aria-current="true"]').waitFor({ state: "attached" });
+    await tab.locator(".chat .turn").first().waitFor();
+    await tab.waitForTimeout(400);
+    return { tab, close: () => context.close().then(() => expect(!errors.length, errors.join("\n"))) };
+  }
+  const row = (tab, id) => tab.locator(`.thread[data-session="${id}"]`);
+  const title = (tab) => tab.locator(".dock-head span").textContent();
+  async function choose(tab, id) {
+    if ((await tab.locator("#menu-btn").isVisible()) && !(await tab.locator(".app.menu-open").count())) {
+      await tab.locator("#menu-btn").click();
+    }
+    await row(tab, id).click();
+    await tab.locator(".main:not(.is-loading)").waitFor();
+    await tab.waitForTimeout(450);
+  }
+
+  async function checkList() {
+    const { tab, close } = await open(PHONE, true);
+    if (!(await tab.locator(".app.menu-open").count())) await tab.locator("#menu-btn").click();
+    const ids = await tab.locator(".thread").evaluateAll((rows) => rows.map((one) => one.dataset.session));
+    expect(ids.slice(0, 2).sort().join() === "asks,permission", `waiting sessions are not first: ${ids}`);
+    expect((await row(tab, "asks").innerText()).includes("Needs you"), "a waiting row does not say so");
+    expect((await tab.locator(".brand .peek").getAttribute("data-mood")) === "awake", "the troll sleeps");
+    const light = tab.locator("#light-above");
+    await tab.locator("#threads-scroll").evaluate((list) => { list.scrollTop = 200; });
+    await tab.waitForFunction(() => document.querySelector("#light-above").classList.contains("asks"));
+    expect(Number(await light.evaluate((node) => node.style.opacity)) === 1, "the light is off over hidden rows");
+    await tab.locator("#threads-scroll").evaluate((list) => { list.scrollTop = 0; });
+    await tab.waitForFunction(() => document.querySelector("#light-above").style.opacity === "0");
+    await tab.locator("#find").fill("needle gate");
+    await tab.waitForFunction(() => document.querySelectorAll(".thread").length === 1);
+    expect(await row(tab, "needle").isVisible(), "the search found another session");
+    await tab.locator("#find").fill("nothing like this");
+    await tab.locator(".threads-empty").waitFor();
+    await tab.locator("#find").press("Escape");
+    await row(tab, "asks").waitFor();
+    await tab.locator(".side-tools .settings-btn").click();
+    await tab.locator('[data-theme-choice="dark"]').click();
+    expect((await tab.locator("html").getAttribute("data-theme")) === "dark", "dark was not applied");
+    await tab.locator('[data-theme-choice="system"]').click();
+    expect((await tab.locator("html").getAttribute("data-theme")) === null, "system kept a fixed theme");
+    await tab.locator("#settings-done").click();
+    await close();
+  }
+
+  async function fillAnswers(tab) {
+    expect((await title(tab)) === "Which services should it show?", await title(tab));
+    expect(await tab.locator(".done").isDisabled(), "an empty answer can be sent");
+    await tab.locator(".choice").nth(0).click();
+    await tab.locator(".choice").nth(2).click();
+    await tab.locator(".other-line").fill("Billing");
+    await tab.locator(".done").click();
+    // One answer only: a typed answer replaces the choice, and a choice replaces the text.
+    await tab.locator(".choice").nth(0).click();
+    await tab.locator(".other-line").fill("Never");
+    expect((await tab.locator('.choice[aria-pressed="true"]').count()) === 0, "two answers to one question");
+    await tab.locator(".choice").nth(1).click();
+    expect((await tab.locator(".other-line").inputValue()) === "", "the typed answer stayed");
+    await tab.getByText("Back", { exact: true }).click();
+    expect((await tab.locator('.choice[aria-pressed="true"]').count()) === 2, "Back lost the choices");
+    await tab.locator(".done").click();
+    await tab.locator(".done").click();
+    const review = await tab.locator(".reviews").innerText();
+    expect(review.includes("Sign in, Upload, Billing") && review.includes("Hourly"), review);
+  }
+
+  async function checkAnswers() {
+    const { tab, close } = await open(PHONE, true);
+    const sent = [];
+    let reply = { status: 409, json: { error: "Nothing was sent. The question has changed.", code: "question_changed" } };
+    await tab.route("**/answer", async (route) => {
+      sent.push(route.request().postDataJSON());
+      await tab.waitForTimeout(200);
+      if (reply) await route.fulfill(reply);
+      else await route.abort();
+    });
+    await choose(tab, "asks");
+    expect(!(await tab.locator("#composer").isVisible()), "the message box shows beside a question");
+    await fillAnswers(tab);
+    // Another session and back: the answers wait.
+    await choose(tab, "needle");
+    expect(await tab.locator("#composer").isVisible(), "no message box in a session that waits for nothing");
+    await choose(tab, "asks");
+    expect((await title(tab)) === "Ready to send?", "the answers did not wait");
+
+    await tab.locator(".done").dblclick();
+    await tab.locator(".dock-problem").waitFor();
+    expect(sent.length === 1, `a double press sent ${sent.length} answers`);
+    expect(JSON.stringify(sent[0].answers) === JSON.stringify([{ picked: [0, 2], other: "Billing" }, { picked: [1], other: "" }]), JSON.stringify(sent[0]));
+    expect(sent[0].questionId === "ask-1" && sent[0].expectedPaneId, JSON.stringify(sent[0]));
+    reply = null;
+    await tab.locator(".done").click();
+    // Nobody knows if it arrived: say so, open the terminal, and offer no second send.
+    await tab.locator("#screen-dialog").waitFor();
+    expect(sent.length === 2 && sent[0].requestId !== sent[1].requestId, "a new try kept the old request id");
+    await tab.locator("#file-close").click();
+    expect((await tab.locator(".dock-problem").innerText()).includes("may be incomplete"), "no word about the doubt");
+    expect((await tab.locator(".done").count()) === 0, "an uncertain answer can be sent again");
+    expect((await tab.getByText("Back to the choices").count()) === 0, "the choices came back");
+    await tab.waitForTimeout(1200);
+    expect(sent.length === 2, "the page sent the answer again by itself");
+    await close();
+  }
+
+  async function checkKeys() {
+    const { tab, close } = await open(DESKTOP, false);
+    await choose(tab, "permission");
+    expect((await title(tab)) === "Claude needs you", await title(tab));
+    await tab.waitForFunction(() => document.querySelector(".dock-screen").textContent.includes("Do you want to proceed?"));
+    const cut = await tab.locator(".dock-screen").evaluate((view) => view.scrollHeight - view.clientHeight);
+    expect(cut <= 1, `the short prompt is cut by ${cut} px`);
+    const sent = tab.waitForRequest("**/keys");
+    await tab.locator(".dock-keys").getByText("Enter").click();
+    expect((await sent).postDataJSON().key === "Enter", "the wrong key was sent");
+    await tab.locator(".dock-head").click();
+    expect(!(await tab.locator(".dock-screen").isVisible()), "the panel did not fold");
+    await choose(tab, "asks");
+    // A digit picks a choice, but not while you type.
+    await tab.locator("body").press("2");
+    expect((await tab.locator(".choice").nth(1).getAttribute("aria-pressed")) === "true", "a digit picked nothing");
+    await tab.locator(".other-line").press("3");
+    expect((await tab.locator('.choice[aria-pressed="true"]').count()) === 1, "a typed digit picked a choice");
+    await close();
+  }
+
+  // Runs in the page: what is off the side, too faint, too small to read or too small to press.
+  const inspect = (touch) => {
+    const paint = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    const rgba = (color) => {
+      paint.clearRect(0, 0, 1, 1);
+      paint.fillStyle = color;
+      paint.fillRect(0, 0, 1, 1);
+      return [...paint.getImageData(0, 0, 1, 1).data];
+    };
+    const light = (color) => {
+      const [red, green, blue] = rgba(color).map((part) => {
+        const value = part / 255;
+        return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    };
+    const ground = (node) => {
+      for (let at = node; at; at = at.parentElement) {
+        const color = getComputedStyle(at).backgroundColor;
+        if (rgba(color)[3] > 250) return color;
+      }
+      return "#fff";
+    };
+    const problems = [];
+    const wide = document.documentElement.scrollWidth - innerWidth;
+    if (wide > 0) problems.push(`the page is ${wide} px too wide`);
+    const inText = ".file-link, .image-ref, .user-more, #composer, #find";
+    for (const node of document.querySelectorAll("body *")) {
+      const box = node.getBoundingClientRect();
+      if (!box.width || box.right <= 0 || box.left >= innerWidth) continue;
+      if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      const name = `${node.tagName.toLowerCase()}.${node.className?.baseVal ?? node.className} "${node.textContent.trim().slice(0, 20)}"`;
+      const shown = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      if (touch && node.matches("button, input, textarea") && !node.matches(inText) && node.contains(shown) && Math.min(box.width, box.height) < 40) {
+        problems.push(`${name} is ${Math.round(box.width)} by ${Math.round(box.height)} px`);
+      }
+      if (![...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())) continue;
+      const style = getComputedStyle(node);
+      if (parseFloat(style.fontSize) < 12) problems.push(`${name} has ${style.fontSize} text`);
+      if (node.closest(":disabled, .screen, .sr-only")) continue;
+      const [text, back] = [light(style.color), light(ground(node))];
+      const contrast = (Math.max(text, back) + 0.05) / (Math.min(text, back) + 0.05);
+      if (contrast < 4.5) problems.push(`${name} has contrast ${contrast.toFixed(2)}`);
+    }
+    return [...new Set(problems)];
+  };
+
+  async function checkLayout(viewport, touch, scheme) {
+    const { tab, close } = await open(viewport, touch, scheme);
+    const found = [];
+    const look = async (view) => {
+      await tab.waitForTimeout(350);
+      const problems = await tab.evaluate(inspect, touch);
+      found.push(...problems.map((problem) => `${viewport.width} ${scheme} ${view}: ${problem}`));
+    };
+    if ((await tab.locator("#menu-btn").isVisible()) && !(await tab.locator(".app.menu-open").count())) await tab.locator("#menu-btn").click();
+    await look("list");
+    await choose(tab, "needle");
+    await look("conversation");
+    await choose(tab, "permission");
+    await look("keys");
+    await choose(tab, "asks");
+    await look("question");
+    await tab.locator(".choice").nth(0).click();
+    await tab.locator(".done").click();
+    await tab.locator(".choice").nth(0).click();
+    await tab.locator(".done").click();
+    await look("review");
+    for (const tool of ["terminal", "files", "tasks"]) {
+      if (await tab.locator(`#tab-${tool}`).isVisible()) await tab.locator(`#tab-${tool}`).click();
+      else if (await tab.locator("#tools-toggle").isVisible()) {
+        await tab.locator("#tools-toggle").click();
+        await tab.locator(`[data-tool="${tool}"]`).click();
+      } else await tab.locator(tool === "terminal" ? "#screen-btn" : `#${tool}-btn`).click();
+      await look(tool);
+    }
+    await close();
+    return found;
+  }
+
+  await checkList();
+  await checkAnswers();
+  await checkKeys();
+  const found = [];
+  for (const scheme of ["light", "dark"]) {
+    found.push(...(await Promise.all([
+      checkLayout(PHONE, true, scheme),
+      checkLayout(FOLDABLE, true, scheme),
+      checkLayout(DESKTOP, false, scheme),
+    ])).flat());
+  }
+  expect(!found.length, `${found.length} layout problems:\n${found.join("\n")}`);
+  return "Console checks passed.";
+}
