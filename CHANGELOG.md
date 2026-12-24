@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The hooks now have a name, so the `/hooks` list in Codex no longer shows
+  "Unnamed hook". Codex asks you to review them again after the update.
+
 ## [0.4.0] - 2026-12-24
 
 The Mac app and the tmux sidebar changed. The phone app needs no update: it shows
