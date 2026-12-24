@@ -12,7 +12,7 @@ toml = "1.2"
 toml_edit = "0.22"
 shellexpand = "3"
 tempfile = "3"
-rc-troll-usage = { version = "0.4.1", path = "../usage" }
+rc-troll-usage = { version = "0.5.0", path = "../usage" }
 
 notify = "8.2"
 

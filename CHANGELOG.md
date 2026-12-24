@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
 The web console has new colors and type. Install the new phone app too, or its
 first screen shows the old background for a moment.
 
