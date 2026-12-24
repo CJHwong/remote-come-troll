@@ -29,8 +29,10 @@ first screen shows the old background for a moment.
 - On an open foldable or a tablet the session list stays beside the conversation. The
   button beside the title hides it, and the console remembers that. A phone, or a folded
   foldable, still opens the list as its own page.
-- Each control reacts to a press. A key sinks and springs back, a choice presses in, and a
-  row dents. The question panel follows your finger and then settles.
+- Each control feels like a cushion of moss. The side under your finger sinks first, and
+  then it fills up again. The question panel follows your finger and then settles.
+- The side panel slides in and out, and its left edge glides when you enlarge it. A new
+  tab comes in from its own side, and the line below the tabs moves with it.
 - Animations only move or fade, so they stay smooth on a slower phone.
 - A reply uses the full width of the column. The message it answers stays in a bar above.
 - Light and dark moved into **Settings**, which can also follow the system again.

@@ -97,6 +97,9 @@
   --code-attr: #7a4300;
   --code-comment: #50594c;
   --shadow: 0 1px 2px rgba(20, 24, 21, 0.04), 0 10px 30px rgba(20, 24, 21, 0.06);
+  --hollow: rgb(38 60 22 / 24%);
+  --gleam: rgb(255 255 255 / 80%);
+  --cast: rgb(20 30 15 / 18%);
   --font-display: "Bricolage Grotesque", "Atkinson Hyperlegible Next", "PingFang TC", "Noto Sans TC", sans-serif;
   --font-body: "Atkinson Hyperlegible Next", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
   --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -151,6 +154,9 @@
   --code-attr: #f0c05a;
   --code-comment: #a2aa9b;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 36px rgba(0, 0, 0, 0.3);
+  --hollow: rgb(0 0 0 / 55%);
+  --gleam: rgb(255 255 255 / 9%);
+  --cast: rgb(0 0 0 / 60%);
   color-scheme: dark;
   }
 }
@@ -200,6 +206,9 @@
   --code-attr: #f0c05a;
   --code-comment: #a2aa9b;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 36px rgba(0, 0, 0, 0.3);
+  --hollow: rgb(0 0 0 / 55%);
+  --gleam: rgb(255 255 255 / 9%);
+  --cast: rgb(0 0 0 / 60%);
   color-scheme: dark;
 }
 
@@ -2302,94 +2311,71 @@ body::-webkit-scrollbar,
   opacity: 0;
 }
 
-/* Materials. Each control shows what it is made of when you press it. Only movement and
-   opacity animate, so a press never waits for a repaint.
-   A key is solid, with an edge below its face. It sinks onto the edge and springs back. */
+/* Materials. Each control is a cushion of moss that rests softly on the page. cushion.js
+   sinks the side under the finger and puts the shade there, below the words. */
 :where(button) {
   position: relative;
+  isolation: isolate;
 }
 
-.btn,
-.done,
-.send,
-.choice,
-.history-btn {
-  --edge: var(--line-strong);
-  --depth: 3px;
-  transition: translate 0.24s cubic-bezier(0.3, 1.7, 0.5, 1);
+.hollow {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: clip;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hollow > div {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 200px;
+  height: 200px;
+  background: radial-gradient(
+    closest-side,
+    var(--hollow),
+    color-mix(in srgb, var(--hollow) 50%, transparent) 42%,
+    color-mix(in srgb, var(--hollow) 14%, transparent) 72%,
+    transparent
+  );
+}
+
+:is(.done, .send, .btn-primary, .segments [aria-pressed="true"]) {
+  --hollow: rgb(0 24 4 / 42%);
+}
+
+/* A border is part of the cushion. */
+.choice > .hollow {
+  inset: -2px;
+}
+
+/* A row has no edge of its own, so its dent gets a soft one. */
+.thread > .hollow {
+  inset: 3px 6px;
+  border-radius: 13px;
 }
 
 .btn:not(.btn-primary, .screen-latest) {
+  border-radius: 11px;
   background: var(--surface);
+  box-shadow: inset 0 1px 0 var(--gleam), 0 1px 1px rgb(20 30 15 / 7%), 0 3px 8px -3px var(--cast);
 }
 
-.done,
-.send,
-.btn-primary {
-  --edge: color-mix(in srgb, var(--accent) 58%, black);
+.btn.history-btn {
+  border-radius: 999px;
 }
 
-.choice {
-  --depth: 2px;
+:is(.done, .send, .btn-primary) {
+  border-radius: 12px;
 }
 
-.choice[aria-pressed="true"] {
-  --edge: var(--accent);
-}
-
-.btn::after,
-.done::after,
-.send::after,
-.choice::after,
-.history-btn::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-bottom: var(--depth) solid var(--edge);
-  border-radius: inherit;
-  pointer-events: none;
-  transform: translateY(var(--depth));
-  transition: opacity 0.12s;
-}
-
-:is(.btn, .done, .send, .choice, .history-btn):active:not(:disabled) {
-  translate: 0 var(--depth);
-  transition-duration: 0.05s;
-}
-
-:is(.btn, .done, .send, .choice, .history-btn):active:not(:disabled)::after {
-  opacity: 0;
-  transition-duration: 0.05s;
-}
-
-/* Everything else is soft, like moss: it dents under the finger and fills up again. */
-button::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: rgb(0 0 0 / 5%);
-  box-shadow: inset 0 2px 7px rgb(0 0 0 / 30%);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.3s;
-}
-
-button:active:not(:disabled)::before {
-  opacity: 1;
-  transition-duration: 0.04s;
-}
-
-.icon-btn,
-.attach-image,
-.plain,
-.code-copy {
-  transition: scale 0.26s cubic-bezier(0.3, 1.7, 0.5, 1);
-}
-
-:is(.icon-btn, .attach-image, .plain, .code-copy):active:not(:disabled) {
-  scale: 0.92;
-  transition-duration: 0.05s;
+:is(.done, .send, .btn-primary):not(:disabled) {
+  background-image: linear-gradient(color-mix(in srgb, var(--accent) 88%, white), var(--accent) 60%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%), 0 1px 1px rgb(20 30 15 / 20%),
+    0 5px 14px -5px color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
 summary:active,
@@ -3952,8 +3938,8 @@ a:active {
   min-width: 0;
   min-height: 0;
   border-left: 1px solid var(--line);
+  overflow: clip;
   background: var(--surface);
-  animation: panel-in 0.18s ease;
 }
 
 .file-head {
@@ -3976,21 +3962,36 @@ a:active {
   flex: none;
   gap: 4px;
   border-bottom: 1px solid var(--line);
-  padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  --start: max(12px, env(safe-area-inset-left));
+  --end: max(12px, env(safe-area-inset-right));
+  position: relative;
+  padding: 0 var(--end) 0 var(--start);
+}
+
+/* One line for the three tabs, so it can slide from one to the next. */
+.panel-tabs::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: var(--start);
+  width: calc((100% - var(--start) - var(--end) - 8px) / 3);
+  height: 3px;
+  background: var(--accent);
+  pointer-events: none;
+  translate: calc(var(--tab, 0) * (100% + 4px));
+  transition: translate 0.26s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .panel-tabs button {
   flex: 1;
   min-height: 46px;
   border: 0;
-  border-bottom: 3px solid transparent;
   background: transparent;
   color: var(--muted);
   font-size: 16px;
 }
 
 .panel-tabs button[aria-selected="true"] {
-  border-bottom-color: var(--accent);
   color: var(--ink);
   font-weight: 650;
 }
@@ -4199,17 +4200,6 @@ a:active {
   background: rgba(8, 12, 10, 0.45);
 }
 
-@keyframes panel-in {
-  from {
-    opacity: 0;
-    transform: translateX(18px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @media (min-width: 1100px) {
   .app.file-open {
     grid-template-columns: var(--list) minmax(0, 1fr) clamp(360px, 34vw, 520px);
@@ -4293,6 +4283,41 @@ a:active {
   z-index: 38;
   width: 100%;
   border-left: 0;
+}
+
+/* The panel is closed for the page, and still slides out of sight. */
+.file-panel.leaving[hidden] {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 38;
+  display: flex !important;
+  pointer-events: none;
+}
+
+.session-tool.leaving[hidden] {
+  position: absolute;
+  inset: 0;
+  display: flex !important;
+  pointer-events: none;
+}
+
+.file-backdrop.leaving[hidden] {
+  display: block !important;
+  pointer-events: none;
+}
+
+/* The panel is already narrow, so this holds the space that it leaves on its right. */
+.file-panel.shrinking {
+  z-index: 38;
+  overflow: visible;
+}
+
+.file-panel.shrinking::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 100%;
+  width: 100vw;
+  background: inherit;
 }
 
 .app.file-max ~ .file-backdrop {
