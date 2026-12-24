@@ -240,23 +240,68 @@ async (page) => {
     const slow = await tab.evaluate(slowMotion);
     expect(!slow.length, `these animations repaint on each frame:\n${slow.join("\n")}`);
     await choose(tab, "asks");
-    const press = async (locator, read) => {
+    // The side under the finger must go down first, and the button must keep its own markup.
+    const press = async (locator, name) => {
+      // A trial click waits until the button stands still and nothing covers it.
+      await locator.click({ trial: true });
       const box = await locator.boundingBox();
-      await tab.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await tab.mouse.down();
-      await tab.waitForTimeout(120);
-      const value = await locator.evaluate(read);
-      await tab.mouse.up();
-      return value;
+      const before = await locator.evaluate((node) => node.childElementCount);
+      const hold = async (part) => {
+        await tab.mouse.move(box.x + box.width * part, box.y + box.height / 2);
+        await tab.mouse.down();
+        const held = await locator.elementHandle();
+        await tab.waitForTimeout(260);
+        expect(await held.evaluate((node) => node.isConnected), `the page replaced ${name} during the press`);
+        const seen = await locator.evaluate((node) => ({
+          // Below zero, the right side is the far one.
+          lean: new DOMMatrix(getComputedStyle(node).transform).m13,
+          shade: Number(getComputedStyle(node.querySelector(".hollow")).opacity),
+        }));
+        // A finger that leaves the button does not click it.
+        await tab.mouse.move(1, 1);
+        await tab.mouse.up();
+        return seen;
+      };
+      const [left, right] = [await hold(0.15), await hold(0.85)];
+      expect(left.lean * right.lean < 0 && right.lean < 0, `${name} leans ${left.lean} on the left and ${right.lean} on the right`);
+      expect(left.shade > 0.9 && right.shade > 0.9, `${name} has a shade of ${left.shade} and ${right.shade}`);
+      await tab.waitForTimeout(1100);
+      const after = await locator.evaluate((node) => [node.childElementCount, getComputedStyle(node).transform]);
+      expect(after[0] === before && after[1] === "none", `${name} did not fill up again: ${after}`);
     };
-    const sunk = await press(tab.locator(".choice").first(), (node) => getComputedStyle(node).translate);
-    expect(sunk === "0px 2px", `a pressed choice is at ${sunk}`);
-    const key = await press(tab.locator(".done"), (node) => getComputedStyle(node).translate);
-    expect(key === "0px 3px", `a pressed key is at ${key}`);
+    await press(tab.locator(".choice").first(), "a choice");
+    // Without an answer this key is disabled, and a disabled key does not move.
+    await tab.locator(".choice").first().click();
+    await press(tab.locator(".done"), "a key");
     await tab.locator("#menu-btn").click();
     await tab.waitForTimeout(350);
-    const dent = await press(row(tab, "permission"), (node) => getComputedStyle(node, "::before").opacity);
-    expect(Number(dent) === 1, `a pressed row has a dent of ${dent}`);
+    await press(row(tab, "permission"), "a row");
+    await close();
+  }
+
+  // The side panel must move for each change, and end with nothing left over.
+  async function checkPanelMotion() {
+    const { tab, close } = await open(DESKTOP, false);
+    await choose(tab, "asks");
+    const click = (selector) => tab.evaluate((name) => {
+      document.querySelector(name).click();
+      const moved = [...document.querySelectorAll(".file-panel, .session-tool")];
+      return moved.filter((node) => node.getAnimations().length).map((node) => node.id).join(" ");
+    }, selector);
+    const steps = [
+      ["#screen-btn", "file-panel"], ["#tab-files", "files-dialog screen-dialog"], ["#tab-tasks", "tasks-dialog files-dialog"],
+      ["#file-max", "file-panel"], ["#file-max", "file-panel"], ["#file-close", "file-panel tasks-dialog"],
+    ];
+    for (const [selector, wanted] of steps) {
+      const moved = await click(selector);
+      expect(moved === wanted, `${selector} moved "${moved}", not "${wanted}"`);
+      await tab.waitForTimeout(450);
+    }
+    // Changes that come faster than the movement.
+    for (const selector of ["#screen-btn", "#file-close", "#files-btn", "#tab-tasks", "#tab-terminal", "#file-max", "#file-close"]) await click(selector);
+    await tab.waitForTimeout(450);
+    const left = await tab.evaluate(() => [document.querySelectorAll(".leaving, .shrinking").length, document.querySelector("#file-panel").checkVisibility()]);
+    expect(left[0] === 0 && !left[1], `the closed panel left ${left}`);
     await close();
   }
 
@@ -343,7 +388,7 @@ async (page) => {
   await checkList();
   await checkAnswers();
   await checkKeys();
-  await Promise.all([checkFoldable(), checkSheet(), checkMaterials()]);
+  await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion()]);
   const found = [];
   for (const scheme of ["light", "dark"]) {
     found.push(...(await Promise.all([

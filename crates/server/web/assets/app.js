@@ -2,6 +2,8 @@ import { releasePreview } from "./image-viewer.js";
 import { attachmentDrafts } from "./attachments.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 import { startUsage } from "./usage.js";
+import { startCushions } from "./cushion.js";
+import * as panelMotion from "./panel-motion.js";
 import { questionPanel } from "./question.js";
 import { face, gamePad, peek } from "./troll.js";
 
@@ -2337,6 +2339,7 @@ const fileIndex = $("#file-index");
 const filePreview = $("#file-preview");
 const panelOverlay = window.matchMedia("(max-width: 1099px), (pointer: coarse) and (orientation: landscape) and (max-height: 520px)");
 const toolButtons = { tasks: tasksBtn, files: $("#files-btn"), terminal: $("#screen-btn") };
+const toolViews = { tasks: tasksDialog, files: filesDialog, terminal: screenDialog };
 let panelRoute = null;
 let panelOpener = null;
 let listPosition = 0;
@@ -2382,10 +2385,26 @@ function writePanelHistory() {
   history[method]({ ...history.state, rctPanel: panelRoute }, "");
 }
 
+const tabOf = (route) => (route.view === "preview" ? "files" : route.view);
+
+/** Moves the old view out and the new one in, in the order of the tabs. */
+function moveViews(previous, route) {
+  const place = (at) => panelTabs.findIndex((node) => node.dataset.view === tabOf(at));
+  $(".panel-tabs").style.setProperty("--tab", place(route));
+  if (!previous) return;
+  const steps = place(route) - place(previous);
+  if (steps) {
+    panelMotion.leaveView(toolViews[tabOf(previous)], Math.sign(steps));
+    panelMotion.enterView(toolViews[tabOf(route)], Math.sign(steps));
+  } else if (previous.view !== route.view) {
+    panelMotion.enterView(filesDialog, route.view === "preview" ? 1 : -1);
+  }
+}
+
 function showPanel(route, trigger, fromHistory = false) {
   if (!ui.selectedId || hostOffline(state.sessions.find((s) => sameSelection(s)))) return;
   const previous = panelRoute;
-  const tab = route.view === "preview" ? "files" : route.view;
+  const tab = tabOf(route);
   if (trigger instanceof HTMLElement && !filePanel.contains(trigger)) panelOpener = trigger;
   if (!previous && !panelOpener) panelOpener = toolButtons[tab];
   if (previous?.view === "terminal" && tab !== "terminal") stopTerminal();
@@ -2393,7 +2412,11 @@ function showPanel(route, trigger, fromHistory = false) {
   panelRoute = { ...route, sessionId: ui.selectedId, host: ui.selectedHost };
   if (!fromHistory) writePanelHistory();
   closeMenu();
-  if (!previous) setPanelVisible(true);
+  if (!previous) {
+    setPanelVisible(true);
+    panelMotion.openPanel(filePanel, fileBackdrop);
+  }
+  moveViews(previous, route);
   ui.fileRequest++;
   const preview = route.view === "preview";
   filesDialog.hidden = tab !== "files";
@@ -2444,6 +2467,7 @@ function openFile(path, line = 0, trigger = document.activeElement) {
 function hidePanel(restoreFocus = true) {
   if (!panelRoute) return;
   if (panelRoute.view === "terminal") stopTerminal();
+  panelMotion.closePanel(filePanel, fileBackdrop, toolViews[tabOf(panelRoute)]);
   panelRoute = null;
   ui.fileRequest++;
   screenDialog.hidden = tasksDialog.hidden = filesDialog.hidden = true;
@@ -3554,7 +3578,7 @@ function setFileMax(max) {
 }
 
 function toggleFileMax() {
-  setFileMax(!app.classList.contains("file-max"));
+  panelMotion.resizePanel(filePanel, () => setFileMax(!app.classList.contains("file-max")));
   fileMaxBtn.focus();
 }
 
@@ -4260,6 +4284,7 @@ async function boot() {
   }
   applyTheme();
   bind();
+  startCushions();
   render();
   booted = true;
   startUsage();
