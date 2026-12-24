@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-24
+
+Only the names of the hooks changed. The phone app needs no update.
+
 ### Changed
 
 - The hooks now have a name, so the `/hooks` list in Codex no longer shows
