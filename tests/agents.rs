@@ -503,7 +503,7 @@ fn wrong_usage_has_its_own_exit_code() {
         &["ask", "Local/5b77/3f9a1c20", "text"],
         &["task", "Local/5b77"],
         &["task", "3f9a1c20", "--wait"],
-        &["agents", "--from", "pi"],
+        &["agents", "--from", "robot"],
     ] {
         assert_eq!(home.run(1, args).code, 2, "{args:?}");
     }

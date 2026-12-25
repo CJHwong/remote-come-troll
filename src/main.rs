@@ -46,7 +46,7 @@ enum Command {
     RunEnd { session: String },
     /// Read plan usage from Ollama, Codex and Claude on this machine.
     Usage(usage::Options),
-    /// List the Claude Code and Codex sessions that an agent can ask.
+    /// List the Claude Code, Codex and Pi sessions that an agent can ask.
     Agents(agents::List),
     /// Send a message from this agent session to another one.
     Ask(agents::Ask),
