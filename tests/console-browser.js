@@ -222,6 +222,34 @@ async (page) => {
     await close();
   }
 
+  // The narrowest phone still shows the name beside the troll, on one line.
+  async function checkBrand() {
+    const { tab, close } = await open({ width: 320, height: 700 }, true);
+    if (!(await tab.locator(".app.menu-open").count())) await tab.locator("#menu-btn").click();
+    await tab.waitForTimeout(400);
+    const [lines, right, troll, select] = await tab.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector(".brand-name"));
+      return [range.getClientRects().length, range.getBoundingClientRect().right,
+        document.querySelector(".brand .peek").getBoundingClientRect().left,
+        getComputedStyle(document.querySelector(".thread-title")).userSelect];
+    });
+    expect(lines === 1 && right <= troll, `the name has ${lines} lines and ends at ${right}, the troll starts at ${troll}`);
+    expect(select === "none", "the text of the list can be selected");
+    // Android scales each line with the text size of the phone. The box must follow it.
+    await tab.locator('.thread[data-session="needle"]').click();
+    await tab.locator("#composer").waitFor();
+    for (const size of [22, 34]) {
+      const spare = await tab.locator("#composer").evaluate((box, line) => {
+        box.style.lineHeight = `${line}px`;
+        box.style.height = "auto";
+        return box.offsetHeight - line - 8;
+      }, size);
+      expect(Math.abs(spare) <= 1, `${spare} px are left under a line of ${size} px`);
+    }
+    await close();
+  }
+
   async function checkFoldable() {
     const { tab, close } = await open(FOLDABLE, true);
     await choose(tab, "needle");
@@ -678,7 +706,7 @@ async (page) => {
     await checkList();
     await checkAnswers();
     await checkKeys();
-    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename()]);
+    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename(), checkBrand()]);
     return "";
   }
 
