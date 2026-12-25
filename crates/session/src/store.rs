@@ -15,6 +15,9 @@ pub struct LiveRow {
     pub runtime: String,
     pub profile: String,
     pub title: String,
+    /// The title is the name that the agent has saved now. A hook event only carries the
+    /// name from its own time, so it must not replace this one.
+    pub named: bool,
     pub status: String,
     pub status_detail: String,
     pub dot_state: String,

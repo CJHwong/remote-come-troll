@@ -159,6 +159,8 @@ A permission prompt has no choices here. The panel shows the end of the terminal
 
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 
+To rename a session, tap its name at the top of the page, write the new one and press Enter. Escape keeps the old name. The page sends `/rename` to the agent, so the name also changes there. This is off while the agent waits for an answer or a permission. `/rename` with a name is the only slash command that the message box sends to Codex.
+
 Tap or click the field below the terminal to type: each key goes to the terminal while the field has the focus. On desktop, a click on the terminal output does the same. With a keyboard, move to the terminal output and press Enter. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.
 
 For Android access, choose **Connect Phone…**, then **Pair New Device**, and [pair the phone](../apps/phone/README.md#pair-and-verify). The code works once and expires after ten minutes. Starting the server or reopening the panel does not make a new code. **Stop Server** leaves menu tracking active. The app remembers the server setting for each configuration.

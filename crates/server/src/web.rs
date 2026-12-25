@@ -187,7 +187,8 @@ impl App {
             .await
         {
             if let Some(title) = data.as_object_mut().and_then(|d| d.remove("title")) {
-                if title.as_str().is_some_and(|t| !t.is_empty()) {
+                // The transcript repeats the agent's own title after a name that you chose.
+                if !s.named && title.as_str().is_some_and(|t| !t.is_empty()) {
                     v["title"] = title.clone()
                 }
                 v["titleFromTranscript"] = title

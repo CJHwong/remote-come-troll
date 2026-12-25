@@ -6,6 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Rename a session: tap its name at the top of the page. The new name goes to Claude Code
+  or Codex as `/rename`, also while it works. You can also send `/rename` with a name from
+  the message box.
+
+### Fixed
+
+- A new name from `/rename` shows within seconds. Before, the list kept the old name until
+  the next event of the session, and the conversation could show the title that Claude
+  Code found by itself.
+
 ## [0.5.2] - 2026-12-25
 
 ### Changed

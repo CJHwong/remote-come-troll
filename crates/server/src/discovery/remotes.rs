@@ -213,6 +213,7 @@ impl Remote {
                 .filter(|s| !s.is_empty())
             {
                 row.title = title.into();
+                row.named = true;
             }
         }
         scan::complete_codex_titles(&mut codex);

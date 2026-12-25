@@ -506,6 +506,13 @@ fn is_slash_command(text: &str) -> bool {
         .is_match(text.trim_start())
 }
 
+/// `/rename` with a name on one line. It keeps the thread, unlike a command such as `/new`,
+/// and with a name it opens no dialog, so the message path may send it to Codex.
+fn is_rename(text: &str) -> bool {
+    text.strip_prefix("/rename ")
+        .is_some_and(|name| !name.trim().is_empty() && !name.contains(['\n', '\r']))
+}
+
 fn is_uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {
@@ -531,11 +538,11 @@ async fn validate_send(
                 "Codex messages cannot contain a null character.",
             ));
         }
-        if is_slash_command(text) {
+        if is_slash_command(text) && !is_rename(text) {
             return Err(ApiError::new(
                 409,
                 "terminal_command",
-                "Run slash commands in the Codex terminal.",
+                "Run slash commands in the Codex terminal, except /rename with a name.",
             ));
         }
         if !is_uuid(&session.session_id) || !discovery.confirms_codex_thread(session).await {
@@ -1396,6 +1403,18 @@ mod tests {
         assert!(is_slash_command("/test-plugin arg"));
         assert!(!is_slash_command("/status.html"));
         assert!(!is_slash_command("/ slash"));
+        // Codex may get a rename with a name, and no other command behind it.
+        assert!(is_rename("/rename Fix the /new page"));
+        for text in [
+            "/rename",
+            "/rename  ",
+            "/renamed x",
+            "/new",
+            "/rename a\n/new",
+            " /rename a",
+        ] {
+            assert!(!is_rename(text), "{text:?}");
+        }
     }
 
     struct Server {
