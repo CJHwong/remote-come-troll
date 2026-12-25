@@ -6,6 +6,28 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Preview** and **Raw** in the file reader. A Markdown file and an SVG open as a page or a
+  picture, and an HTML file opens as text. The reader remembers the last choice for each kind.
+  Pictures in a Markdown file load as you scroll to them, and its links open files of the
+  session.
+- An HTML preview shows the page in a sealed frame. It cannot read the console, call the
+  server or load anything from the internet. Its scripts stay off until you choose **Run
+  scripts**. In the phone app, that button needs the app of this version.
+
+### Changed
+
+- Block quotes and small headings (`####`) now show as such, also in the conversation.
+- On a phone, the title of the session list is on one line, and a long press in the list no
+  longer selects text.
+
+### Fixed
+
+- On a phone with a smaller or larger text size, the text of the message box is in the middle.
+- A link to a line scrolls to that line also when the line is empty or starts with coloured
+  text.
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

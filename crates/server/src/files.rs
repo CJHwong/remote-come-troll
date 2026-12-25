@@ -34,6 +34,15 @@ fn image_type(path: &Path) -> Option<&'static str> {
         },
     )
 }
+/// True for a file that `read` returned and that a browser can show as a page.
+pub fn is_page(file: &Value) -> bool {
+    let extension = file["path"]
+        .as_str()
+        .and_then(|path| Path::new(path).extension()?.to_str());
+    file["kind"] == "text"
+        && extension
+            .is_some_and(|name| ["html", "htm"].contains(&name.to_ascii_lowercase().as_str()))
+}
 /// The roots a session may preview. The session workspace and rc-troll's own
 /// attachment store are implicit. The filesystem root is never one. An agent
 /// started in the home directory grants that directory as its workspace; add a

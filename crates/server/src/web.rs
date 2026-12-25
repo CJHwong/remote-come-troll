@@ -785,8 +785,52 @@ async fn asset(Path(path): Path<String>) -> Response {
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
+/// Marks a reply that holds an HTML file of a session, which nobody here wrote or checked.
+#[derive(Clone, Copy)]
+struct Sealed {
+    scripts: bool,
+}
+impl Sealed {
+    /// `sandbox` without `allow-same-origin` makes the file a stranger to the console, also
+    /// when somebody opens its address directly. It gets its own styles and the pictures
+    /// inside it, and it may load nothing else.
+    fn policy(self) -> &'static str {
+        if self.scripts {
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+        } else {
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+        }
+    }
+}
+
+/// An HTML file as a page for the sealed frame in the file reader.
+async fn file_page(
+    State(a): State<Shared>,
+    Path(id): Path<String>,
+    Query(q): Query<Q>,
+) -> Result<Response> {
+    validate_id(&id)?;
+    let path = q.get("path").map(String::as_str).unwrap_or_default();
+    let host = q.get("host").map(String::as_str);
+    let runtime = a.runtime.borrow().clone();
+    let session = runtime.find(&id, host, 404).await?;
+    scoped(&session, host)?;
+    live(&session)?;
+    let file = files::read(&runtime.config, &session, path).await?;
+    let text = file["text"]
+        .as_str()
+        .filter(|_| files::is_page(&file))
+        .ok_or_else(|| ApiError::new(415, "kind", "only an HTML file has a page preview"))?;
+    let mut page = Html(text.to_owned()).into_response();
+    page.extensions_mut().insert(Sealed {
+        scripts: q.get("scripts").is_some_and(|value| value == "1"),
+    });
+    Ok(page)
+}
+
 async fn headers(request: axum::extract::Request<Body>, next: Next) -> Response {
     let mut r = next.run(request).await;
+    let sealed = r.extensions().get::<Sealed>().copied();
     // Only an asset under its version says otherwise. Everything else can be private.
     r.headers_mut()
         .entry(header::CACHE_CONTROL)
@@ -794,10 +838,14 @@ async fn headers(request: axum::extract::Request<Body>, next: Next) -> Response 
     for (k, v) in [
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
-        ("x-frame-options", "DENY"),
+        // Only the console itself may frame a sealed file, and nothing may frame the rest.
+        (
+            "x-frame-options",
+            if sealed.is_some() { "SAMEORIGIN" } else { "DENY" },
+        ),
         (
             "content-security-policy",
-            "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",
+            sealed.map_or("default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' data:; base-uri 'none'; frame-ancestors 'none'", Sealed::policy),
         ),
     ] {
         r.headers_mut().insert(
@@ -845,6 +893,7 @@ pub fn router(a: Shared) -> Router {
             "/api/sessions/{id}/{*action}",
             get(session_get).post(session_post),
         )
+        .route("/api/sessions/{id}/page", get(file_page))
         .route("/api/sessions/{id}/attachments", attachments.clone())
         // Open tabs from the initial image composer still use this path.
         .route("/api/sessions/{id}/images", attachments)
@@ -1110,6 +1159,88 @@ mod tests {
             assert_eq!(state["selected"]["paneId"], pane);
             assert_eq!(state["selected"]["title"], title);
         }
+    }
+
+    #[tokio::test]
+    async fn an_html_file_of_a_session_comes_sealed() {
+        use tower::util::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = dir.path().into();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("report.HTML"), "<h1>Report</h1>").unwrap();
+        std::fs::write(work.join("notes.md"), "# Notes").unwrap();
+        std::fs::write(dir.path().join("outside.html"), "<h1>Outside</h1>").unwrap();
+        let discovery = crate::Discovery::open(cfg.clone(), true);
+        let row = Session {
+            session_id: "run".into(),
+            runtime: "claude".into(),
+            host: "Local".into(),
+            pane_id: "%1".into(),
+            agent_pid: 4242,
+            cwd: work.to_string_lossy().into_owned(),
+            ..Session::default()
+        };
+        discovery.seed(vec![row], &[]).await;
+        let trust = Arc::new(crate::auth::Trust::open(dir.path()).unwrap());
+        let owner = trust.owner_fragment().to_owned();
+        let app = test_app(&cfg, discovery, trust);
+        let get = async |uri: &str, token: &str| {
+            let request = axum::http::Request::builder()
+                .uri(uri)
+                .header("host", "127.0.0.1:8788")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            router(app.clone()).oneshot(request).await.unwrap()
+        };
+        let header =
+            |reply: &Response, name: &str| reply.headers()[name].to_str().unwrap().to_owned();
+        let page = "/api/sessions/run/page?host=Local&path=report.HTML";
+
+        let still = get(page, &owner).await;
+        assert_eq!(still.status(), StatusCode::OK);
+        assert_eq!(header(&still, "content-type"), "text/html; charset=utf-8");
+        assert_eq!(header(&still, "x-frame-options"), "SAMEORIGIN");
+        let policy = header(&still, "content-security-policy");
+        assert!(
+            policy.starts_with("sandbox; default-src 'none';"),
+            "{policy}"
+        );
+        assert!(!policy.contains("script"), "{policy}");
+
+        let moving = get(&format!("{page}&scripts=1"), &owner).await;
+        let policy = header(&moving, "content-security-policy");
+        assert!(
+            policy.starts_with("sandbox allow-scripts; default-src 'none';"),
+            "{policy}"
+        );
+        assert!(!policy.contains("allow-same-origin"), "{policy}");
+
+        for (uri, token, status) in [
+            (page, "wrong", StatusCode::UNAUTHORIZED),
+            (
+                "/api/sessions/run/page?host=Local&path=notes.md",
+                &owner,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                "/api/sessions/run/page?host=other&path=report.HTML",
+                &owner,
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let refused = get(uri, token).await;
+            assert_eq!(refused.status(), status, "{uri}");
+            assert_eq!(header(&refused, "x-frame-options"), "DENY");
+        }
+        let outside = get(
+            "/api/sessions/run/page?host=Local&path=../outside.html",
+            &owner,
+        )
+        .await;
+        assert!(outside.status().is_client_error(), "{}", outside.status());
     }
 
     /// A web clear covers what the page showed. A later reply shows as unread again.

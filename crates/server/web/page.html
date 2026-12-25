@@ -178,9 +178,16 @@
       </section>
       <section id="files-dialog" class="session-tool" role="tabpanel" aria-labelledby="tab-files" hidden>
         <div class="panel-content" id="file-index"><div class="file-list" id="files-list"></div></div>
+        <div class="screen-tools" id="file-tools" role="toolbar" aria-label="File display" hidden>
+          <button class="btn" id="file-as-page" type="button" aria-pressed="false">Preview</button>
+          <button class="btn" id="file-as-text" type="button" aria-pressed="false">Raw</button>
+          <button class="btn" id="file-scripts" type="button" aria-pressed="false" title="Let the scripts in this file run" hidden>Run scripts</button>
+        </div>
         <div class="file-body" id="file-preview" tabindex="0" aria-label="File contents" hidden>
           <pre class="file-screen"><code id="file-text"></code></pre>
           <div class="file-image" id="file-image" hidden><img id="file-image-el" alt=""></div>
+          <div class="file-prose" id="file-prose" hidden></div>
+          <div class="file-frame" id="file-frame" hidden><p>Loading the page</p></div>
         </div>
       </section>
       <section id="screen-dialog" class="session-tool" role="tabpanel" aria-labelledby="tab-terminal" hidden>
