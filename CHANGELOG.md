@@ -6,6 +6,25 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-25
+
+### Changed
+
+- **Terminal** has no **Keyboard** button. Tap the field below it and each key goes to
+  the terminal, until you leave the field. The Tab key passes the field by: press Enter
+  on the terminal output to open it.
+- The terminal keys share one row on a phone.
+
+### Fixed
+
+- **Terminal** shows a full-screen program, such as Claude Code, without the shell output
+  from before it.
+- **Terminal** paints the exact colors of a program. The 16 named colors follow the theme
+  of the page. Reversed text is reversed, and a picture leaves its room empty.
+- The focus ring of the terminal field touches nothing, and you can read **Jump to
+  latest**.
+- The text in the message box and the terminal field sits in the middle.
+
 ## [0.5.1] - 2026-12-25
 
 ### Changed
