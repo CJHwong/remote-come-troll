@@ -1,6 +1,9 @@
 //! A question an agent asks its user: what the transcript records, and what the
 //! client draws for it in the terminal.
-use rc_troll_core::l1_entities::question::{Answer, Choice, Open, Question};
+use rc_troll_core::l1_entities::{
+    dialog::{Dialog, Row},
+    question::{Answer, Choice, Open, Question},
+};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
@@ -88,39 +91,11 @@ pub fn read_answer(value: &Value) -> Option<Answer> {
     })
 }
 
-/// Letters and digits only. A client wraps lines, draws borders and formats Markdown,
-/// and none of that changes the letters.
-fn letters(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-fn has(body: &str, text: &str) -> bool {
-    let text = letters(text);
-    text.is_empty() || body.contains(&text)
-}
-
 static ROW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*([❯›])?\s*(\d)\.\s+(?:\[(.)\]\s+)?(.*?)\s*$").expect("static regex")
 });
 static NEXT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*❯\s+(?:Next|Submit)\s*$").expect("static regex"));
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Row {
-    pub number: usize,
-    pub focused: bool,
-    pub ticked: Option<bool>,
-    label: String,
-}
-impl Row {
-    /// A narrow pane wraps a label, so the row may hold only its start.
-    fn is(&self, label: &str) -> bool {
-        let (row, label) = (letters(&self.label), letters(label));
-        !row.is_empty() && (row.starts_with(&label) || label.starts_with(&row))
-    }
-}
 
 /// How one client draws a question.
 pub(crate) struct Form {
@@ -130,25 +105,17 @@ pub(crate) struct Form {
     pub head: fn(&str) -> bool,
     /// The row for an answer that is not in the list, before anyone types in it.
     pub own_answer: &'static str,
+    /// The first row of the page that shows a set of answers once more, if there is one.
+    pub submit: Option<&'static str>,
     pub place: fn(&str) -> Option<(usize, usize)>,
 }
 
-/// The question a client shows now, read from the visible pane.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Dialog {
-    own_answer: &'static str,
-    /// Its number in the set and the size of the set, when the client names them.
-    place: Option<(usize, usize)>,
-    text: String,
-    letters: String,
-    pub rows: Vec<Row>,
-}
-impl Dialog {
+impl Form {
     /// The dialog must be the last thing on the screen. An answered question higher up
     /// has no footer, or it has the message box below it.
-    pub(crate) fn read(form: &Form, screen: &str) -> Option<Self> {
+    pub(crate) fn read(&self, screen: &str) -> Option<Dialog> {
         let lines: Vec<&str> = screen.lines().collect();
-        let foot = lines.iter().rposition(|line| line.contains(form.foot))?;
+        let foot = lines.iter().rposition(|line| line.contains(self.foot))?;
         let below = lines[foot + 1..]
             .iter()
             .filter(|line| !line.trim().is_empty());
@@ -156,7 +123,7 @@ impl Dialog {
         if below.clone().count() > 6 || below.clone().any(|line| boxed(&line)) {
             return None;
         }
-        let head = lines[..foot].iter().rposition(|line| (form.head)(line))?;
+        let head = lines[..foot].iter().rposition(|line| (self.head)(line))?;
         let body = &lines[head..foot];
         let rows = body.iter().filter_map(|line| {
             let found = ROW.captures(line)?;
@@ -168,53 +135,14 @@ impl Dialog {
             })
         });
         let text = body.join("\n");
-        Some(Self {
-            own_answer: form.own_answer,
-            place: (form.place)(&text),
-            letters: letters(&text),
+        Some(Dialog {
+            own_answer: self.own_answer,
+            submit: self.submit,
+            place: (self.place)(&text),
             rows: rows.collect(),
+            on_next: NEXT.is_match(&text),
             text,
         })
-    }
-    pub fn has(&self, text: &str) -> bool {
-        has(&self.letters, text)
-    }
-    pub fn row(&self, number: usize) -> Option<&Row> {
-        self.rows.iter().rev().find(|row| row.number == number)
-    }
-    /// The choices under question `place` are the ones the transcript has.
-    pub fn shows(&self, open: &Open, place: usize) -> bool {
-        let question = &open.questions[place];
-        let here = self
-            .place
-            .is_none_or(|shown| shown == (place + 1, open.questions.len()));
-        here && !letters(&question.text).is_empty()
-            && self.has(&question.text)
-            && question
-                .choices
-                .iter()
-                .enumerate()
-                .all(|(at, choice)| self.row(at + 1).is_some_and(|row| row.is(&choice.label)))
-            && self.row(question.choices.len() + 1).is_some()
-    }
-    /// Nobody typed an answer of their own at the terminal yet.
-    pub fn untyped(&self, question: &Question) -> bool {
-        self.row(question.choices.len() + 1)
-            .is_some_and(|row| row.is(self.own_answer) && row.ticked != Some(true))
-    }
-    /// Claude shows all answers of a set once more before it takes them.
-    pub fn review(&self) -> bool {
-        self.row(1).is_some_and(|row| row.is("Submit answers"))
-    }
-    /// The focus is on the row that ends a question with several answers.
-    pub fn on_next(&self) -> bool {
-        NEXT.is_match(&self.text)
-    }
-    pub fn focus(&self) -> Option<usize> {
-        self.rows
-            .iter()
-            .find(|row| row.focused)
-            .map(|row| row.number)
     }
 }
 
@@ -243,7 +171,15 @@ mod tests {
         assert!(dialog.shows(&open, 0) && dialog.untyped(&open.questions[0]));
         assert_eq!(dialog.row(1).unwrap().ticked, Some(true));
         assert_eq!(dialog.row(2).unwrap().ticked, Some(false));
-        assert!(dialog.on_next() && !dialog.review());
+        assert!(dialog.on_next && !dialog.review());
+    }
+    /// One more digit ends the set there. Codex has no such page, so it gets no such digit.
+    #[test]
+    fn only_claude_has_a_last_page_for_a_set() {
+        let claude = CLAUDE.replace("1. [✔] Sign in", "1. Submit answers");
+        assert!(read("claude", &claude).unwrap().review());
+        let codex = CODEX.replace("1. Minute ", "1. Submit answers ");
+        assert!(!read("codex", &codex).unwrap().review());
     }
     #[test]
     fn a_codex_dialog_must_be_at_the_same_place_in_the_set() {

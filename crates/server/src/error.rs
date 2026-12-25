@@ -3,6 +3,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use rc_troll_core::l1_entities::failure::{Failure, Kind};
 use serde_json::json;
 #[derive(Debug)]
 pub struct ApiError {
@@ -21,6 +22,22 @@ impl ApiError {
         }
     }
 }
+impl From<Failure> for ApiError {
+    fn from(failure: Failure) -> Self {
+        let status = match failure.kind {
+            Kind::Invalid => 400,
+            Kind::Conflict => 409,
+            Kind::TooLarge => 413,
+            Kind::Broken => 502,
+            Kind::Busy => 503,
+            Kind::Late => 504,
+        };
+        Self {
+            detail: failure.detail,
+            ..Self::new(status, failure.code, failure.message)
+        }
+    }
+}
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (
@@ -31,3 +48,28 @@ impl IntoResponse for ApiError {
     }
 }
 pub type Result<T> = std::result::Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The web page and the phone choose what to show from the status and the code.
+    #[test]
+    fn a_failure_keeps_its_words_and_gets_the_status_of_its_kind() {
+        for (kind, status) in [
+            (Kind::Invalid, 400),
+            (Kind::Conflict, 409),
+            (Kind::TooLarge, 413),
+            (Kind::Broken, 502),
+            (Kind::Busy, 503),
+            (Kind::Late, 504),
+        ] {
+            let error = ApiError::from(Failure::new(kind, "code", "text").with_detail("why"));
+            assert_eq!(error.status, status, "{kind:?}");
+            assert_eq!(
+                [&error.code, &error.message, &error.detail],
+                ["code", "text", "why"]
+            );
+        }
+    }
+}

@@ -1,0 +1,160 @@
+//! What the use cases ask of tmux, discovery and the transcripts.
+use super::*;
+use rc_troll_core::{
+    l1_entities::question::Open,
+    l2_use_cases::boundaries::{
+        AgentGateway, ClockGateway, QuestionGateway, Session as Live, SessionGateway,
+    },
+};
+use std::time::{Duration, Instant};
+
+/// What Claude Code reports while it waits for a choice that an Enter would make.
+const DIALOGS: [&str; 4] = [
+    "dialog open",
+    "permission prompt",
+    "sandbox request",
+    "worker request",
+];
+
+pub(super) struct Gateways<'a> {
+    pub config: &'a Config,
+    pub discovery: &'a Discovery,
+}
+
+pub(super) struct Terminal<'a> {
+    pub host: Host,
+    pub binary: &'a str,
+    pub session: Session,
+}
+impl Terminal<'_> {
+    pub fn pane(&self) -> &str {
+        &self.session.pane_id
+    }
+}
+
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
+}
+
+impl SessionGateway for Gateways<'_> {
+    type Row = Session;
+
+    async fn find(&self, id: &str, host: Option<&str>) -> Result<Live<Session>, Failure> {
+        let row = match self.discovery.lookup(id, host, false).await {
+            Lookup::Found(session) => *session,
+            Lookup::Ambiguous => {
+                return Err(Failure::new(
+                    Kind::Conflict,
+                    "host",
+                    "Two machines have this session. Open it from the session list again.",
+                ));
+            }
+            Lookup::Missing => return Err(Failure::stale("this session is no longer live")),
+        };
+        Ok(Live {
+            host: row.host.clone(),
+            pane: row.pane_id.clone(),
+            offline: row.connection == "offline",
+            needs_input: row.needs_input,
+            agent: rc_troll_agents::find(&row.runtime).map(|agent| agent as &dyn AgentGateway),
+            row,
+        })
+    }
+
+    async fn confirms_thread(&self, session: &Live<Session>) -> bool {
+        is_uuid(&session.row.session_id) && self.discovery.confirms_codex_thread(&session.row).await
+    }
+
+    async fn open_dialog(&self, session: &Live<Session>) -> Result<Option<String>, String> {
+        let reason = self.discovery.claude_waiting_for(&session.row).await?;
+        Ok(DIALOGS.contains(&reason.as_str()).then_some(reason))
+    }
+}
+
+impl<'a> TerminalGateway for Gateways<'a> {
+    type Terminal = Terminal<'a>;
+    type Guard = OwnedMutexGuard<()>;
+    type Image = Attachment;
+
+    fn terminal(&self, session: &Live<Session>) -> Result<Terminal<'a>, Failure> {
+        let (host, binary) = destination(self.config, &session.row)?;
+        Ok(Terminal {
+            host,
+            binary,
+            session: session.row.clone(),
+        })
+    }
+    async fn lock(&self, session: &Live<Session>) -> OwnedMutexGuard<()> {
+        lock_pane(&session.host, &session.pane).await
+    }
+    async fn verify_owner(&self, terminal: &Terminal<'a>) -> Result<(), Failure> {
+        verify_owner(&terminal.host, terminal.binary, &terminal.session).await
+    }
+    async fn look(&self, terminal: &Terminal<'a>) -> Result<String, Failure> {
+        capture(&terminal.host, terminal.binary, terminal.pane(), false).await
+    }
+    async fn look_in_color(&self, terminal: &Terminal<'a>) -> Result<String, Failure> {
+        capture(&terminal.host, terminal.binary, terminal.pane(), true).await
+    }
+    async fn verified_look(&self, terminal: &Terminal<'a>) -> Result<String, Failure> {
+        let (owner, screen) = tokio::join!(self.verify_owner(terminal), self.look(terminal));
+        owner?;
+        screen
+    }
+    async fn write(
+        &self,
+        terminal: &Terminal<'a>,
+        text: &str,
+        input: Input,
+    ) -> Result<(), Failure> {
+        write_text(
+            &terminal.host,
+            terminal.binary,
+            terminal.pane(),
+            text,
+            input,
+        )
+        .await
+    }
+    async fn press(&self, terminal: &Terminal<'a>, key: &str) -> Result<(), String> {
+        let args = ["send-keys", "-t", terminal.pane(), key];
+        tmux(&terminal.host, terminal.binary, &args, None).await?;
+        Ok(())
+    }
+    async fn store_image(
+        &self,
+        terminal: &Terminal<'a>,
+        image: Attachment,
+    ) -> Result<String, Failure> {
+        stage_image(self.config, &terminal.session, &terminal.host, image).await
+    }
+}
+
+impl ClockGateway for Gateways<'_> {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    async fn sleep(&self, time: Duration) {
+        tokio::time::sleep(time).await;
+    }
+    async fn within<Work>(&self, limit: Duration, work: Work) -> Option<Work::Output>
+    where
+        Work: Future + Send,
+        Work::Output: Send,
+    {
+        tokio::time::timeout(limit, work).await.ok()
+    }
+}
+
+impl QuestionGateway<Session> for Store {
+    async fn question(&self, session: &Live<Session>) -> Result<Option<Open>, Failure> {
+        Store::question(self, &session.row).await
+    }
+}

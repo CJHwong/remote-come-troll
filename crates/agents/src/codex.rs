@@ -1,8 +1,15 @@
 //! Codex: how it writes a conversation to its transcript.
 use crate::{
-    Agent, Answering, Readiness, Refusal, file_name,
-    question::{Dialog, Form},
+    Agent, file_name,
+    question::Form,
     timeline::{Timeline, blocks, join, str_at},
+};
+use rc_troll_core::{
+    l1_entities::{
+        dialog::Dialog,
+        failure::{Failure, Kind},
+    },
+    l2_use_cases::boundaries::{AgentGateway, Answering, Readiness},
 };
 use regex::Regex;
 use serde_json::Value;
@@ -30,6 +37,7 @@ const FORM: Form = Form {
     foot: "enter to submit",
     head: |line| PLACE.is_match(line),
     own_answer: "None of the above",
+    submit: None,
     place,
 };
 
@@ -70,31 +78,40 @@ impl Agent for Codex {
             )
         )
     }
+}
+impl AgentGateway for Codex {
+    fn name(&self) -> &'static str {
+        "Codex"
+    }
     fn dialog(&self, screen: &str) -> Option<Dialog> {
-        Dialog::read(&FORM, screen)
+        FORM.read(screen)
     }
     fn answering(&self) -> Answering {
         Answering::Note
     }
-    fn refuses(&self, text: &str) -> Option<Refusal> {
+    fn refuses(&self, text: &str) -> Option<Failure> {
         if text.contains('\0') {
-            return Some(Refusal {
-                status: 400,
-                code: "invalid_text",
-                message: "Codex messages cannot contain a null character.",
-            });
+            return Some(Failure::new(
+                Kind::Invalid,
+                "invalid_text",
+                "Codex messages cannot contain a null character.",
+            ));
         }
-        (is_slash_command(text) && !is_rename(text)).then_some(Refusal {
-            status: 409,
-            code: "terminal_command",
-            message: "Run slash commands in the Codex terminal, except /rename with a name.",
+        (is_slash_command(text) && !is_rename(text)).then(|| {
+            Failure::new(
+                Kind::Conflict,
+                "terminal_command",
+                "Run slash commands in the Codex terminal, except /rename with a name.",
+            )
         })
     }
-    fn refuses_paste(&self, text: &str) -> Option<Refusal> {
-        is_slash_command(text).then_some(Refusal {
-            status: 409,
-            code: "terminal_command",
-            message: "Run slash commands in the Codex terminal.",
+    fn refuses_paste(&self, text: &str) -> Option<Failure> {
+        is_slash_command(text).then(|| {
+            Failure::new(
+                Kind::Conflict,
+                "terminal_command",
+                "Run slash commands in the Codex terminal.",
+            )
         })
     }
     fn readiness(&self) -> Readiness {
