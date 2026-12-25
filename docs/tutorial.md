@@ -1,6 +1,6 @@
 # Your first session on Mac
 
-In this walkthrough you’ll watch a session change status, then use the menu bar to return to its terminal. You need a Mac running macOS 14 or later, Rust, Xcode Command Line Tools and a working installation of Claude Code or Codex.
+In this walkthrough you’ll watch a session change status, then use the menu bar to return to its terminal. You need a Mac running macOS 14 or later, Rust, Xcode Command Line Tools and a working installation of Claude Code, Codex or Pi.
 
 ## Open the app
 
@@ -15,7 +15,7 @@ Look for the troll in the menu bar. You can follow this tutorial with one local 
 
 ## Connect one agent
 
-1. In **Guided Setup**, choose **Set Up…** beside Claude Code or Codex. To reopen the assistant, right-click the menu bar icon and choose **Settings… → General → Guided Setup**.
+1. In **Guided Setup**, choose **Set Up…** beside Claude Code, Codex or Pi. To reopen the assistant, right-click the menu bar icon and choose **Settings… → General → Guided Setup**.
 2. Check the profiles shown, then choose **Install Plugin**. This installs the event recorder and registers the bundled plugin on this Mac.
 3. Start a fresh session with the agent you chose. In Codex, open `/hooks` and review the Remote Come Troll commands before approving them.
 

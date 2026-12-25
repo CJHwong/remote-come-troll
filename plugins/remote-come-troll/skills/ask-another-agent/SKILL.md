@@ -1,6 +1,6 @@
 ---
 name: ask-another-agent
-description: Send a message to another running Claude Code or Codex session and get its reply, with the rc-troll command. Use when the user wants another agent involved, or when another session clearly holds what you need. It reaches sessions that your own agent list does not show, such as Codex, and replaces typing into tmux. Also read it when a message starts with "[rc-troll".
+description: Send a message to another running Claude Code, Codex or Pi session and get its reply, with the rc-troll command. Use when the user wants another agent involved, or when another session clearly holds what you need. It reaches sessions that your own agent list does not show, such as Codex, and replaces typing into tmux. Also read it when a message starts with "[rc-troll".
 ---
 
 # Ask another agent
@@ -27,7 +27,7 @@ Do not ask for what you can find in files, and do not start a chain for its own 
   redirect, no `timeout`, no `&`. With anything else, Codex can block it or ask the user.
 - Put the text in single quotes. Other quotes and line breaks are safe inside them. Write an
   apostrophe as `'"'"'`, never as `'\''`.
-- If the error is `two_senders`, add `--from claude` or `--from codex` for the program you are.
+- If the error is `two_senders`, add `--from claude`, `--from codex` or `--from pi` for the program you are.
 
 ## Exit codes
 

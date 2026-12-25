@@ -43,7 +43,7 @@ Run these steps on the maintainer's Mac. The Mac needs an Apple Development iden
    - `Cargo.toml`: the workspace version and the path dependency versions.
    - `crates/config/Cargo.toml`, `crates/macos/Cargo.toml`, `crates/server/Cargo.toml`, `crates/tmux/Cargo.toml`: the path dependency versions. `grep -l 'path = "../' crates/*/Cargo.toml` lists every crate that has one.
    - `apps/phone/pubspec.yaml`: `X.Y.Z+N`. Increment the build number `N`.
-   - `plugins/remote-come-troll/.claude-plugin/plugin.json`: `version`.
+   - `plugins/remote-come-troll/.claude-plugin/plugin.json` and `plugins/remote-come-troll/package.json`: `version`. Pi reads the second one, and a test compares them.
 2. Run `cargo update --workspace` to refresh `Cargo.lock`.
 3. Move the `[Unreleased]` entries in `CHANGELOG.md` under a new `[X.Y.Z] - YYYY-MM-DD` heading.
 4. Run `bash scripts/check-release.sh vX.Y.Z`. It prints the version when the Rust and Android versions match the tag.
