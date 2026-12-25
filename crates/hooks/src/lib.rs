@@ -198,6 +198,58 @@ fn pid_terminal(pid: i32) -> (Option<String>, Option<String>) {
     (Some(fields[..5].join(" ")), tty)
 }
 
+/// Whether the agent writes the conversation of this session to a file with this path.
+fn expected_layout(agent: &str, session: &str, relative: &Path) -> bool {
+    let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    match agent {
+        "claude" => relative.starts_with("projects") && name == format!("{session}.jsonl"),
+        "pi" => relative.starts_with("sessions") && name.ends_with(&format!("_{session}.jsonl")),
+        _ => {
+            (relative.starts_with("sessions") || relative.starts_with("archived_sessions"))
+                && name.starts_with("rollout-")
+                && (name.ends_with(&format!("{session}.jsonl"))
+                    || (name.contains(&format!("{session}_")) && name.ends_with(".jsonl")))
+        }
+    }
+}
+
+/// The agent supplied this path. A missing or foreign-owned file is no evidence.
+fn own_transcript(agent: &str, root: &Path, session: &str, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // `pi --session-id` also takes a dot inside the name.
+    let in_id = |c: u8| {
+        c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-') || (agent == "pi" && c == b'.')
+    };
+    if !path.is_absolute() || session.is_empty() || !session.bytes().all(in_id) {
+        return false;
+    }
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut parts = relative.components();
+    let data_root = parts.clone().next().map(|part| root.join(part));
+    if !parts.all(|part| matches!(part, std::path::Component::Normal(_))) {
+        return false;
+    }
+    let contained = data_root
+        .and_then(|folder| folder.canonicalize().ok())
+        .zip(path.canonicalize().ok())
+        .is_some_and(|(folder, file)| file.starts_with(folder));
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    expected_layout(agent, session, relative)
+        && contained
+        && path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.uid() == euid)
+}
+
+/// The home that the user chose for Pi. Pi opens a `~` itself when the shell left it there.
+pub fn pi_home(chosen: &Path, user_home: &Path) -> PathBuf {
+    let inside = chosen.strip_prefix("~").map(|rest| user_home.join(rest));
+    inside.unwrap_or_else(|_| chosen.to_owned())
+}
+
 fn profile_metadata(
     agent: &str,
     session: &str,
@@ -207,62 +259,30 @@ fn profile_metadata(
     let (var, default) = match agent {
         "claude" => ("CLAUDE_CONFIG_DIR", ".claude"),
         "codex" => ("CODEX_HOME", ".codex"),
+        "pi" => ("PI_CODING_AGENT_DIR", ".pi/agent"),
         _ => return (None, None),
     };
-    let configured = variable(var).map(PathBuf::from);
+    let user_home = variable("HOME").map(PathBuf::from).unwrap_or_default();
+    let configured = variable(var).map(PathBuf::from).map(|chosen| match agent {
+        "pi" => pi_home(&chosen, &user_home),
+        _ => chosen,
+    });
     if configured.is_none() && transcript.is_none() {
         return (None, None);
     }
     let home = configured
         .clone()
-        .or_else(|| variable("HOME").map(|p| Path::new(&p).join(default)));
+        .unwrap_or_else(|| user_home.join(default));
     // SAFETY: geteuid has no preconditions.
     let euid = unsafe { libc::geteuid() };
-    let Some(root) = home
+    let Some(root) = Some(home)
         .filter(|p| p.is_absolute() && p.metadata().is_ok_and(|m| m.is_dir() && m.uid() == euid))
     else {
         return (None, None);
     };
     let transcript = transcript
         .map(Path::new)
-        .filter(|p| {
-            if !p.is_absolute()
-                || session.is_empty()
-                || !session
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-            {
-                return false;
-            }
-            let Ok(relative) = p.strip_prefix(&root) else {
-                return false;
-            };
-            if !relative
-                .components()
-                .all(|v| matches!(v, std::path::Component::Normal(_)))
-            {
-                return false;
-            }
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let layout = if agent == "claude" {
-                relative.starts_with("projects") && name == format!("{session}.jsonl")
-            } else {
-                (relative.starts_with("sessions") || relative.starts_with("archived_sessions"))
-                    && name.starts_with("rollout-")
-                    && (name.ends_with(&format!("{session}.jsonl"))
-                        || (name.contains(&format!("{session}_")) && name.ends_with(".jsonl")))
-            };
-            // The launch agent supplied this path. A missing or foreign-owned file is no evidence.
-            let data_root = relative
-                .components()
-                .next()
-                .map(|c| root.join(c))
-                .and_then(|r| r.canonicalize().ok());
-            let contained = data_root
-                .zip(p.canonicalize().ok())
-                .is_some_and(|(root, p)| p.starts_with(root));
-            layout && contained && p.metadata().is_ok_and(|m| m.is_file() && m.uid() == euid)
-        })
+        .filter(|path| own_transcript(agent, &root, session, path))
         .map(Path::to_path_buf);
     (configured.map(|_| root), transcript)
 }
@@ -422,6 +442,44 @@ mod tests {
         let child = hook_record("claude", data, 101, 1).unwrap();
         assert_eq!(child["agent_id"], "child");
         assert!(child.get("notification_type").is_none());
+    }
+
+    #[test]
+    fn pi_keeps_only_the_path_of_its_own_session_file() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("agent");
+        let folder = root.join("sessions/--example--");
+        fs::create_dir_all(&folder).unwrap();
+        let name = "2026-01-02T03-04-05-006Z_made-up.id.jsonl";
+        let own = |path: &Path, id: &str| own_transcript("pi", &root, id, path);
+        let file = folder.join(name);
+        assert!(!own(&file, "made-up.id"), "a file that is not there yet");
+        fs::write(&file, "{}").unwrap();
+        assert!(own(&file, "made-up.id"));
+        assert!(!own(&file, "other"), "the id of another session");
+        assert!(!own(&file, "id"), "only the end of an id");
+        assert!(!own(&file, ""), "no id");
+        let outside = [home.path().join(name), root.join(name)];
+        for path in &outside {
+            fs::write(path, "{}").unwrap();
+            assert!(!own(path, "made-up.id"), "{}", path.display());
+        }
+        let link = folder.join("2026_linked.jsonl");
+        std::os::unix::fs::symlink(&outside[0], &link).unwrap();
+        assert!(!own(&link, "linked"), "a link that leaves the folder");
+        let directory = folder.join("2026_folder.jsonl");
+        fs::create_dir(&directory).unwrap();
+        assert!(!own(&directory, "folder"), "not a regular file");
+    }
+
+    #[test]
+    fn a_tilde_in_the_home_of_pi_is_the_home_of_the_user() {
+        let home = |chosen| pi_home(Path::new(chosen), Path::new("/Users/example"));
+        assert_eq!(home("~/other"), Path::new("/Users/example/other"));
+        assert_eq!(home("/srv/pi"), Path::new("/srv/pi"));
+        for name in ["~else/other", "other", "a/~/other"] {
+            assert_eq!(home(name), Path::new(name));
+        }
     }
 
     #[test]

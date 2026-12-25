@@ -40,7 +40,7 @@ enum Command {
     /// Stage a compact composer attachment on its destination machine.
     #[command(hide = true)]
     StoreImage,
-    /// Record one Claude or Codex hook from standard input.
+    /// Record one event of Claude Code, Codex or Pi from standard input.
     Hook { agent: String },
     /// Record the end of an orchestrated session.
     RunEnd { session: String },
