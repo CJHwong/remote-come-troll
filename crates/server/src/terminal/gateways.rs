@@ -45,10 +45,14 @@ fn is_uuid(id: &str) -> bool {
 }
 
 fn activity(row: &Session) -> Activity {
+    // An open question that the user saw already has the status "idle".
+    if row.needs_input {
+        return Activity::Waiting;
+    }
     match row.status.as_str() {
-        "idle" => Activity::Idle,
+        // A reply that nobody read yet also calls for the user, but the prompt is free.
+        "idle" | "needs_you" => Activity::Idle,
         "busy" => Activity::Busy,
-        "needs_you" => Activity::Waiting,
         _ => Activity::Unknown,
     }
 }
@@ -204,5 +208,31 @@ impl ConversationGateway<Session> for Store {
             quiet,
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_open_question_waits_for_the_user() {
+        for (status, needs_input, expected) in [
+            ("idle", false, Activity::Idle),
+            ("needs_you", false, Activity::Idle),
+            ("needs_you", true, Activity::Waiting),
+            ("idle", true, Activity::Waiting),
+            ("busy", false, Activity::Busy),
+            ("busy", true, Activity::Waiting),
+            ("unknown", false, Activity::Unknown),
+            ("", false, Activity::Unknown),
+        ] {
+            let row = Session {
+                status: status.into(),
+                needs_input,
+                ..Session::default()
+            };
+            assert_eq!(activity(&row), expected, "{status} {needs_input}");
+        }
     }
 }
