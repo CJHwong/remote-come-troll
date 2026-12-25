@@ -91,6 +91,7 @@ pub fn run(config_path: Option<&Path>, port: Option<u16>) -> Result<(), String> 
     for tool in std::iter::once("tmux").chain(rc_troll_agents::all().map(|agent| agent.program())) {
         match transport::local_program(tool) {
             Some(path) => report!(true, tool, path.display().to_string()),
+            None if optional(tool) => report!(true, tool, "not installed (optional)"),
             None => warn!(tool, "not found on PATH"),
         }
     }
@@ -152,6 +153,11 @@ pub fn run(config_path: Option<&Path>, port: Option<u16>) -> Result<(), String> 
     } else {
         Ok(())
     }
+}
+
+/// A machine without Pi is complete.
+fn optional(tool: &str) -> bool {
+    tool == rc_troll_agents::PI.program()
 }
 
 fn writable(directory: &Path) -> bool {
@@ -230,6 +236,12 @@ fn port_state(host: &str, port: u16) -> Result<Option<bool>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_pi_can_be_absent_without_a_warning() {
+        let absent = ["tmux", "claude", "codex", "pi"].map(optional);
+        assert_eq!(absent, [false, false, false, true]);
+    }
 
     #[test]
     fn hook_count_uses_the_native_command_shape() {
