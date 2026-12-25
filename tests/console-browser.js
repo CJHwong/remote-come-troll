@@ -265,7 +265,16 @@ async (page) => {
     return { tab, server, close };
   }
 
-  // Pi has its own command for a name, and it writes a tab as four spaces.
+  const attachPicture = (tab) => tab.evaluate(async () => {
+    const picture = await new Promise((done) => document.createElement("canvas").toBlob(done));
+    const files = new DataTransfer();
+    files.items.add(new File([picture], "dot.png", { type: "image/png" }));
+    const picker = document.querySelector("#image-picker");
+    picker.files = files.files;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  // Pi has its own command for a name, it writes a tab as four spaces, and it takes a picture as a file.
   async function checkPi() {
     const { tab, server, close } = await checkAgent(PI);
     const sent = [];
@@ -281,7 +290,19 @@ async (page) => {
     await tab.locator(".turn.user.pending").getByText("Sent").waitFor();
     expect(sent.join() === "/name New name,a\tb", `the wrong text was sent: ${sent}`);
     await server.say("a    b");
-    await tab.locator(".turn.user.pending").waitFor({ state: "detached" });
+    const pending = tab.locator(".turn.user.pending");
+    await pending.waitFor({ state: "detached" });
+    await tab.route("**/sessions/needle/attachments", (route) => route.fulfill({ json: { ok: true } }));
+    await attachPicture(tab);
+    await tab.locator("#attachments .attachment-image img").waitFor();
+    await tab.locator("#composer").fill("What is it?");
+    await tab.locator("#send").click();
+    await pending.getByText("Sent").waitFor();
+    await server.say("What is it?");
+    await tab.waitForTimeout(200);
+    expect(await pending.count(), "a sent picture leaves without its mark");
+    await server.say("[Image #1] What is it?");
+    await pending.waitFor({ state: "detached" });
     await close();
   }
 

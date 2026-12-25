@@ -52,12 +52,15 @@ const words = (text) => String(text || "").replace(/\p{Default_Ignorable_Code_Po
 /** A shell command (`!ls`) shows without its mark. */
 const typed = ({ kind, text }) => words(kind === "shell" ? `!${text}` : text);
 
+/** Pi takes a picture only as a file, so the conversation has nothing but its mark. */
+const pictures = ({ images, text }) => images?.length || String(text || "").split(/\[Image #\d+\]/).length - 1;
+
 /** Takes out each message that the conversation now shows, and gives them back. */
 export function settle(key, messages) {
   const used = new Set();
   const shows = (entry) => messages.find((message) => {
     if (message.role !== "user" || message.from || message.seq < entry.after || used.has(message.seq)) return false;
-    if (entry.attached.length) return (message.images?.length || 0) >= entry.images.length;
+    if (entry.attached.length) return pictures(message) >= entry.images.length;
     return typed(message) === words(entry.text);
   });
   const settled = [];
