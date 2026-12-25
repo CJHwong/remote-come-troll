@@ -2795,7 +2795,8 @@ a:active {
   background: transparent;
   color: var(--ink);
   font-size: 17px;
-  line-height: 1.5;
+  /* A whole number. With 25.5px the browser rounds the text up, 1px above the middle. */
+  line-height: 26px;
   padding: 4px 0;
   resize: none;
 }
@@ -3510,20 +3511,36 @@ a:active {
 
 #terminal-entry {
   background: var(--surface);
-  padding: 6px max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  /* The focus ring reaches 4px outside the field, and it must touch nothing. */
+  padding: 12px max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+}
+
+/* The field and the keys are one block, so no line runs between them. */
+#terminal-entry + .screen-foot {
+  border-top-color: transparent;
 }
 
 #terminal-input {
   display: block;
   width: 100%;
-  height: 36px;
+  height: 40px;
   resize: none;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 11px;
   background: var(--surface-2);
   color: var(--ink);
-  padding: 6px 8px;
-  font: 16px/1.3 var(--font-mono);
+  padding: 8px 12px;
+  font: 16px/22px var(--font-mono);
+}
+
+#terminal-input:disabled {
+  opacity: 0.5;
+}
+
+/* The keys keep their room before the first read, so the terminal does not jump. */
+.screen-foot .key-row[hidden] {
+  display: flex;
+  visibility: hidden;
 }
 
 .screen-foot button[aria-pressed="true"] {
@@ -3595,7 +3612,8 @@ a:active {
   min-height: 0;
 }
 
-.screen-latest {
+/* Two classes, because the general .btn rule comes later in this file. */
+.btn.screen-latest {
   position: absolute;
   right: 12px;
   bottom: 10px;
@@ -3620,10 +3638,34 @@ a:active {
     overflow-x: visible;
   }
 
-  .key-row .btn {
-    min-width: 34px;
-    padding: 6px 8px;
+  #terminal-entry,
+  .screen-foot {
+    padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
   }
+
+  /* The eight keys share one row, and each stays wide enough for a finger. */
+  .screen-foot .key-row {
+    flex: 1;
+    gap: 3px;
+  }
+
+  .screen-foot .key-row .btn.btn {
+    flex: 1 1 auto;
+    padding: 6px 3px;
+  }
+}
+
+/* No room for eight fingers in one row: two even rows. */
+@media (max-width: 379px) {
+  .screen-foot .key-row,
+  .screen-foot .key-row[hidden] {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+  }
+}
+
+@media (max-width: 599px), (pointer: coarse) {
 
   .screen-tools .btn {
     padding: 4px 8px;
@@ -3792,6 +3834,10 @@ a:active {
 .ansi-fg-13 { color: var(--ansi-13); }
 .ansi-fg-14 { color: var(--ansi-14); }
 .ansi-fg-15 { color: var(--ansi-15); }
+
+/* Reversed text without colors of its own takes those of the screen. */
+.ansi-fg-screen { color: var(--screen); }
+.ansi-bg-ink { background-color: var(--screen-ink); }
 
 .ansi-bg-0 { background-color: var(--ansi-0); }
 .ansi-bg-1 { background-color: var(--ansi-1); }

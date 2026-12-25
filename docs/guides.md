@@ -159,7 +159,7 @@ A permission prompt has no choices here. The panel shows the end of the terminal
 
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 
-On desktop, click the terminal output to type. On Android, tap **Keyboard**. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.
+Tap or click the field below the terminal to type: each key goes to the terminal while the field has the focus. On desktop, a click on the terminal output does the same. With a keyboard, move to the terminal output and press Enter. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.
 
 For Android access, choose **Connect Phone…**, then **Pair New Device**, and [pair the phone](../apps/phone/README.md#pair-and-verify). The code works once and expires after ten minutes. Starting the server or reopening the panel does not make a new code. **Stop Server** leaves menu tracking active. The app remembers the server setting for each configuration.
 
