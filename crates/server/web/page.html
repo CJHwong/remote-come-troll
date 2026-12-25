@@ -198,13 +198,12 @@
           <pre class="screen" id="screen-text" tabindex="0" aria-label="Terminal output"></pre>
           <button class="btn screen-latest" id="screen-latest" type="button" hidden>Jump to latest</button>
         </div>
-        <div id="terminal-entry" hidden>
-          <textarea id="terminal-input" rows="1" inputmode="text" enterkeyhint="enter"
+        <div id="terminal-entry">
+          <textarea id="terminal-input" rows="1" tabindex="-1" disabled inputmode="text" enterkeyhint="enter"
             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
             aria-label="Type in the terminal" placeholder="Type in the terminal"></textarea>
         </div>
         <footer class="dialog-foot screen-foot">
-          <button class="btn" type="button" id="terminal-keyboard" aria-controls="terminal-entry" aria-pressed="false" disabled>Keyboard</button>
           <div class="key-row" id="screen-keys" hidden role="group" aria-label="Terminal keys">
             <button class="btn" type="button" data-key="Tab" aria-label="Send Tab">Tab</button>
             <button class="btn" type="button" data-key="Escape" aria-label="Send Escape">Esc</button>

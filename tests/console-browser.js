@@ -494,6 +494,39 @@ async (page) => {
     return widths.wide;
   }
 
+  // The page paints the color that the program chose, not one that is close to it.
+  async function checkColors() {
+    const { tab, close } = await open(PHONE, true);
+    const seen = await tab.evaluate(async () => {
+      const app = document.querySelector('script[type="module"][src*="app.js"]').src;
+      const { ansiHtml } = await import(app.replace("app.js", "terminal-colors.js"));
+      const screen = document.createElement("pre");
+      screen.className = "screen";
+      document.body.append(screen);
+      const paint = (codes) => {
+        screen.innerHTML = ansiHtml(`\x1b[${codes}mX<b>&\x1b[0m`);
+        const { color, backgroundColor } = getComputedStyle(screen.firstElementChild);
+        return [color, backgroundColor, screen.textContent].join(" ");
+      };
+      const found = ["38;5;137", "38;5;248;48;5;234", "38;2;1;2;3;48;2;250;128;7", "7;38;2;1;2;3;48;2;250;128;7", "58;5;1;38;5;16"].map(paint);
+      screen.innerHTML = ansiHtml("[\u{10eeee}\u0305\u030d\u{10eeee}\u0305\u030e]");
+      const picture = screen.textContent;
+      const own = getComputedStyle(screen);
+      const reversed = paint("7") === [own.backgroundColor, own.color, "X<b>&"].join(" ");
+      screen.remove();
+      return { found, reversed, picture };
+    });
+    const none = "rgba(0, 0, 0, 0)";
+    const wanted = [
+      ["rgb(175, 135, 95)", none], ["rgb(168, 168, 168)", "rgb(28, 28, 28)"],
+      ["rgb(1, 2, 3)", "rgb(250, 128, 7)"], ["rgb(250, 128, 7)", "rgb(1, 2, 3)"], ["rgb(0, 0, 0)", none],
+    ].map((pair) => [...pair, "X<b>&"].join(" "));
+    expect(seen.found.join("\n") === wanted.join("\n"), `wrong terminal colors:\n${seen.found.join("\n")}`);
+    expect(seen.picture === "[  ]", `a picture shows its marks: ${seen.picture}`);
+    expect(seen.reversed, "reversed text does not swap the screen colors");
+    await close();
+  }
+
   // The side panel must move for each change, and end with nothing left over.
   async function checkPanelMotion() {
     const { tab, close } = await open(DESKTOP, false);
@@ -610,7 +643,7 @@ async (page) => {
 
   async function checkLooks() {
     await checkLines();
-    const [, wide] = await Promise.all([checkGlide(), checkCells()]);
+    const [, wide] = await Promise.all([checkGlide(), checkCells(), checkColors()]);
     const found = [];
     for (const scheme of ["light", "dark"]) {
       found.push(...(await Promise.all([
