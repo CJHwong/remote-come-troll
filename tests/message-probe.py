@@ -87,6 +87,8 @@ class Agent:
         self.pane = rig.tmux("new-window", "-d", *report, *window, *command).strip()
         self.session = until(f"{name} in the list", self.row, 60)["id"]
         self.address = f"Local/{self.session}"
+        if first:
+            self.said("Ready.")
         until(f"{name} is free", self.is_free, 60)
 
     def client(self):
@@ -122,6 +124,9 @@ class Agent:
     def row(self):
         rows = self.rig.call("/api/state")[1]["sessions"]
         return next((row for row in rows if row["paneId"] == self.pane), None)
+
+    def is_listed(self):
+        return (self.row() or {}).get("id") == self.session
 
     def is_free(self):
         row = self.row()
@@ -162,9 +167,25 @@ class Agent:
 
         return until(f"{self.name} hears {words!r}", found, seconds)
 
+    def said(self, words):
+        """The answer is in the transcript, and nobody has read the task yet."""
+
+        def found():
+            answers = [m for m in self.messages() if m["role"] == "assistant"]
+            return any(words in (m.get("text") or "") for m in answers)
+
+        until(f"{self.name} says {words!r}", found)
+
+    def ask(self, helper, text=QUESTION):
+        """Ask in the name of this agent, but no agent waits for the answer."""
+        name = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}
+        env = {name[self.kind]: self.session}
+        return self.rig.run("ask", helper.address, text, env=env)
+
     def messages(self):
         path = f"/api/state?session={self.session}&host=Local"
-        return self.rig.call(path)[1]["selected"]["messages"]
+        selected = self.rig.call(path)[1]["selected"]
+        return selected["messages"] if selected else []
 
     def held(self):
         path = f"/api/sessions/{self.session}/held?host=Local"
@@ -308,11 +329,12 @@ class Rig:
         self.agents.append(agent)
         return agent
 
-    def pair(self, case, asker="claude", helper="codex", rights=FULL):
-        """An agent that asks on the word of its user, and one that knows the answer."""
+    def pair(self, case, asker="claude", helper="codex", rights=FULL, own=FULL):
+        """An agent that asks on the word of its user, and one that knows the answer. The helper
+        has its `own` rights."""
         with ThreadPoolExecutor() as pool:
             first = pool.submit(self.agent, asker, f"{case} asker", rights)
-            second = pool.submit(self.agent, helper, f"{case} helper")
+            second = pool.submit(self.agent, helper, f"{case} helper", own)
             asker, helper = first.result(), second.result()
         helper.on[QUESTION] = lambda turn: ANSWER
         asker.on["Ask the helper"] = asking(helper.address, QUESTION)
@@ -334,6 +356,12 @@ class Rig:
             if not self.root.exists():
                 return
             time.sleep(0.5)
+
+
+def sent(result):
+    """The address of the task, once its message is in the pane."""
+    assert " sent\n" in result.stdout, result
+    return result.stdout.split()[0]
 
 
 def look_again(asker, address):
@@ -407,6 +435,69 @@ def a_dropped_message_never_arrives(rig):
     asker.heard("hold_dropped")
     assert helper.decide(card, "release")[1]["code"] == "not_held"
     assert not any(QUESTION in turn.said for turn in helper.model.turns), "it arrived"
+
+
+def a_file_behind_a_mark_waits_for_the_user(rig):
+    """Claude Code opens the file of such a word before it asks anybody."""
+    asker, helper = rig.pair("mention", "claude", "claude", LIMITED, LIMITED)
+    private = rig.work / "private.txt"
+    private.write_text("Only the user reads this.")
+    result = asker.ask(helper, f"{QUESTION} It is in @{private} for you.")
+    assert result.returncode == 4 and " held\n" in result.stdout, result
+    card = helper.held()[0]
+    assert "file with @" in card["reason"], card
+    assert not any(QUESTION in turn.said for turn in helper.model.turns), "it arrived"
+    assert helper.decide(card, "drop")[0] == 200
+    # The same mode on both sides, and no such word: nobody has to decide.
+    sent(asker.ask(helper))
+
+
+def another_mode_needs_another_decision(rig):
+    asker, helper = rig.pair("mode", "codex", "claude", LIMITED, LIMITED)
+    assert " held\n" in asker.ask(helper).stdout
+    first = helper.held()[0]
+    helper.key("BTab")
+    until("the other mode", lambda: "accept edits on" in helper.screen())
+    status, reply = helper.decide(first, "release")
+    assert (status, reply["code"]) == (409, "mode_changed"), reply
+    second = helper.held()[0]
+    modes = first["receiverMode"], second["receiverMode"]
+    assert modes == ("default", "acceptEdits"), modes
+    assert helper.decide(second, "release")[0] == 200
+    helper.got(QUESTION)
+
+
+def a_mode_that_nobody_can_read_is_unknown(rig):
+    """A narrow pane cuts the name of the mode."""
+    asker, helper = rig.pair("narrow", "claude", "claude")
+    rig.tmux("resize-window", "-t", helper.pane, "-x", "20", "-y", "45")
+    until("the narrow pane", lambda: "bypass permissions on" not in helper.screen())
+    assert " held\n" in asker.ask(helper).stdout, helper.screen()
+    assert helper.held()[0]["receiverMode"] == "unknown", helper.held()
+
+
+def a_last_word_with_a_mark_goes_out(kind, *words):
+    """The client opens a list for such a word, and an Enter would only pick from it."""
+
+    def check(rig):
+        asker, helper = rig.pair(f"mark {kind}", "claude", kind)
+        for word in words:
+            text = f"{QUESTION} It is about {word}"
+            sent(asker.ask(helper, text))
+            helper.got(text)
+            until("the end of the turn", helper.is_free)
+
+    return check
+
+
+def words_of_an_open_question_are_refused(rig):
+    """The check after the paste would take them for a dialog, and keep the Enter back."""
+    asker, helper = rig.pair("prompt")
+    result = asker.ask(
+        helper, "It prints: Do you want to proceed? Which flag skips it?"
+    )
+    assert "error prompt_words:" in result.stderr, result
+    assert "proceed" not in helper.screen(), helper.screen()
 
 
 def a_busy_agent_is_left_alone(kind):
@@ -508,6 +599,50 @@ def a_closed_agent_gives_no_answer(rig):
     asker.heard("closed")
 
 
+def an_answer_outlives_its_session(case, kind, leave):
+    """Nobody reads the task before the helper is gone, but its transcript is still there."""
+
+    def check(rig):
+        asker, helper = rig.pair(case, "claude", kind)
+        task = sent(asker.ask(helper))
+        helper.said(ANSWER)
+        until("the end of the turn", helper.is_free)
+        leave(rig, helper)
+        until("the end of the session", lambda: not helper.is_listed())
+        result = rig.run("task", task)
+        assert result.stdout == f"done\n\n{ANSWER}\n", result
+
+    return check
+
+
+def close_the_pane(rig, helper):
+    rig.tmux("kill-pane", "-t", helper.pane)
+
+
+def clear_the_session(_, helper):
+    helper.say("/clear")
+
+
+def a_full_context_does_not_end_the_task(rig):
+    """Claude sums the conversation up in the middle of a turn, and then it goes on."""
+    asker, helper = rig.pair("compacted", "codex", "claude")
+
+    def fill(_):
+        helper.model.usage = {**stand_ins.USAGE, "input_tokens": 990_000}
+        return Shell("sleep 5; seq 1 2000")
+
+    def go_on(_):
+        helper.model.usage = stand_ins.USAGE
+        return ANSWER
+
+    helper.on["This session is being continued"] = go_on
+    helper.on["Respond with TEXT ONLY"] = lambda turn: "Summary: made up."
+    helper.on[QUESTION] = fill
+    asker.say("Ask the helper")
+    asker.heard(f"done\n\n{ANSWER}")
+    helper.got("This session is being continued")
+
+
 def the_last_words_count(rig):
     """Claude ends a turn while its background work goes on, and then it wakes up."""
     asker, helper = rig.pair("background", "codex", "claude")
@@ -601,6 +736,14 @@ CASES = {
     "held-claude": held_until_the_user_decides("claude"),
     "held-codex": held_until_the_user_decides("codex"),
     "dropped": a_dropped_message_never_arrives,
+    "mention": a_file_behind_a_mark_waits_for_the_user,
+    "mode": another_mode_needs_another_decision,
+    "narrow": a_mode_that_nobody_can_read_is_unknown,
+    "mark-claude": a_last_word_with_a_mark_goes_out("claude", "@/etc/hosts", "@notes"),
+    "mark-codex": a_last_word_with_a_mark_goes_out(
+        "codex", "$ask-another-agent", "@notes"
+    ),
+    "prompt": words_of_an_open_question_are_refused,
     "busy-claude": a_busy_agent_is_left_alone("claude"),
     "busy-codex": a_busy_agent_is_left_alone("codex"),
     "draft-claude": a_draft_stays_as_it_is("claude"),
@@ -611,6 +754,14 @@ CASES = {
     "interrupted-claude": an_interrupted_agent_gives_no_answer("claude"),
     "interrupted-codex": an_interrupted_agent_gives_no_answer("codex"),
     "closed": a_closed_agent_gives_no_answer,
+    "late-claude": an_answer_outlives_its_session(
+        "late claude", "claude", close_the_pane
+    ),
+    "late-codex": an_answer_outlives_its_session("late codex", "codex", close_the_pane),
+    "late-clear": an_answer_outlives_its_session(
+        "late clear", "claude", clear_the_session
+    ),
+    "compacted": a_full_context_does_not_end_the_task,
     "background": the_last_words_count,
     "mixed-claude": two_messages_in_one_turn_are_named("claude"),
     "mixed-codex": two_messages_in_one_turn_are_named("codex"),
@@ -622,14 +773,54 @@ CASES = {
 }
 
 
+def a_failed_look_ends_nothing(rig):
+    """tmux can need longer than the server waits, as on a Mac with too much work."""
+    asker, helper = rig.pair("slow")
+    task = sent(asker.ask(helper))
+    helper.said(ANSWER)
+    until("the end of the turn", helper.is_free)
+    slow = rig.root / "slow"
+    program = rig.root / "bin/tmux"
+    program.write_text(
+        f'#!/bin/sh\n[ -e {slow} ] && [ "$1" = list-panes ] && sleep 9\n'
+        f'exec {shutil.which("tmux")} "$@"\n'
+    )
+    program.chmod(0o755)
+    slow.touch()
+    result = rig.run("task", task)
+    assert result.returncode == 3 and "closed" not in result.stdout, result
+    slow.unlink()
+    until("the answer", lambda: f"done\n\n{ANSWER}" in rig.run("task", task).stdout)
+
+
+def machines_that_do_not_answer_block_nobody(rig):
+    """The addresses are reserved for examples, so no machine is there."""
+    asker, helper = rig.pair("away")
+    hosts = 'remotes = ["probe@192.0.2.1", "probe@192.0.2.2"]\n'
+    rig.config.write_text(hosts + rig.config.read_text())
+    until("the two machines", lambda: "192.0.2.2" in json.dumps(rig.call("/api/state")))
+    started = time.time()
+    task = sent(asker.ask(helper))
+    helper.said(ANSWER)
+    until("the answer", lambda: ANSWER in rig.run("task", task).stdout)
+    assert time.time() - started < 12, time.time() - started
+
+
 def the_switch_closes_the_way(rig):
-    """The last case, because it changes the server for all the others."""
     rig.switch(False)
     # The server looks at its settings file every few seconds.
     until("the switch", lambda: "error off:" in rig.run("agents").stderr, 10)
     assert rig.run("agents").returncode == 1
     reply = rig.call("/api/a2a/agents", token="agent.token", headers={})[1]
     assert reply["error"]["details"][0]["reason"] == "OFF", reply
+
+
+# Each of these changes the server for all the others, so they run alone at the end.
+ALONE = {
+    "slow": a_failed_look_ends_nothing,
+    "away": machines_that_do_not_answer_block_nobody,
+    "off": the_switch_closes_the_way,
+}
 
 
 def run(rig, name, check):
@@ -673,7 +864,7 @@ def show(result):
 
 
 def main():
-    names = sys.argv[2:] or [*CASES, "off"]
+    names = sys.argv[2:] or [*CASES, *ALONE]
     # A stopped probe must also end the clients that it started.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     rig = Rig(Path(sys.argv[1]).resolve())
@@ -684,12 +875,12 @@ def main():
             jobs = [
                 pool.submit(run, rig, name, CASES[name])
                 for name in names
-                if name != "off"
+                if name in CASES
             ]
             for job in as_completed(jobs):
                 failed |= show(job.result())
-        if "off" in names:
-            failed |= show(run(rig, "off", the_switch_closes_the_way))
+        for name in filter(ALONE.get, names):
+            failed |= show(run(rig, name, ALONE[name]))
     finally:
         rig.close()
     return failed
