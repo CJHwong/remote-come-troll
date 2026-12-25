@@ -1,7 +1,7 @@
 //! What the use cases ask of tmux, discovery and the transcripts.
 use super::*;
 use rc_troll_core::{
-    l1_entities::{envelope::TaskId, input_box::View, question::Open},
+    l1_entities::{envelope::TaskId, input_box::View, question::Open, turns::Turns},
     l2_use_cases::boundaries::{
         Activity, AgentGateway, ClockGateway, ConversationGateway, QuestionGateway, Seen,
         Session as Live, SessionGateway, Standing,
@@ -196,18 +196,29 @@ impl QuestionGateway<Session> for Store {
 
 impl ConversationGateway<Session> for Store {
     async fn standing(&self, session: &Live<Session>) -> Result<Standing, Failure> {
-        self.turns(&session.row, |turns, _| Standing {
+        let standing = |turns: &Turns, _| Standing {
             step: turns.step(),
             rights: turns.rights.clone(),
+        };
+        let standing = self.turns(&session.row, standing).await?;
+        standing.ok_or_else(|| {
+            Failure::new(
+                Kind::Broken,
+                "transcript",
+                "This session has no transcript yet.",
+            )
         })
-        .await
     }
     async fn seen(&self, session: &Live<Session>, task: &TaskId) -> Result<Seen, Failure> {
-        self.turns(&session.row, |turns, quiet| Seen {
+        let seen = |turns: &Turns, quiet| Seen {
             course: turns.find(task).cloned(),
             quiet,
-        })
-        .await
+        };
+        let seen = self.turns(&session.row, seen).await?;
+        Ok(seen.unwrap_or(Seen {
+            course: None,
+            quiet: Duration::ZERO,
+        }))
     }
 }
 

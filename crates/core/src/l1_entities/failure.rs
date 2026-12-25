@@ -39,6 +39,10 @@ impl Failure {
         self.detail = detail.into();
         self
     }
+    /// The text may be in the terminal, so nobody may send it again without a look.
+    pub fn may_have_arrived(&self) -> bool {
+        matches!(self.code, "unconfirmed" | "draft_only")
+    }
     /// The session is not where the page last saw it.
     pub fn stale(message: &str) -> Self {
         Self::new(Kind::Conflict, "stale", message)
