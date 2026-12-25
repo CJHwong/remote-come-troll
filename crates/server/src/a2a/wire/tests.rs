@@ -107,11 +107,8 @@ fn agent(host: &str, id: &str, title: &str, activity: Activity, offline: bool) -
         pane: "%1".into(),
         offline,
         needs_input: false,
-        agent: None,
-        row: Session {
-            runtime: "codex".into(),
-            ..Session::default()
-        },
+        agent: Some(rc_troll_agents::CODEX),
+        row: Session::default(),
     }
 }
 
@@ -125,9 +122,9 @@ fn the_list_names_each_session_and_the_address_of_its_card() {
     assert_eq!(
         agents(&rows, BASE),
         json!({"agents":[
-            {"host":"Local","session":"s-22","title":"Fix login","agent":"codex","state":"idle","folder":"/work",
+            {"host":"Local","session":"s-22","title":"Fix login","agent":"Codex","state":"idle","folder":"/work",
              "card":"http://127.0.0.1:8787/api/a2a/Local/s-22/.well-known/agent-card.json"},
-            {"host":"lab/2 é","session":"s-22","title":"Fix login","agent":"codex","state":"offline","folder":"/work",
+            {"host":"lab/2 é","session":"s-22","title":"Fix login","agent":"Codex","state":"offline","folder":"/work",
              "card":"http://127.0.0.1:8787/api/a2a/lab%2F2%20%C3%A9/s-22/.well-known/agent-card.json"}]})
     );
     for (state, word) in [
@@ -144,7 +141,7 @@ fn a_card_asks_for_the_sender_and_offers_only_what_works() {
     let row = agent("Local", "s-22", "Fix login", Activity::Idle, false);
     assert_eq!(
         card(&row, BASE),
-        json!({"name":"Fix login","description":"A codex session on Local.","version":env!("CARGO_PKG_VERSION"),
+        json!({"name":"Fix login","description":"A Codex session on Local.","version":env!("CARGO_PKG_VERSION"),
             "supportedInterfaces":[{"url":"http://127.0.0.1:8787/api/a2a/Local/s-22","protocolBinding":"HTTP+JSON","protocolVersion":"1.0"}],
             "capabilities":{"streaming":false,"pushNotifications":false,"extendedAgentCard":false,
                 "extensions":[{"uri":"urn:rc-troll:sender:v1","description":"Names the session that sends the message.","required":true}]},
@@ -279,8 +276,8 @@ fn every_operation_of_a2a_has_an_answer() {
             400,
             push,
         ),
-        ("GET", "tasks/other", 404, "NOT_FOUND"),
-        ("POST", "tasks/other:cancel", 404, "NOT_FOUND"),
+        ("GET", "tasks/other", 404, "TASK_NOT_FOUND"),
+        ("POST", "tasks/other:cancel", 404, "TASK_NOT_FOUND"),
         ("DELETE", "tasks/3f9a1c20", 404, "UNKNOWN_PATH"),
         ("GET", "message:send", 404, "UNKNOWN_PATH"),
         ("GET", "screen", 404, "UNKNOWN_PATH"),

@@ -93,12 +93,13 @@ impl Refusal {
         ApiError::new(400, "invalid_request", message).into()
     }
     pub fn no_task() -> Self {
-        ApiError::new(
-            404,
-            "not_found",
-            "This session has no such task. The server forgets a task after some time and at a restart.",
-        )
-        .into()
+        Self {
+            status: 404,
+            ..Self::standard(
+                "TASK_NOT_FOUND",
+                "This session has no such task. The server forgets a task after some time and at a restart.",
+            )
+        }
     }
     pub fn not_cancelable() -> Self {
         Self::standard(
@@ -418,9 +419,14 @@ fn activity(agent: &Agent) -> &'static str {
     }
 }
 
+/// The list has only sessions whose agent this version knows.
+fn agent_name(agent: &Agent) -> &'static str {
+    agent.agent.map_or("unknown", |gateway| gateway.name())
+}
+
 pub fn agents(agents: &[Agent], server: &str) -> Value {
     let rows = agents.iter().map(|agent| {
-        json!({"host":agent.host,"session":agent.id,"title":agent.title,"agent":agent.row.runtime,
+        json!({"host":agent.host,"session":agent.id,"title":agent.title,"agent":agent_name(agent),
             "state":activity(agent),"folder":agent.folder,
             "card":format!("{}/.well-known/agent-card.json", address(server, agent))})
     });
@@ -428,7 +434,7 @@ pub fn agents(agents: &[Agent], server: &str) -> Value {
 }
 
 pub fn card(agent: &Agent, server: &str) -> Value {
-    let about = format!("A {} session on {}.", agent.row.runtime, agent.host);
+    let about = format!("A {} session on {}.", agent_name(agent), agent.host);
     let name = if agent.title.is_empty() {
         &agent.id
     } else {
