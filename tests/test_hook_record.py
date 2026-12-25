@@ -95,6 +95,26 @@ class HookRecordTests(unittest.TestCase):
         self.assertEqual(record["turn"], "t1")
         self.assertEqual(record["tool"], "Bash")
 
+    def test_the_transcript_names_the_client_for_every_event(self):
+        """Both clients send Interrupt. A Claude session taken for Codex leaves the list."""
+        claude = "/probe/.claude/projects/-work/s1.jsonl"
+        codex = "/probe/.codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-s1.jsonl"
+        for path, agent in [(claude, "claude"), (codex, "codex")]:
+            for kind in ["Stop", "Interrupt"]:
+                with self.subTest(agent=agent, kind=kind):
+                    self.event(kind, "auto", transcript_path=path, source="user")
+                    self.assertEqual(self.records()[-1]["agent"], agent)
+
+    def test_without_a_transcript_the_plugin_runtime_names_the_client(self):
+        for name in ["PLUGIN_ROOT", "CODEX_THREAD_ID"]:
+            self.environment.pop(name, None)
+        # Codex sets both names, for plugins that were made for Claude Code.
+        self.environment["CLAUDE_PLUGIN_ROOT"] = "/probe/plugin"
+        self.event("Interrupt", "auto")
+        self.environment["PLUGIN_ROOT"] = "/probe/plugin"
+        self.event("Interrupt", "auto")
+        self.assertEqual([r["agent"] for r in self.records()], ["claude", "codex"])
+
     def test_day_file_follows_the_local_time_zone(self):
         days = []
         for zone in ["Pacific/Kiritimati", "Etc/GMT+12"]:
