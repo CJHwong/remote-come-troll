@@ -26,8 +26,10 @@ impl From<Failure> for ApiError {
     fn from(failure: Failure) -> Self {
         let status = match failure.kind {
             Kind::Invalid => 400,
+            Kind::Missing => 404,
             Kind::Conflict => 409,
             Kind::TooLarge => 413,
+            Kind::Full => 429,
             Kind::Broken => 502,
             Kind::Busy => 503,
             Kind::Late => 504,
@@ -58,8 +60,10 @@ mod tests {
     fn a_failure_keeps_its_words_and_gets_the_status_of_its_kind() {
         for (kind, status) in [
             (Kind::Invalid, 400),
+            (Kind::Missing, 404),
             (Kind::Conflict, 409),
             (Kind::TooLarge, 413),
+            (Kind::Full, 429),
             (Kind::Broken, 502),
             (Kind::Busy, 503),
             (Kind::Late, 504),

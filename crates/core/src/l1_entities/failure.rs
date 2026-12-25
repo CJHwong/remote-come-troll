@@ -5,12 +5,16 @@
 pub enum Kind {
     /// The request itself is wrong.
     Invalid,
+    /// Nothing has this name.
+    Missing,
     TooLarge,
     /// The session, the pane or the client is not in the state the request needs.
     Conflict,
     /// The terminal or the machine behind it failed.
     Broken,
     Busy,
+    /// Too much waits already. Some of it must end first.
+    Full,
     Late,
 }
 
