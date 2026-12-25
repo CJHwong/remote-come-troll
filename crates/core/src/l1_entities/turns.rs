@@ -38,17 +38,23 @@ pub enum Phase {
     Resting,
     /// The turn ended. Only work that the transcript does not name can still add to it.
     Ended,
-    /// The next message began, so nothing can add to it.
+    /// Something else began, so nothing can add to it.
     Closed,
     /// A person stopped the turn, or took the message back.
     Stopped,
+    /// The model gave an error, and the client may still try again. A client that is free
+    /// does not.
+    Faltered,
     /// The model gave an error and no answer.
     Failed,
 }
 impl Phase {
     /// The message still belongs to the current turn.
     fn is_current(self) -> bool {
-        matches!(self, Self::Running | Self::Resting | Self::Ended)
+        matches!(
+            self,
+            Self::Running | Self::Resting | Self::Ended | Self::Faltered
+        )
     }
 }
 
@@ -132,6 +138,12 @@ impl Turns {
             }
         }
     }
+    /// What comes next has another cause than the last message, so its answer is complete.
+    pub fn concluded(&mut self) {
+        if !self.running && self.current().any(|course| course.phase == Phase::Ended) {
+            self.close();
+        }
+    }
     /// A person stopped the turn.
     pub fn stopped(&mut self) {
         self.broken(Phase::Stopped);
@@ -139,6 +151,16 @@ impl Turns {
     /// The model gave an error, and the client does not try again.
     pub fn failed(&mut self) {
         self.broken(Phase::Failed);
+    }
+    /// The model gave an error, and nothing tells yet whether the client tries again.
+    pub fn faltered(&mut self) {
+        self.running = false;
+        self.current()
+            .for_each(|course| course.phase = Phase::Faltered);
+    }
+    /// The agent goes on with the same message after an end or an error.
+    pub fn resumed(&mut self) {
+        self.wake(true);
     }
 
     pub fn helper_started(&mut self, id: &str) {
@@ -178,9 +200,10 @@ impl Turns {
     fn close(&mut self) {
         self.helpers.clear();
         for course in self.current() {
-            course.phase = match course.words {
-                Some(_) => Phase::Closed,
-                None => Phase::Stopped,
+            course.phase = match (course.phase, &course.words) {
+                (Phase::Faltered, _) => Phase::Failed,
+                (_, Some(_)) => Phase::Closed,
+                (_, None) => Phase::Stopped,
             };
         }
     }
@@ -238,6 +261,24 @@ mod tests {
         turns.ended("Deployed.");
         assert_eq!(course(&turns, 1), (Phase::Closed, "Port 80.", false));
         assert!(turns.find(&task(2)).is_none());
+    }
+
+    #[test]
+    fn an_error_is_final_only_when_the_next_message_comes() {
+        let mut turns = Turns::default();
+        turns.message(&ask(1, 1), false);
+        turns.faltered();
+        assert_eq!(course(&turns, 1), (Phase::Faltered, "", false));
+        assert!(!turns.is_running());
+        turns.resumed();
+        assert_eq!(course(&turns, 1), (Phase::Running, "", false));
+        turns.faltered();
+        turns.message("Go on", false);
+        assert_eq!(course(&turns, 1), (Phase::Failed, "", false));
+        // Without a message there is nothing to change.
+        turns.ended("Done.");
+        turns.resumed();
+        assert_eq!(course(&turns, 1), (Phase::Failed, "", false));
     }
 
     /// An agent often ends its turn with "I started the tests" and speaks again at their end.
