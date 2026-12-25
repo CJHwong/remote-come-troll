@@ -988,6 +988,12 @@ async (page) => {
       window.rows[name] = { ...window.rows[name], ...news };
       if (window.lastState) window.tell();
     }, [id, change]);
+    // The conversation of the open session shows one more message of its user.
+    server.say = (text, kind = "text") => tab.evaluate((shown) => {
+      const { selected } = window.lastState;
+      const seq = selected.nextSeq + 1;
+      window.tell({ ...selected, messages: [{ seq, role: "user", ...shown }], toolUpdates: [], reset: false, nextSeq: seq });
+    }, { text, kind });
     server.hold = (id, list) => {
       lists[id] = list;
       const held = list.map(({ task, receiverMode }) => ({ task, receiverMode }));
@@ -1012,6 +1018,38 @@ async (page) => {
   const NAME = waiting("bbbbbbbb", "Which name\u202e does the table have? \u{1f468}\u200d\u{1f33e}", 2);
   const refuse = (code) => () => ({ status: 409, json: { error: "Words for an agent.", code } });
   const BUSY = refuse("busy");
+
+  // The conversation can show a message with other spaces and without marks that nobody sees.
+  async function checkSettled() {
+    const { tab, close } = await open(PHONE, true);
+    const server = await withAgents(tab);
+    await tab.route("**/sessions/needle/messages", (route) => route.fulfill({ json: { ok: true } }));
+    await choose(tab, "needle");
+    await tab.clock.install();
+    const pending = (text) => tab.locator(".turn.user.pending").filter({ hasText: text });
+    const send = async (text, part) => {
+      await tab.locator("#composer").fill(text);
+      await tab.locator("#send").click();
+      await pending(part).getByText("Sent", { exact: true }).waitFor();
+    };
+    await send("Look at\t\u202aC:\\report\u202c.txt", "report");
+    await server.say("Look at C:\\report.csv");
+    await tab.getByText("report.csv").waitFor();
+    await tab.waitForTimeout(200);
+    expect(await pending("report").count(), "a sent message leaves for another one");
+    await server.say("Look at    C:\\report.txt");
+    await pending("report").waitFor({ state: "detached" });
+    await send("!ls -l", "!ls");
+    await server.say("ls -l", "shell");
+    await pending("!ls").waitFor({ state: "detached" });
+    await send("/compact", "/compact");
+    await send("!pwd", "!pwd");
+    await send("Never shown", "Never shown");
+    await tab.clock.fastForward(46000);
+    await pending("Never shown").getByText("Sent, but not in the conversation yet").waitFor();
+    expect((await tab.locator(".turn.user.pending").count()) === 1, "a command waits for its message");
+    await close();
+  }
 
   // A message from another agent waits. One card at a time, the oldest first, and only a press sends it.
   async function checkHeld() {
@@ -1051,9 +1089,9 @@ async (page) => {
       next.querySelector(".done").click();
       return true;
     };
-    // The note goes away by itself, so look for it from the start.
-    const note = tab.locator("#toast").getByText("Sent. Now tell Release checks to read the answer.");
-    await Promise.all([note.waitFor(), press("Send it"), tab.waitForFunction(second)]);
+    // A note goes away by itself, so look for it from the press on.
+    const note = (words) => tab.locator("#toast").getByText(words).waitFor();
+    await Promise.all([note("Sent. Now tell Release checks to read the answer."), press("Send it"), tab.waitForFunction(second)]);
     await tab.waitForTimeout(800);
     expect(server.asked.length === 1, `a quick press sent ${JSON.stringify(server.asked)}`);
     expect((await card.locator(".held-place").innerText()) === "", "one message still has a count");
@@ -1068,9 +1106,8 @@ async (page) => {
       await server.hold("needle", [{ ...NAME, receiverMode: "plan" }]);
       return { status: 409, json: { error: "The receiver has another permission mode now.", code: "mode_changed" } };
     };
-    await press("Send it");
+    await Promise.all([note("another permission mode"), press("Send it")]);
     await card.getByText("plan mode").waitFor();
-    await tab.locator("#toast").getByText("another permission mode").waitFor();
     await tab.waitForTimeout(650);
     for (const [code, problem] of [["busy", "This session works on something else."], ["scan", "The server could not look at this session."]]) {
       server.reply = refuse(code);
@@ -1258,7 +1295,7 @@ async (page) => {
   }
 
   async function checkMessages() {
-    await Promise.all([checkHeld(), checkHeldPlace(), checkHeldShort(), checkLetter()]);
+    await Promise.all([checkHeld(), checkHeldPlace(), checkHeldShort(), checkLetter(), checkSettled()]);
     const sizes = [[{ width: 320, height: 640 }, true], [PHONE, true], [FOLDABLE, true], [DESKTOP, false]];
     const found = (await Promise.all(sizes.map(checkMessageLooks))).flat();
     expect(!found.length, `${found.length} layout problems:\n${found.join("\n")}`);
