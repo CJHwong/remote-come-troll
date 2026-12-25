@@ -1,4 +1,4 @@
-"""Stand-ins for the models behind the real Claude Code and the real Codex.
+"""Stand-ins for the models behind the real Claude Code, the real Codex and the real Pi.
 
 A probe gives each client its own small server on loopback and a `brain`: a function that
 gets the last turn of the conversation and returns the next step. So a probe needs no
@@ -13,8 +13,12 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 USAGE = {"input_tokens": 1, "output_tokens": 1}
-# Both clients put their own notes into the role of the user. These start none of our turns.
+# A client can put its own notes into the role of the user. These start none of our turns.
 NOTES = ("<system-reminder>", "<environment_context>")
+# Pi speaks to its model as Claude Code does. Only the names of the tools are different.
+SHELLS = ("Bash", "bash")
+# A client also reads the name of an error before it tries again.
+ERRORS = {400: "invalid_request_error", 529: "overloaded_error"}
 
 
 @dataclass(frozen=True)
@@ -27,9 +31,19 @@ class Shell:
 
 @dataclass(frozen=True)
 class Asks:
-    """The model asks its user. Only Claude Code takes a question in each mode."""
+    """The model asks its user. Only Claude Code takes a question in each mode, and Pi needs an
+    extension for it."""
 
     questions: list
+    # A command that the client runs while the question is open.
+    beside: Shell | None = None
+
+
+@dataclass(frozen=True)
+class Breaks:
+    """The model gives an error. Each client tries again after 529, and stops after 400."""
+
+    status: int = 400
 
 
 @dataclass
@@ -43,7 +57,7 @@ class Turn:
 
 
 def words(content):
-    """The text of a message or a tool result. Both clients also use a list of blocks."""
+    """The text of a message or a tool result. Each client also uses a list of blocks."""
     if isinstance(content, str):
         return content
     parts = [part.get("text", "") for part in content or [] if isinstance(part, dict)]
@@ -111,9 +125,9 @@ class Model(BaseHTTPRequestHandler):
         else:
             self.reply('{"input_tokens": 1}')
 
-    def reply(self, body, kind="application/json"):
+    def reply(self, body, kind="application/json", status=200):
         try:
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("content-type", kind)
             self.end_headers()
             self.wfile.write(body.encode())
@@ -129,8 +143,15 @@ class Model(BaseHTTPRequestHandler):
         self.server.turns.append(turn)
         return self.server.brain(turn)
 
+    def breaks(self, step):
+        kind = ERRORS[step.status]
+        error = {"type": kind, "message": f"Made-up {kind}"}
+        body = json.dumps({"type": "error", "error": error})
+        self.reply(body, status=step.status)
+
     def claude(self, body):
         tools = [tool.get("name") for tool in body.get("tools") or []]
+        shell = next((name for name in SHELLS if name in tools), None)
         message = {
             "id": f"msg_{uuid.uuid4().hex}",
             "type": "message",
@@ -141,7 +162,7 @@ class Model(BaseHTTPRequestHandler):
             "stop_sequence": None,
             "usage": self.server.usage,
         }
-        if "Bash" not in tools or not body.get("stream"):
+        if not shell or not body.get("stream"):
             # A side job of the client, such as a title. It is no turn of the conversation.
             text = [{"type": "text", "text": "{}"}]
             end = {"content": text, "stop_reason": "end_turn"}
@@ -149,23 +170,24 @@ class Model(BaseHTTPRequestHandler):
                 json.dumps({**message, **end})
             )
             return
-        self.claude_events(message, self.step(claude_turn(body)))
+        step = self.step(claude_turn(body))
+        if isinstance(step, Breaks):
+            self.breaks(step)
+        else:
+            self.claude_events(message, step, shell)
 
-    def claude_events(self, message, step):
-        block = {"type": "text", "text": ""}
-        delta = {"type": "text_delta", "text": step}
-        if not isinstance(step, str):
-            name, given = claude_tool(step)
-            tool = f"toolu_{uuid.uuid4().hex}"
-            block = {"type": "tool_use", "id": tool, "name": name, "input": {}}
-            delta = {"type": "input_json_delta", "partial_json": json.dumps(given)}
+    def claude_events(self, message, step, shell=None):
+        steps = [step, getattr(step, "beside", None)]
+        blocks = [
+            event
+            for index, part in enumerate(filter(None, steps))
+            for event in claude_block(index, part, shell)
+        ]
         reason = "end_turn" if isinstance(step, str) else "tool_use"
         stop = {"stop_reason": reason, "stop_sequence": None}
         self.events(
             {"type": "message_start", "message": message},
-            {"type": "content_block_start", "index": 0, "content_block": block},
-            {"type": "content_block_delta", "index": 0, "delta": delta},
-            {"type": "content_block_stop", "index": 0},
+            *blocks,
             {"type": "message_delta", "delta": stop, "usage": self.server.usage},
             {"type": "message_stop"},
         )
@@ -185,6 +207,9 @@ class Model(BaseHTTPRequestHandler):
             self.codex_events(codex_call("write_stdin", given))
             return
         step = self.step(turn)
+        if isinstance(step, Breaks):
+            self.breaks(step)
+            return
         if isinstance(step, str):
             self.codex_events(codex_words(step))
             return
@@ -208,11 +233,29 @@ class Model(BaseHTTPRequestHandler):
         )
 
 
-def claude_tool(step):
+def claude_block(index, step, shell):
+    """The events of one text or one tool call."""
+    block = {"type": "text", "text": ""}
+    delta = {"type": "text_delta", "text": step}
+    if not isinstance(step, str):
+        name, given = claude_tool(step, shell)
+        tool = f"toolu_{uuid.uuid4().hex}"
+        block = {"type": "tool_use", "id": tool, "name": name, "input": {}}
+        delta = {"type": "input_json_delta", "partial_json": json.dumps(given)}
+    return (
+        {"type": "content_block_start", "index": index, "content_block": block},
+        {"type": "content_block_delta", "index": index, "delta": delta},
+        {"type": "content_block_stop", "index": index},
+    )
+
+
+def claude_tool(step, shell):
     if isinstance(step, Asks):
         return "AskUserQuestion", {"questions": step.questions}
-    given = {"command": step.command, "description": "Probe step", "timeout": 600000}
-    return "Bash", {**given, **({"run_in_background": True} if step.background else {})}
+    given = {"command": step.command}
+    if shell == "Bash":
+        given |= {"description": "Probe step", "timeout": 600000}
+    return shell, {**given, **({"run_in_background": True} if step.background else {})}
 
 
 def codex_words(text):
