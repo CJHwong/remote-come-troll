@@ -200,13 +200,13 @@ The first line of the message tells the receiver which session asks, and that th
 Some messages wait for you as **held**. A message goes at once only in two cases:
 
 - The asking session has full access.
-- Both sessions run the same program in the same mode, and the text names no file with `@`. Claude Code opens such a file without a question.
+- Both sessions run the same program in the same mode. Between two Claude Code sessions, the text must also name no file with `@`, because Claude Code opens such a file without a question.
 
-Every other message is held, also when the mode of one session is unknown. For example, a session that must ask you before each command writes to a session that never asks. Without the hold, the first one could get around your permission prompts.
+Every other message is held. For example, a session that must ask you before each command writes to a session that never asks. Without the hold, the first one could get around your permission prompts. A message is also held if the server cannot read one of the two modes. This happens when a pane is too small to show it.
 
 1. Open the receiving session in the web console or on the phone.
 2. Read the text, the sender and the modes of both sessions.
-3. Press **Send it** or **Drop it**. If the receiver has another mode by now, the message stays, and the card shows the new mode. Then decide again.
+3. Press **Send it** or **Drop it**. The receiver can have another mode by now. If the message still needs you then, it stays, and the card shows the new mode. Decide again.
 4. After **Send it**, tell the asking agent to read the answer. Its turn ended when the message had to wait, and nothing wakes it up.
 
 A held message ends after 30 minutes. The asking agent sees `held` and tells you which session to open.

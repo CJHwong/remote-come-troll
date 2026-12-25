@@ -216,11 +216,17 @@ refuses each request with an `Origin` header. It also refuses a foreign Host, a
 forwarded header and a duplicate security header.
 
 A message goes at once only if the sender has full access, or if both sessions run the
-same program in the same mode. In the second case, the text must name no file with `@`,
-because Claude Code opens such a file without a question. The server holds every other
-message for the user, also when one of the two modes is unknown. Only the owner or a
-paired phone can release or drop it. The first line of each message says that it comes
-from an agent and approves nothing.
+same program in the same mode. In the second case, a text for Claude Code must also name no
+file with `@`, because Claude Code opens such a file without a question. The server holds
+every other message for the user. It also holds a message if one of the two modes is
+unknown. Only the owner or a paired phone can release or drop it. The first line of each
+message says that it comes from an agent and approves nothing.
+
+Before these checks, the server takes out each character that nobody sees, such as a
+zero-width space. A client can take them out too, and would then read another text than the
+one that was checked. A release names the mode of the receiver that the user saw. If the
+receiver has another mode by then, the message stays held, unless it needs no hold in the
+new mode.
 
 The audit log gets one line for each message, release and drop. The line has the two
 sessions, the decision and the code, never the text.
