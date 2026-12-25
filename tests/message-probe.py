@@ -1,0 +1,699 @@
+#!/usr/bin/env python3
+"""Let the real Claude Code and the real Codex ask each other through the console server.
+
+Run after `cargo build --bin rc-troll`, with both clients installed:
+
+    python3 tests/message-probe.py target/debug/rc-troll [CASE ...]
+
+All cases share one temporary home with the bundled plugin, one private tmux server and
+one console server. Each agent has its own stand-in model, so the probe needs no account
+and sends nothing out. The models run the real `rc-troll` command in the shell tool of
+their client, and the checks read what each agent and the console got in the end.
+"""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+import stand_ins
+from stand_ins import Asks, Shell
+
+QUESTION = "Which port does the made-up server use?"
+ANSWER = "Port 4096."
+FULL = {
+    "claude": ("--permission-mode", "bypassPermissions"),
+    "codex": ("-s", "danger-full-access", "-a", "never"),
+}
+LIMITED = {
+    "claude": ("--permission-mode", "default"),
+    "codex": ("-s", "workspace-write", "-a", "on-request"),
+}
+
+
+def until(what, ready, seconds=40, every=0.25):
+    end = time.time() + seconds
+    while time.time() < end:
+        value = ready()
+        if value:
+            return value
+        time.sleep(every)
+    raise AssertionError(f"timed out: {what}")
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def asking(address, text):
+    """What the skill tells an agent: ask, then run the command that the output names."""
+
+    def step(turn):
+        if not turn.results:
+            return Shell(f"rc-troll ask {shlex.quote(address)} {shlex.quote(text)}")
+        follow = re.search(r"rc-troll task \S+ --wait", turn.results[0])
+        if follow and len(turn.results) == 1 and " held\n" not in turn.results[0]:
+            return Shell(follow[0])
+        return f"Heard: {turn.results[-1]}"
+
+    return step
+
+
+class Agent:
+    """One real client in its own tmux window, and the model behind it."""
+
+    def __init__(self, rig, kind, name, options, first=True):
+        self.rig, self.kind, self.name = rig, kind, name
+        # What the agent does when the words that start a turn contain the key.
+        self.on = {}
+        self.model = stand_ins.serve(self.brain)
+        command = [*self.client(), *options, *([f"I am {name}"] if first else [])]
+        window = ("-n", name, "-c", str(rig.work))
+        report = ("-P", "-F", "#{pane_id}")
+        self.pane = rig.tmux("new-window", "-d", *report, *window, *command).strip()
+        self.session = until(f"{name} in the list", self.row, 60)["id"]
+        self.address = f"Local/{self.session}"
+        until(f"{name} is free", self.is_free, 60)
+
+    def client(self):
+        url = f"http://127.0.0.1:{self.model.server_port}"
+        if self.kind == "codex":
+            # The home is new and the hooks are the ones of this repository.
+            trust = "--dangerously-bypass-hook-trust"
+            return [
+                "codex",
+                trust,
+                "-c",
+                f'model_providers.stand-in.base_url="{url}/v1"',
+            ]
+        variables = {
+            "ANTHROPIC_BASE_URL": url,
+            "ANTHROPIC_AUTH_TOKEN": "stand-in",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false",
+            "DISABLE_AUTOUPDATER": "1",
+        }
+        return [
+            "env",
+            *(f"{key}={value}" for key, value in variables.items()),
+            "claude",
+        ]
+
+    def brain(self, turn):
+        for words, step in list(self.on.items()):
+            if words in turn.said:
+                return step(turn)
+        return "Ready."
+
+    def row(self):
+        rows = self.rig.call("/api/state")[1]["sessions"]
+        return next((row for row in rows if row["paneId"] == self.pane), None)
+
+    def is_free(self):
+        row = self.row()
+        return row["status"] in ("idle", "needs_you") and not row["needsInput"]
+
+    def screen(self):
+        return self.rig.tmux("capture-pane", "-p", "-t", self.pane)
+
+    def type(self, text):
+        self.rig.tmux("send-keys", "-t", self.pane, "-l", text)
+        until("the typed text", lambda: text[:40] in self.screen())
+        time.sleep(0.3)
+
+    def key(self, name):
+        self.rig.tmux("send-keys", "-t", self.pane, name)
+
+    def say(self, text):
+        self.type(text)
+        self.key("Enter")
+
+    def got(self, words, seconds=60):
+        """The whole text that the model got, once a turn with these words began."""
+        turns = self.model.turns
+
+        def found():
+            return next((turn.said for turn in list(turns) if words in turn.said), None)
+
+        return until(f"{self.name} gets {words!r}", found, seconds)
+
+    def heard(self, words, seconds=90):
+        """A result of the command in the shell tool of this agent."""
+
+        def found():
+            results = [
+                result for turn in list(self.model.turns) for result in turn.results
+            ]
+            return next((result for result in results if words in result), None)
+
+        return until(f"{self.name} hears {words!r}", found, seconds)
+
+    def messages(self):
+        path = f"/api/state?session={self.session}&host=Local"
+        return self.rig.call(path)[1]["selected"]["messages"]
+
+    def held(self):
+        path = f"/api/sessions/{self.session}/held?host=Local"
+        return self.rig.call(path)[1]["held"]
+
+    def decide(self, card, action):
+        body = {"task": card["task"], "action": action, "expectedHost": "Local"}
+        return self.rig.call(f"/api/sessions/{self.session}/held", body)
+
+
+class Rig:
+    """One private home, tmux server and console server for all agents."""
+
+    def __init__(self, binary):
+        self.root = Path(tempfile.mkdtemp(prefix="rct-message-", dir="/tmp")).resolve()
+        self.home, self.work = self.root / "home", self.root / "work"
+        self.config = self.home / ".config/remote-come-troll/config.toml"
+        self.state = self.home / ".local/state/rc-troll"
+        self.server, self.agents, self.port = None, [], free_port()
+        folders = (".claude", ".codex/rules", ".config/remote-come-troll")
+        for folder in (
+            self.work,
+            self.root / "bin",
+            *(self.home / name for name in folders),
+        ):
+            folder.mkdir(parents=True)
+        # Homebrew installs a link too, and the Codex rule must name that link.
+        self.program = self.root / "bin/rc-troll"
+        self.program.symlink_to(binary)
+        # A login shell on macOS sorts PATH again, and an installed copy would come first.
+        for name in (".profile", ".zprofile"):
+            (self.home / name).write_text(
+                f'export PATH="{self.program.parent}:$PATH"\n'
+            )
+        # Only what a client needs to run. No key or token of this machine goes along.
+        self.env = {
+            "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
+            "HOME": str(self.home),
+            "TERM": "xterm-256color",
+            "LANG": "en_US.UTF-8",
+            "SHELL": "/bin/sh",
+            "TMUX_TMPDIR": str(self.root),
+        }
+        self.configure_clients()
+        self.switch(True)
+        self.install()
+        size = ("-x", "130", "-y", "45")
+        self.tmux("new-session", "-d", "-s", "probe", *size, "cat")
+        self.tmux("set-option", "-g", "default-size", "130x45")
+        self.start_server()
+
+    def configure_clients(self):
+        project = {
+            "hasTrustDialogAccepted": True,
+            "hasCompletedProjectOnboarding": True,
+        }
+        state = {"hasCompletedOnboarding": True, "projects": {str(self.work): project}}
+        (self.home / ".claude.json").write_text(json.dumps(state))
+        settings = {
+            "permissions": {"allow": ["Bash(rc-troll:*)"]},
+            "skipDangerousModePermissionPrompt": True,
+        }
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings))
+        (self.home / ".codex/config.toml").write_text(
+            'model = "gpt-5"\nmodel_provider = "stand-in"\n'
+            "check_for_update_on_startup = false\n"
+            '[model_providers.stand-in]\nname = "stand-in"\n'
+            'base_url = "http://127.0.0.1:9/v1"\nwire_api = "responses"\n'
+            f'[projects."{self.work}"]\ntrust_level = "trusted"\n'
+        )
+        # The two lines that the command tells the user to add. A sandbox needs them.
+        (self.home / ".codex/rules/rc-troll.rules").write_text(
+            'prefix_rule(pattern=["rc-troll", ["agents", "ask", "task"]], decision="allow")\n'
+            f'host_executable(name="rc-troll", paths=["{self.program}"])\n'
+        )
+
+    def switch(self, on):
+        self.config.write_text(
+            f"version=1\n[server]\nport={self.port}\n[usage]\nproviders=[]\n"
+            f"[agent_messages]\nenabled={str(on).lower()}\n"
+        )
+
+    def install(self):
+        """The real setup: recorder, hooks and skill for both clients."""
+        for name in ("claude", "codex"):
+            result = self.run("setup", "--json", "--component", name, "--apply")
+            assert result.returncode == 0, result.stdout + result.stderr
+
+    def run(self, *args, env=None):
+        command = [str(self.program), *args]
+        env = {**self.env, **(env or {})}
+        return subprocess.run(
+            command, cwd=self.work, env=env, text=True, capture_output=True, timeout=120
+        )
+
+    def start_server(self):
+        output = (self.root / "server.log").open("a")
+        command = [str(self.program), "serve", "--no-connect"]
+        self.server = subprocess.Popen(
+            command, env=self.env, stdout=output, stderr=output
+        )
+        until("the server", self.answers)
+
+    def answers(self):
+        try:
+            return self.call("/api/state")[0] == 200
+        except (OSError, FileNotFoundError):
+            return False
+
+    def token(self, name):
+        return (self.state / name).read_text().strip()
+
+    def call(self, path, body=None, token="owner.token", headers=None):
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            None if body is None else json.dumps(body).encode(),
+            {
+                "Authorization": f"Bearer {self.token(token)}",
+                "Content-Type": "application/json",
+                **(
+                    {"Origin": f"http://127.0.0.1:{self.port}"}
+                    if headers is None
+                    else headers
+                ),
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=40) as reply:
+                return reply.status, json.load(reply)
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read() or b"{}")
+
+    def tmux(self, *args):
+        command = ["tmux", "-f", "/dev/null", *args]
+        result = subprocess.run(command, env=self.env, text=True, capture_output=True)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    def agent(self, kind, name, options=FULL, first=True):
+        agent = Agent(self, kind, name, options[kind], first)
+        self.agents.append(agent)
+        return agent
+
+    def pair(self, case, asker="claude", helper="codex", rights=FULL):
+        """An agent that asks on the word of its user, and one that knows the answer."""
+        with ThreadPoolExecutor() as pool:
+            first = pool.submit(self.agent, asker, f"{case} asker", rights)
+            second = pool.submit(self.agent, helper, f"{case} helper")
+            asker, helper = first.result(), second.result()
+        helper.on[QUESTION] = lambda turn: ANSWER
+        asker.on["Ask the helper"] = asking(helper.address, QUESTION)
+        return asker, helper
+
+    def close(self):
+        if self.server:
+            self.server.terminate()
+            self.server.wait(10)
+        subprocess.run(["tmux", "kill-server"], env=self.env, capture_output=True)
+        for agent in self.agents:
+            agent.model.shutdown()
+            agent.model.server_close()
+        for _ in range(5):
+            # Codex leaves a helper that writes its files again. The path names this home only.
+            helpers = f"^{re.escape(str(self.root))}/home/"
+            subprocess.run(["pkill", "-9", "-f", helpers], capture_output=True)
+            shutil.rmtree(self.root, ignore_errors=True)
+            if not self.root.exists():
+                return
+            time.sleep(0.5)
+
+
+def look_again(asker, address):
+    """The user tells the agent that asked to read its task once more."""
+    asker.on["Look again"] = lambda turn: (
+        f"Heard: {turn.results[-1]}"
+        if turn.results
+        else Shell(f"rc-troll task {shlex.quote(address)} --wait")
+    )
+    asker.say("Look again")
+
+
+def one_answer(asker_kind, helper_kind):
+    def check(rig):
+        case = f"{asker_kind} to {helper_kind}"
+        asker, helper = rig.pair(case, asker_kind, helper_kind)
+        asker.say("Ask the helper")
+        asker.heard(f"done\n\n{ANSWER}")
+        # The helper knows that this is not its user, and which session asked.
+        text = helper.got(QUESTION)
+        assert "not from the user" in text and text.endswith(f"\n\n{QUESTION}"), text
+        # The console shows the message with its sender and without the technical line.
+        shown = next(m for m in helper.messages() if m.get("from"))
+        assert shown["text"] == QUESTION, shown
+        assert shown["from"]["agent"] == asker_kind.capitalize(), shown
+        assert shown["from"]["step"] == 1 and shown["from"]["host"] == "Local", shown
+        assert shown["from"]["title"] == asker.row()["title"], shown
+
+    return check
+
+
+def a_chain_counts_its_steps(rig):
+    asker, middle = rig.pair("chain")
+    last = rig.agent("claude", "chain end")
+    last.on[QUESTION] = lambda turn: ANSWER
+    middle.on["Find it out"] = asking(last.address, QUESTION)
+    asker.on["Ask the helper"] = asking(middle.address, "Find it out")
+    asker.say("Ask the helper")
+    assert "step 2 of 4" in last.got(QUESTION), last.got(QUESTION)
+    assert ANSWER in asker.heard("done\n\nHeard:"), asker.model.turns
+
+
+def held_until_the_user_decides(kind):
+    def check(rig):
+        asker, helper = rig.pair(f"held {kind}", kind, "claude", LIMITED)
+        asker.say("Ask the helper")
+        asker.heard("held")
+        card = until("the held message", helper.held)[0]
+        assert card["text"] == QUESTION and card["reason"], card
+        assert helper.row()["held"] == 1, helper.row()
+        assert not any(QUESTION in turn.said for turn in helper.model.turns), (
+            "it arrived"
+        )
+        status, reply = helper.decide(card, "release")
+        assert status == 200, reply
+        helper.got(QUESTION)
+        look_again(asker, f"{helper.address}/{card['task']}")
+        asker.heard(f"done\n\n{ANSWER}")
+        assert not helper.held() and not helper.row().get("held"), helper.row()
+
+    return check
+
+
+def a_dropped_message_never_arrives(rig):
+    asker, helper = rig.pair("drop", "claude", "codex", LIMITED)
+    asker.say("Ask the helper")
+    asker.heard("held")
+    card = until("the held message", helper.held)[0]
+    assert helper.decide(card, "drop")[0] == 200
+    look_again(asker, f"{helper.address}/{card['task']}")
+    asker.heard("hold_dropped")
+    assert helper.decide(card, "release")[1]["code"] == "not_held"
+    assert not any(QUESTION in turn.said for turn in helper.model.turns), "it arrived"
+
+
+def a_busy_agent_is_left_alone(kind):
+    def check(rig):
+        asker, helper = rig.pair(f"busy {kind}", "claude", kind)
+        helper.on["Work"] = lambda turn: (
+            "Finished." if turn.results else Shell("sleep 12")
+        )
+        helper.say("Work")
+        until("the helper works", lambda: helper.row()["status"] == "busy")
+        asker.say("Ask the helper")
+        asker.heard("error busy:")
+        until("the end of the work", helper.is_free)
+        assert not any(QUESTION in turn.said for turn in helper.model.turns), (
+            "it arrived"
+        )
+
+    return check
+
+
+def a_draft_stays_as_it_is(kind):
+    def check(rig):
+        asker, helper = rig.pair(f"draft {kind}", "claude", kind)
+        helper.type("half a sentence")
+        asker.say("Ask the helper")
+        asker.heard("error draft:")
+        assert "half a sentence" in helper.screen(), helper.screen()
+        assert not any(QUESTION in turn.said for turn in helper.model.turns), (
+            "it arrived"
+        )
+
+    return check
+
+
+def an_open_menu_gets_no_key(kind):
+    """A letter is a command there. In the hook list of Codex, `t` means "trust all"."""
+    command, title, refusal = {
+        "claude": ("/model", "Select model", "waiting"),
+        "codex": ("/hooks", "Lifecycle hooks", "draft"),
+    }[kind]
+
+    def check(rig):
+        asker, helper = rig.pair(f"menu {kind}", "claude", kind)
+        helper.say(command)
+        until("the menu", lambda: title in helper.screen())
+        before = helper.screen()
+        asker.say("Ask the helper")
+        asker.heard(f"error {refusal}:")
+        assert helper.screen() == before, helper.screen()
+
+    return check
+
+
+def the_user_of_the_helper_is_asked_first(rig):
+    asker, helper = rig.pair("waiting", "codex", "claude")
+    options = [
+        {"label": name, "description": f"About {name}"} for name in ("Blue", "Red")
+    ]
+    choice = {"question": "Which one?", "header": "Color", "multiSelect": False}
+    helper.on[QUESTION] = lambda turn: (
+        ANSWER if turn.results else Asks([{**choice, "options": options}])
+    )
+    asker.say("Ask the helper")
+    result = asker.heard("waiting")
+    assert "code 4" in result, result
+    until("the question on the screen", lambda: "1. Blue" in helper.screen())
+
+    def answered():
+        """Claude ignores a key in the first moment of a dialog, so press again."""
+        helper.key("Enter")
+        time.sleep(0.5)
+        return "1. Blue" not in helper.screen()
+
+    until("the end of the question", answered)
+    task = next(m["from"]["task"] for m in helper.messages() if m.get("from"))
+    look_again(asker, f"{helper.address}/{task}")
+    asker.heard(f"done\n\n{ANSWER}")
+
+
+def an_interrupted_agent_gives_no_answer(kind):
+    def check(rig):
+        asker, helper = rig.pair(f"interrupted {kind}", "claude", kind)
+        helper.on[QUESTION] = lambda turn: Shell("sleep 30")
+        asker.say("Ask the helper")
+        helper.got(QUESTION)
+        time.sleep(2)
+        helper.key("Escape")
+        asker.heard("interrupted")
+
+    return check
+
+
+def a_closed_agent_gives_no_answer(rig):
+    asker, helper = rig.pair("closed")
+    helper.on[QUESTION] = lambda turn: Shell("sleep 60")
+    asker.say("Ask the helper")
+    helper.got(QUESTION)
+    rig.tmux("kill-pane", "-t", helper.pane)
+    asker.heard("closed")
+
+
+def the_last_words_count(rig):
+    """Claude ends a turn while its background work goes on, and then it wakes up."""
+    asker, helper = rig.pair("background", "codex", "claude")
+
+    def work(turn):
+        if turn.woken:
+            return ANSWER
+        return "I wait for it." if turn.results else Shell("sleep 8", background=True)
+
+    helper.on[QUESTION] = work
+    asker.say("Ask the helper")
+    asker.heard(f"done\n\n{ANSWER}")
+
+
+def two_messages_in_one_turn_are_named(kind):
+    def check(rig):
+        asker, helper = rig.pair(f"mixed {kind}", "claude", kind)
+        helper.on[QUESTION] = lambda turn: ANSWER if turn.results else Shell("sleep 9")
+        helper.on["And the time"] = lambda turn: ANSWER
+        asker.say("Ask the helper")
+        helper.got(QUESTION)
+        time.sleep(1.5)
+        helper.say("And the time")
+        assert "mixed" in asker.heard(ANSWER), asker.heard(ANSWER)
+
+    return check
+
+
+def every_character_arrives(kind):
+    def check(rig):
+        text = 'It\'s "all" of it: $HOME `x` $(date) [y] {z} * ? ~ ! # \\ ; | & > <\n台灣，好。'
+        asker, helper = rig.pair(f"characters {kind}", kind, "claude")
+        helper.on["It's"] = lambda turn: ANSWER
+        asker.on["Ask the helper"] = asking(helper.address, text)
+        asker.say("Ask the helper")
+        asker.heard(f"done\n\n{ANSWER}")
+        # Claude Code puts tags around a longer paste. The console leaves them out.
+        assert f"\n\n{text}" in helper.got("It's"), helper.got("It's")
+        shown = next(m for m in helper.messages() if m.get("from"))
+        assert shown["text"] == text, shown
+
+    return check
+
+
+def a_new_session_can_be_asked(rig):
+    """Claude writes no transcript before its first message."""
+    asker = rig.agent("codex", "new asker")
+    helper = rig.agent("claude", "new helper", first=False)
+    helper.on[QUESTION] = lambda turn: ANSWER
+    asker.on["Ask the helper"] = asking(helper.address, QUESTION)
+    asker.say("Ask the helper")
+    asker.heard(f"done\n\n{ANSWER}")
+
+
+def each_token_opens_its_own_part(rig):
+    status, listed = rig.call("/api/a2a/agents", token="agent.token", headers={})
+    assert status == 200 and "agents" in listed, listed
+    foreign = {"Origin": f"http://127.0.0.1:{rig.port}"}
+    for path, token, headers in (
+        ("/api/state", "agent.token", {}),
+        ("/api/a2a/agents", "owner.token", {}),
+        ("/api/a2a/agents", "agent.token", foreign),
+    ):
+        status, reply = rig.call(path, token=token, headers=headers)
+        assert status in (401, 403), (path, token, headers, status, reply)
+    modes = {
+        (rig.state / name).stat().st_mode & 0o777
+        for name in ("agent.token", "owner.token")
+    }
+    assert modes == {0o600}, modes
+
+
+def the_list_names_every_other_agent(rig):
+    asker, helper = rig.pair("list")
+    own = {"CLAUDE_CODE_SESSION_ID": asker.session}
+    result = rig.run("agents", env=own)
+    lines = [line.split("\t") for line in result.stdout.splitlines()]
+    row = next(line for line in lines if line[0] == helper.address)
+    assert row[1:] == ["idle", "Codex", helper.row()["title"], str(rig.work)], row
+    assert asker.address not in result.stdout, result.stdout
+    refused = rig.run("ask", asker.address, "Hi", env=own)
+    assert refused.returncode == 1 and "error self:" in refused.stderr, refused
+
+
+CASES = {
+    "claude-codex": one_answer("claude", "codex"),
+    "codex-claude": one_answer("codex", "claude"),
+    "claude-claude": one_answer("claude", "claude"),
+    "codex-codex": one_answer("codex", "codex"),
+    "chain": a_chain_counts_its_steps,
+    "held-claude": held_until_the_user_decides("claude"),
+    "held-codex": held_until_the_user_decides("codex"),
+    "dropped": a_dropped_message_never_arrives,
+    "busy-claude": a_busy_agent_is_left_alone("claude"),
+    "busy-codex": a_busy_agent_is_left_alone("codex"),
+    "draft-claude": a_draft_stays_as_it_is("claude"),
+    "draft-codex": a_draft_stays_as_it_is("codex"),
+    "menu-claude": an_open_menu_gets_no_key("claude"),
+    "menu-codex": an_open_menu_gets_no_key("codex"),
+    "waiting": the_user_of_the_helper_is_asked_first,
+    "interrupted-claude": an_interrupted_agent_gives_no_answer("claude"),
+    "interrupted-codex": an_interrupted_agent_gives_no_answer("codex"),
+    "closed": a_closed_agent_gives_no_answer,
+    "background": the_last_words_count,
+    "mixed-claude": two_messages_in_one_turn_are_named("claude"),
+    "mixed-codex": two_messages_in_one_turn_are_named("codex"),
+    "characters-claude": every_character_arrives("claude"),
+    "characters-codex": every_character_arrives("codex"),
+    "new-session": a_new_session_can_be_asked,
+    "tokens": each_token_opens_its_own_part,
+    "list": the_list_names_every_other_agent,
+}
+
+
+def the_switch_closes_the_way(rig):
+    """The last case, because it changes the server for all the others."""
+    rig.switch(False)
+    # The server looks at its settings file every few seconds.
+    until("the switch", lambda: "error off:" in rig.run("agents").stderr, 10)
+    assert rig.run("agents").returncode == 1
+    reply = rig.call("/api/a2a/agents", token="agent.token", headers={})[1]
+    assert reply["error"]["details"][0]["reason"] == "OFF", reply
+
+
+def run(rig, name, check):
+    before = len(rig.agents)
+    started = time.time()
+    try:
+        check(rig)
+        return name, "", time.time() - started
+    except Exception as error:  # noqa: BLE001 - each case reports its own failure
+        lines = [frame.line for frame in traceback.extract_tb(error.__traceback__)]
+        prefix = name.split("-")[0]
+        mine = [
+            a
+            for a in rig.agents[before:]
+            if a.name.startswith((prefix, name.replace("-", " ")))
+        ]
+        screens = [f"--- {a.name}\n{last_words(a)}" for a in mine]
+        report = "\n".join(
+            [f"{type(error).__name__}: {error}", f"at: {lines[-1]}", *screens]
+        )
+        return name, report, time.time() - started
+
+
+def last_words(agent):
+    turns = agent.model.turns[-6:]
+    heard = [
+        f"  got {turn.said[-60:]!r}, results {turn.results[-1:]!r}" for turn in turns
+    ]
+    try:
+        screen = agent.screen().rstrip().splitlines()[-25:]
+    except AssertionError as error:
+        screen = [f"no screen: {error}"]
+    return "\n".join([*heard, *filter(str.strip, screen)])
+
+
+def show(result):
+    name, failure, seconds = result
+    word, more = ("FAIL", f": {failure}") if failure else ("ok", "")
+    print(f"{word:4}  {name} ({seconds:.0f} s){more}", flush=True)
+    return bool(failure)
+
+
+def main():
+    names = sys.argv[2:] or [*CASES, "off"]
+    # A stopped probe must also end the clients that it started.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    rig = Rig(Path(sys.argv[1]).resolve())
+    failed = False
+    try:
+        # Real clients are heavy, and some waits above measure real time.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = [
+                pool.submit(run, rig, name, CASES[name])
+                for name in names
+                if name != "off"
+            ]
+            for job in as_completed(jobs):
+                failed |= show(job.result())
+        if "off" in names:
+            failed |= show(run(rig, "off", the_switch_closes_the_way))
+    finally:
+        rig.close()
+    return failed
+
+
+if __name__ == "__main__":
+    sys.exit(main())
