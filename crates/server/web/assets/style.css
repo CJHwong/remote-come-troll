@@ -30,6 +30,89 @@
   src: url("fonts/jetbrains-mono-latin.woff2") format("woff2");
 }
 
+/* What a terminal shows beside letters: lines, blocks, signs and prompt icons. Made by
+   scripts/terminal-fonts.py. A browser loads a file only when one of its characters
+   appears. The wide weight range keeps bold text from smearing them. */
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-signs.woff2") format("woff2");
+  unicode-range: U+2010-2027, U+2030-205E, U+2070-2BFF, U+1F780-1F7FF, U+1FB00-1FB3B;
+}
+
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-powerline.woff2") format("woff2");
+  unicode-range: U+E0A0-E0D7;
+}
+
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-weather.woff2") format("woff2");
+  unicode-range: U+E200-E3FF;
+}
+
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-files.woff2") format("woff2");
+  unicode-range: U+E5FA-E6FF;
+}
+
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-languages.woff2") format("woff2");
+  unicode-range: U+E700-E9FF;
+}
+
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-editor.woff2") format("woff2");
+  unicode-range: U+EA60-EC1E;
+}
+
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-awesome.woff2") format("woff2");
+  unicode-range: U+ED00-F2FF;
+}
+
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-logos.woff2") format("woff2");
+  unicode-range: U+F300-F3FF;
+}
+
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-octicons.woff2") format("woff2");
+  unicode-range: U+F400-F533;
+}
+
+@font-face {
+  font-family: "Terminal Symbols";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/terminal-material.woff2") format("woff2");
+  unicode-range: U+F0000-F1FFF;
+}
+
 
 /* Moss ground, green accents from the app icon, and light surfaces only where you read closely or type. */
 :root {
@@ -102,9 +185,9 @@
   --cast: rgb(20 30 15 / 18%);
   --font-display: "Bricolage Grotesque", "Atkinson Hyperlegible Next", "PingFang TC", "Noto Sans TC", sans-serif;
   --font-body: "Atkinson Hyperlegible Next", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
-  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: "Atkinson Hyperlegible Mono", "Terminal Symbols", ui-monospace, SFMono-Regular, Menlo, monospace;
   /* A terminal borrows box drawings from the system font. JetBrains Mono has the same character width. */
-  --font-terminal: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-terminal: "JetBrains Mono", "Terminal Symbols", ui-monospace, SFMono-Regular, Menlo, monospace;
   color-scheme: light;
 }
 
@@ -525,9 +608,36 @@ body::-webkit-scrollbar,
 .threads {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  position: relative;
+  overflow: hidden auto;
   overscroll-behavior: contain;
   padding: 0 0 10px;
+}
+
+/* The highlight of the open session. It is one piece behind all rows, so it can glide
+   from one to the next. app.js puts it in place. */
+.focus-glide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100px;
+  background: var(--side-current);
+  opacity: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.focus-glide.shown {
+  opacity: 1;
+}
+
+.focus-glide.moves {
+  transition: transform 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+#threads {
+  position: relative;
 }
 
 .threads-empty {
@@ -750,14 +860,18 @@ body::-webkit-scrollbar,
   text-align: left;
 }
 
-@media (hover: hover) {
-  .thread:hover {
-    background: var(--surface-2);
-  }
+/* A pressed row leans. Its color reaches past the edges, so no gap opens at the side. */
+.thread::before {
+  content: "";
+  position: absolute;
+  inset: 0 -12px;
+  z-index: -1;
 }
 
-.thread[aria-current="true"] {
-  background: var(--side-current);
+@media (hover: hover) {
+  .thread:not([aria-current="true"]):hover::before {
+    background: var(--surface-2);
+  }
 }
 
 .thread:focus-visible {
@@ -1423,6 +1537,15 @@ body::-webkit-scrollbar,
 
 .main.is-loading .msg-rail {
   pointer-events: none;
+}
+
+/* Another session fades in, so the change is easy to see. */
+.chat-inner.arrives {
+  animation: session-arrives 0.2s ease-out;
+}
+
+@keyframes session-arrives {
+  from { opacity: 0; }
 }
 
 .chat-inner {
@@ -2429,10 +2552,9 @@ body::-webkit-scrollbar,
   inset: -2px;
 }
 
-/* A row has no edge of its own, so its dent gets a soft one. */
+/* The dent of a row fills the whole row, like its highlight. */
 .thread > .hollow {
-  inset: 3px 6px;
-  border-radius: 13px;
+  inset: 0 -12px;
 }
 
 .btn:not(.btn-primary, .screen-latest) {
@@ -3615,9 +3737,23 @@ a:active {
   color: var(--screen-ink);
   font-family: var(--font-terminal);
   font-size: var(--screen-font, 12px);
-  line-height: 1.6;
+  /* The exact height of a block, so pictures made of blocks have no lines between them. */
+  line-height: 1.32;
   tab-size: 4;
   white-space: pre;
+}
+
+/* A terminal gives these two cells of 0.6 em, but a typeface draws them 1 em wide. */
+.screen .wide {
+  letter-spacing: 0.2em;
+}
+
+.screen .emoji {
+  display: inline-block;
+  width: 1.2em;
+  overflow: visible;
+  text-align: center;
+  line-height: 1;
 }
 
 .ansi-bold {

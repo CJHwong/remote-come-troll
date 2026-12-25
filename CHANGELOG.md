@@ -6,11 +6,20 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- When you open another session, its highlight glides through the list and the
+  conversation fades in.
+
 ### Fixed
 
 - In the phone app on an open foldable, the arrow beside **Server connected** lines up
   with the list above it.
 - **Working** has no dots, like the other status words.
+- **Terminal** shows lines, blocks, signs and prompt icons on every device, also on a
+  phone. Tables stay in line with Chinese text and emoji, and pictures made of blocks
+  have no gaps. Its rows stand closer together, like in a real terminal.
+- The dent of a pressed row in the session list fills the whole row.
 
 ## [0.5.0] - 2026-12-25
 
