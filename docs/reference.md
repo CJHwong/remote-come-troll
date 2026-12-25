@@ -207,7 +207,7 @@ An error is one line on standard error: `error CODE: sentence`. A Codex sandbox 
 
 The sender is the session in `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. If both are set, `--from claude` or `--from codex` picks one.
 
-The server keeps 64 tasks at most, in memory only. It forgets an open task after 2 hours, a held one after 30 minutes and a finished one after 1 hour.
+The server keeps 64 tasks at most, in memory only. It ends an open task after 2 hours and a held one after 30 minutes. It forgets each task 1 hour after its end.
 
 ## Remote routes
 
