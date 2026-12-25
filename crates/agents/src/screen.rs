@@ -141,6 +141,13 @@ impl Screen {
             .get(self.cursor.1 + down)
             .map_or_else(String::new, |row| letters(row))
     }
+    /// The client draws a border in the last row of the pane, so it has no row left for more.
+    pub fn ends_with_a_border(&self) -> bool {
+        self.rows
+            .len()
+            .checked_sub(1)
+            .is_some_and(|last| self.is_border(last))
+    }
     /// The rows under the lowest border, from the last `count` rows with text. The words of
     /// the conversation are above it.
     pub fn footer(&self, count: usize) -> Vec<String> {
