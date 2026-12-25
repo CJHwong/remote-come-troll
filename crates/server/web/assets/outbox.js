@@ -49,7 +49,7 @@ export function arrived(key, entry, queued, changed) {
 export function settle(key, messages) {
   const used = new Set();
   const shows = (entry) => messages.find((message) => {
-    if (message.role !== "user" || message.seq < entry.after || used.has(message.seq)) return false;
+    if (message.role !== "user" || message.from || message.seq < entry.after || used.has(message.seq)) return false;
     if (entry.attached.length) return (message.images?.length || 0) >= entry.images.length;
     return String(message.text || "").trim() === entry.text;
   });

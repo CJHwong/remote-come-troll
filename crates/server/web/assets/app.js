@@ -9,6 +9,7 @@ import { startCushions } from "./cushion.js";
 import * as panelMotion from "./panel-motion.js";
 import { largeScreen, panelBorder } from "./panel-border.js";
 import { questionPanel } from "./question.js";
+import { heldPanel, LAST_STEP } from "./held.js";
 import { sessionName } from "./session-name.js";
 import { besideFile, fileView } from "./file-view.js";
 import { face, gamePad, peek } from "./troll.js";
@@ -158,6 +159,56 @@ const runtimeIcon = (runtime) =>
   runtime === "codex"
     ? '<svg aria-hidden="true"><use href="#i-openai"/></svg>'
     : '<svg aria-hidden="true"><use href="#i-claude"/></svg>';
+
+/* Messages from other agents. Each program can write any name into one, so only the two
+   known names get a logo, and all of its words are shown as text. */
+const PROMPT_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6l4 4-4 4M10.5 14H16"/></svg>';
+const agentKind = (name) => ["claude", "codex"].find((kind) => kind === String(name).toLowerCase()) || "";
+const agentMark = (name) => {
+  const kind = agentKind(name);
+  return `<span class="mark ${kind}" aria-hidden="true">${kind ? runtimeIcon(kind) : PROMPT_ICON}</span>`;
+};
+
+/** The same rules as plain() in envelope.rs, so a listed name equals the name in a message. */
+const nameInMessage = (title) =>
+  [...String(title || "").replace(/[\p{Cc}\s"()[\]]+/gu, " ").trim()].slice(0, 60).join("").trimEnd() || "no name";
+
+/** The session that wrote the message. The message has no id of it, so only one clear match counts. */
+function senderOf({ title, agent, host }) {
+  const matches = state.sessions.filter((session) => !sameSelection(session) && groupOf(session) === host
+    && (session.runtime || "claude") === agentKind(agent) && nameInMessage(session.title) === title);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+const OPEN_SENDER = "Open this session";
+
+function senderHtml(from) {
+  const details = [
+    agentKind(from.agent) ? "" : from.agent,
+    from.host === "Local" ? "" : `on ${from.host}`,
+    // These words stay on one line.
+    from.step > 1 ? `step\u00a0${from.step}\u00a0of\u00a0${LAST_STEP}` : "",
+  ].filter(Boolean).join(", ");
+  const words = `<strong>${escapeHtml(from.title)}</strong><span>wrote this, not you${details ? ` (${escapeHtml(details)})` : ""}</span>`;
+  const arrow = '<svg class="chev" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l6 5-6 5"/></svg>';
+  const link = senderOf(from) ? `title="${OPEN_SENDER}"` : "disabled";
+  return `<button type="button" class="sender" ${link}>${agentMark(from.agent)}<span class="sender-words">${words}</span>${arrow}</button>`;
+}
+
+/** During a switch the last conversation still shows, but its messages are gone. */
+function sessionBehind(sender) {
+  const { seq } = sender.closest(".bubble").dataset;
+  const message = ui.messages.find((item) => String(item.seq) === seq);
+  return message?.from ? senderOf(message.from) : null;
+}
+
+/** The list changes, so a sender can come or go while its message stays. */
+function linkSenders() {
+  for (const sender of chatInner.querySelectorAll(".sender")) {
+    sender.disabled = !sessionBehind(sender);
+    sender.title = sender.disabled ? "" : OPEN_SENDER;
+  }
+}
 
 const FILE_EXTENSIONS = new Set(
   "md js css json jsonl py sh toml yaml yml txt html ts tsx jsx go rs c h java rb php sql log csv ini conf cfg png jpg jpeg gif webp svg bmp ico avif".split(" "),
@@ -548,8 +599,11 @@ const toastWrap = $("#toast-wrap");
 const dialogs = { connect: connectDialog, rotate: rotateDialog };
 const dialogOpeners = new Map();
 
+/** Text on its way to the end counts as there: its motion makes the conversation longer. */
+let glidesToEnd = false;
+
 function nearBottom() {
-  return chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 8;
+  return glidesToEnd || chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 8;
 }
 
 function parseTeammates(text) {
@@ -596,7 +650,7 @@ function buildTurns(messages) {
   let turn = null;
   for (const message of messages) {
     if (message.role === "user" && message.kind !== "tool") {
-      const teammates = parseTeammates(message.text);
+      const teammates = message.from ? [] : parseTeammates(message.text);
       if (teammates.length) {
         if (!turn) {
           turn = { user: null, assistant: [], tools: [], items: [], teammates: [], time: null };
@@ -679,8 +733,8 @@ function userBubbleText(message, expanded) {
   // A single leading marker is redundant. References within a comparison
   // stay in place and can open their corresponding image.
   const body = images.length === 1 ? raw.replace(/^\s*\[Image #1\]\s*/, "") : raw;
-  const cleaned = body
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
+  // Your client adds reminders to your own words. Another agent could hide its words in one.
+  const cleaned = (message.from ? body : body.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, ""))
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   const markersOnly = images.length && !cleaned.replace(/\[Image #(\d+)\]/g,
@@ -714,10 +768,11 @@ function userBubbleHtml(message) {
   const more = long
     ? `<button type="button" class="user-more" aria-expanded="${expanded}">${expanded ? "Show less" : "Show more"}</button>`
     : "";
-  const bubble = view
-    ? `<div class="bubble${long ? " long" : ""}${expanded ? " expanded" : ""}" data-key="${escapeHtml(key)}" data-seq="${message.seq}"><div class="user-text">${userTextHtml(view, images.length)}</div>${more}</div>`
+  const sender = message.from ? senderHtml(message.from) : "";
+  const bubble = view || sender
+    ? `<div class="bubble${long ? " long" : ""}${expanded ? " expanded" : ""}" data-key="${escapeHtml(key)}" data-seq="${message.seq}">${sender}<div class="user-text">${userTextHtml(view, images.length)}</div>${more}</div>`
     : "";
-  return `<article class="turn user" data-seq="${message.seq}">${userImagesHtml(images)}${bubble}</article>`;
+  return `<article class="turn user${sender ? " letter" : ""}" data-seq="${message.seq}">${userImagesHtml(images)}${bubble}</article>`;
 }
 
 function itemsHtml(messages) {
@@ -1036,7 +1091,7 @@ function renderChat() {
       return;
     }
     const first = fresh[0];
-    const teammateFirst = /<teammate-message\b/i.test(String(first.text || ""));
+    const teammateFirst = !first.from && /<teammate-message\b/i.test(String(first.text || ""));
     const userFirst = first.role === "user" && first.kind !== "tool" && !teammateFirst;
     if (!userFirst && !teammateFirst && appendChatItems(fresh, runtime, turns.length, session, fingerprints)) {
       return;
@@ -1110,8 +1165,9 @@ function patchToolStates() {
   }
 }
 
+/** The last message of yours. One from another agent must not move the text that you read. */
 function lastUserTurn() {
-  const turns = chatInner.querySelectorAll(".turn.user");
+  const turns = chatInner.querySelectorAll(".turn.user:not(.letter)");
   return turns.length ? turns[turns.length - 1] : null;
 }
 
@@ -1153,6 +1209,9 @@ function updateJumpUser() {
   const node = turn.querySelector(".user-text") || turn.querySelector(".bubble");
   const text = (node?.textContent || "").replace(/\s+/g, " ").trim();
   jumpUserText.textContent = text || turn.querySelector(".user-images")?.ariaLabel || "Your message";
+  const sender = turn.querySelector(".sender strong")?.textContent;
+  $(".jump-user-label").textContent = sender || "You";
+  jumpUserBtn.title = jumpUserBtn.ariaLabel = `Jump to ${sender ? `the message from ${sender}` : "your message"}`;
 }
 
 function jumpToUserTurn() {
@@ -1380,7 +1439,7 @@ function showLight(light, hidden, asks) {
 
 function updateThreadScroll() {
   const view = threadsScroll.getBoundingClientRect();
-  const middles = [...threadsEl.querySelectorAll(".thread.asks")].map((row) => {
+  const middles = [...threadsEl.querySelectorAll(".thread:is(.asks, .holds)")].map((row) => {
     const box = row.getBoundingClientRect();
     return (box.top + box.bottom) / 2;
   });
@@ -1432,6 +1491,7 @@ function followFocusedRow() {
 }
 
 const asksYou = (session) => needsTerminalInput(session) && !hostOffline(session);
+const waitsForYou = (session) => asksYou(session) || Boolean(session.held);
 const placeOf = (session) => projectName(session.cwd) || session.profile || "session";
 
 function threadLine(session, offline) {
@@ -1451,15 +1511,27 @@ function threadMark(session, offline) {
   return { mark, dot };
 }
 
+const HELD_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14v9.5H3zM3.5 6l6.5 5 6.5-5"/></svg>';
+const heldWords = (count) => `${count} ${count === 1 ? "message" : "messages"} from another agent ${count === 1 ? "waits" : "wait"} for you`;
+
+function heldMark(count) {
+  const mark = el("span", "thread-held", count > 1 ? String(count) : "");
+  mark.setAttribute("aria-hidden", "true");
+  mark.insertAdjacentHTML("afterbegin", HELD_ICON);
+  return mark;
+}
+
 function threadRow(session, offline) {
   const button = el("button", "thread");
   button.type = "button";
   button.dataset.session = session.id;
   button.dataset.host = session.host || "";
   const title = session.title || "(untitled)";
-  const description = offline ? "Saved session. Machine offline" : stateLabel(session);
+  const description = [offline ? "Saved session. Machine offline" : stateLabel(session), session.held && heldWords(session.held)]
+    .filter(Boolean).join(". ");
   button.classList.toggle("cached", offline);
   button.classList.toggle("asks", asksYou(session));
+  button.classList.toggle("holds", Boolean(session.held));
   button.title = [title, description, offline ? "" : session.statusDetail].filter(Boolean).join(". ");
   button.setAttribute("aria-label", `${title}. ${runtimeLabel(session.runtime)}. ${description}.`);
   button.setAttribute("aria-current", String(sameSelection(session)));
@@ -1474,6 +1546,7 @@ function threadRow(session, offline) {
   const main = el("span", "thread-main");
   main.append(el("span", "thread-title", title), el("span", "thread-meta", threadLine(session, offline)));
   button.append(mark, main, el("span", "thread-time", relativeTime(session.updatedAt)));
+  if (session.held) button.append(heldMark(session.held));
   return button;
 }
 
@@ -1524,7 +1597,7 @@ function showSelectedThread() {
 
 /** On a phone the troll sits on the list. He sleeps while no agent needs you. */
 function renderPorch() {
-  const mood = state.sessions.some(asksYou) ? "awake" : "asleep";
+  const mood = state.sessions.some(waitsForYou) ? "awake" : "asleep";
   const troll = brandEl.querySelector(".peek");
   if (troll?.dataset.mood === mood) return;
   troll?.remove();
@@ -1532,7 +1605,7 @@ function renderPorch() {
 }
 
 function renderThreads() {
-  $("#menu-btn").classList.toggle("waiting", state.sessions.some((session) => asksYou(session) && !sameSelection(session)));
+  $("#menu-btn").classList.toggle("waiting", state.sessions.some((session) => waitsForYou(session) && !sameSelection(session)));
   const signature = JSON.stringify([
     state.remoteErrors,
     state.remoteLoading,
@@ -1542,6 +1615,7 @@ function renderThreads() {
       session.title,
       dotState(session),
       needsTerminalInput(session),
+      session.held,
       session.statusDetail,
       session.runtime,
       session.profile,
@@ -1702,6 +1776,66 @@ const question = questionPanel($("#question"), {
   },
 });
 
+const held = heldPanel($("#held"), {
+  agentName: (session) => runtimeLabel(session.runtime),
+  offline: () => terminalOffline,
+  report: (message) => toast(message, "negative"),
+  room: makeRoom,
+  agentMark,
+  clock,
+  async load(session) {
+    const query = new URLSearchParams({ host: session.host });
+    const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}/held?${query}`, { cache: "no-store" });
+    const data = await response.json();
+    if (!response.ok || !Array.isArray(data.held)) throw new Error(data.error || "Could not read the message that waits.");
+    return data.held;
+  },
+  async act({ id, host }, task, action) {
+    const lost = "The server did not answer. Look at the conversation before you try again.";
+    try {
+      const { response, reply } = await sessionRequest({ id, host }, "held", { task, action }, 45000);
+      return response.ok ? "" : reply?.error || lost;
+    } catch {
+      return lost;
+    }
+  },
+});
+
+/** A message that waits stands above the message box. A question of the session comes first. */
+function renderHeld() {
+  // After a switch the last conversation stays for two frames, and so does its card.
+  if (ui.renderedSessionId && ui.renderedSessionId !== ui.selectedId) return;
+  const row = state.sessions.find(sameSelection);
+  held.update(needsTerminalInput(row) ? null : row);
+}
+
+const GLIDE = { duration: 260, easing: "cubic-bezier(0.32, 0.72, 0, 1)" };
+let room = 0;
+let glides = [];
+
+/** Keeps the end of the conversation above the card. The text glides up with the card, but
+    text that you read further up stays where it is. */
+function makeRoom(height, atOnce = false) {
+  if (height === room) return;
+  room = height;
+  const follows = nearBottom() && !ui.anchorUser;
+  const place = () => chatInner.getBoundingClientRect().top;
+  const before = place();
+  for (const glide of glides) glide.cancel();
+  chatEl.style.paddingBottom = height ? `${height}px` : "";
+  if (follows) chatEl.scrollTop = chatEl.scrollHeight;
+  const moved = before - place();
+  const still = atOnce || !moved || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  glides = still ? [] : [...chatEl.children].map((part) => part.animate({ translate: [`0 ${moved}px`, "0 0"] }, GLIDE));
+  glidesToEnd = follows && !still;
+  if (still) return;
+  glides[0].onfinish = () => {
+    glidesToEnd = false;
+    // Only now it is clear which message of yours is out of sight.
+    updateJumpUser();
+  };
+}
+
 function renderQuestion(session) {
   mainEl.classList.toggle("asks", Boolean(session));
   question.update(session);
@@ -1742,6 +1876,7 @@ function renderComposer() {
       ? "You can send messages when the machine reconnects."
       : "Enter to send. Shift+Enter for a new line.";
   }
+  renderHeld();
 }
 
 function captureEarlierAnchor() {
@@ -1857,6 +1992,7 @@ function render() {
   renderHeader();
   renderHistoryMore();
   renderChat();
+  linkSenders();
   updateToolBadges();
   renderComposer();
   dockPanel();
@@ -4140,6 +4276,12 @@ function bind() {
     const copy = event.target.closest(".code-copy");
     if (copy) {
       void copyFrom(copy, copy.closest(".code-block")?.querySelector("code")?.textContent);
+      return;
+    }
+    const sender = event.target.closest(".sender");
+    if (sender) {
+      const session = sessionBehind(sender);
+      if (session) selectSession(session.id, session.host);
       return;
     }
     const more = event.target.closest(".user-more");

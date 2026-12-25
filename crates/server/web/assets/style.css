@@ -1003,6 +1003,7 @@ body::-webkit-scrollbar,
 }
 
 .thread-main {
+  grid-area: 1 / 2;
   min-width: 0;
 }
 
@@ -1033,6 +1034,10 @@ body::-webkit-scrollbar,
   font-weight: 550;
 }
 
+.thread.holds .thread-meta {
+  padding-right: 24px;
+}
+
 .host-chip {
   flex: none;
   max-width: 45%;
@@ -1049,10 +1054,43 @@ body::-webkit-scrollbar,
 }
 
 .thread-time {
+  grid-area: 1 / 3;
+  justify-self: end;
   padding-top: 2px;
   color: var(--faint);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+}
+
+/* A message from another agent waits for you in this session. The mark reaches over two
+   columns, so it takes no room from the title. */
+.thread-held {
+  display: flex;
+  grid-area: 1 / 2 / auto / 4;
+  gap: 4px;
+  align-items: center;
+  align-self: end;
+  justify-self: end;
+  height: 20px;
+  margin-bottom: 1px;
+  padding: 0 5px;
+  border: 1.5px solid var(--outline);
+  border-radius: 6px;
+  background: var(--mimosa);
+  color: var(--mimosa-ink);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.thread-held svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
 }
 
 .side-foot {
@@ -1221,10 +1259,11 @@ body::-webkit-scrollbar,
   flex: none;
 }
 
-/* A lost connection, and its return. It lies over the conversation and moves no text. */
+/* A lost connection, and its return. It lies over the conversation and moves no text. It also
+   lies over a message that waits, because it says why the buttons there are faint. */
 .connection {
   position: absolute;
-  z-index: 6;
+  z-index: 7;
   top: 52px;
   left: 50%;
   display: flex;
@@ -1417,8 +1456,12 @@ body::-webkit-scrollbar,
 
 .jump-user-label {
   flex: none;
+  overflow: hidden;
+  max-width: 45%;
   color: var(--accent);
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .jump-user-text {
@@ -1868,6 +1911,87 @@ body::-webkit-scrollbar,
   .user-more:hover {
     text-decoration: underline;
   }
+}
+
+/* A message that another agent wrote. It is a letter on the other side, not a bubble of yours. */
+.turn.letter {
+  align-items: flex-start;
+}
+
+.letter .bubble {
+  border: 1px solid var(--line-strong);
+  border-radius: 12px 12px 12px 3px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+/* Who wrote it, in the shape of a row of the list. */
+.sender {
+  display: grid;
+  grid-template-columns: 21px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  align-self: stretch;
+  margin: -10px -14px 9px;
+  padding: 8px 12px 8px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 11px 11px 0 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14.5px;
+  line-height: 1.35;
+  text-align: left;
+}
+
+/* The logo of the list. It starts where the text below it starts. */
+:is(.sender, .held-sides) .mark.mark {
+  width: 21px;
+  height: 21px;
+  border-radius: 0;
+  background: none;
+}
+
+:is(.sender, .held-sides) .mark.mark svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* Any other agent. It has no color of its own. */
+:is(.sender, .held-sides) .mark:not(.claude, .codex) {
+  color: var(--muted);
+}
+
+.sender:disabled {
+  cursor: default;
+}
+
+.sender:disabled .chev {
+  display: none;
+}
+
+.sender:focus-visible {
+  outline-offset: -3px;
+}
+
+@media (hover: hover) {
+  .sender:not(:disabled):hover {
+    background: var(--surface-2);
+  }
+}
+
+.sender-words,
+.sender-words > * {
+  display: block;
+  min-width: 0;
+}
+
+.sender strong {
+  overflow: hidden;
+  color: var(--ink);
+  font: 650 16px/1.35 var(--font-display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mark {
@@ -2619,6 +2743,121 @@ body::-webkit-scrollbar,
   opacity: 0;
 }
 
+/* A message that waits. The card lies over the end of the conversation, and the box below
+   stays free for you. It is clipped, so it comes out from behind that box. */
+.chat-wrap {
+  overflow: clip;
+}
+
+.held {
+  position: absolute;
+  z-index: 6;
+  inset: auto max(var(--main-gutter), var(--edge-right)) 0 max(var(--main-gutter), var(--edge-left));
+  display: flex;
+  flex-direction: column;
+  /* The rest is for the troll and for the bar that jumps to your message. */
+  max-height: calc(100% - 74px - var(--bar-two));
+}
+
+.held .dock {
+  min-height: 0;
+}
+
+/* On a short screen the facts scroll. The faint edge says that there is more. */
+.held .dock-body {
+  padding-bottom: 16px;
+  -webkit-mask-image: linear-gradient(to top, transparent, #000 16px);
+  mask-image: linear-gradient(to top, transparent, #000 16px);
+}
+
+.held-letter {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.held-text {
+  margin: 0;
+  font-size: 17px;
+  line-height: 27px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Four lines. */
+.held-text:not(.open) {
+  overflow: hidden;
+  max-height: 108px;
+}
+
+.held-text.cut {
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+
+/* As in the conversation: at the end of the first line, and on it. */
+.held-text time {
+  float: right;
+  margin: 2px 0 0 12px;
+  color: var(--faint);
+  font-size: 13.5px;
+  line-height: 25px;
+}
+
+.held-letter .plain {
+  margin: 0 0 -8px -10px;
+}
+
+.held-why {
+  margin: 13px 0 0;
+  font-size: 15.5px;
+  line-height: 1.45;
+}
+
+.held-sides {
+  display: grid;
+  gap: 2px;
+  margin: 8px 0 0;
+  font-size: 15.5px;
+  line-height: 1.4;
+}
+
+.held-sides > div {
+  display: grid;
+  grid-template-columns: 21px 68px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  min-height: 28px;
+}
+
+.held-sides dt {
+  grid-column: 2;
+  color: var(--muted);
+}
+
+.held-sides dd {
+  margin: 0;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+/* The word on a pressed button is longer, and nothing beside it moves. */
+.held .dock-steps .plain {
+  min-width: 92px;
+  text-align: left;
+}
+
+.held .dock-steps span {
+  white-space: nowrap;
+}
+
+/* On the narrowest phone it gives way to the count. */
+.held .done {
+  flex: 0 1 128px;
+  min-width: 100px;
+  padding: 0 12px;
+}
+
 /* Materials. Each control is a cushion of moss that rests softly on the page. cushion.js
    sinks the side under the finger and puts the shade there, below the words. */
 :where(button) {
@@ -3159,7 +3398,7 @@ a:active {
     padding: 0;
   }
 
-  .dock {
+  .asks .dock {
     padding-bottom: env(safe-area-inset-bottom, 0px);
     border-width: 2px 0 0;
     border-radius: 0;
@@ -3191,8 +3430,40 @@ a:active {
     display: none;
   }
 
+  /* The text of a message needs the room of the bar that jumps to your message. */
+  .held {
+    max-height: calc(100% - 8px);
+  }
+
+  .chat-wrap:has(.held:not([hidden], .folded)) .jump-user {
+    display: none;
+  }
+
   .main.asks .chat {
     padding-bottom: 10px;
+  }
+}
+
+/* A phone on its side is short but wide, so the buttons of a message stand beside its text. */
+@media (max-height: 520px) and (min-width: 600px) {
+  .held .dock {
+    display: grid;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 176px;
+  }
+
+  .held .dock-head {
+    grid-column: 1 / -1;
+  }
+
+  .held .dock-steps {
+    flex-wrap: wrap;
+    align-content: start;
+    gap: 4px 8px;
+    padding: 14px 16px 10px 0;
+  }
+
+  .held .done {
+    flex-basis: 100%;
   }
 }
 
