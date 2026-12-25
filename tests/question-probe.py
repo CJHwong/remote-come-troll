@@ -13,6 +13,7 @@ last check reads what the client sent back to the model.
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -389,6 +390,10 @@ class Console:
         subprocess.run(["tmux", "kill-server"], env=self.env, capture_output=True)
         self.model.shutdown()
         self.model.server_close()
+        # Codex leaves a helper behind that outlives its terminal. It writes its files again
+        # after they are deleted, so it has to end first. The path names this home only.
+        helpers = f"^{re.escape(str(self.root))}/home/"
+        subprocess.run(["pkill", "-9", "-f", helpers], capture_output=True)
         shutil.rmtree(self.root, ignore_errors=True)
 
 
