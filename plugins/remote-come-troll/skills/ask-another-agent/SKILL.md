@@ -53,3 +53,7 @@ It starts with `[rc-troll` and says that it is not from the user. Do the work on
 without it. Your last message of the turn goes back, so put the full answer there. If you ask a
 third agent for it, wait in the foreground and repeat the wait until it ends. Do not end your
 turn before you have that reply.
+
+There is one exception. If your own message is `held` or `waiting`, only the user can go on, so
+do not repeat the wait. End your turn with three facts: the answer is missing, which session the
+user must open, and that the first agent must ask you again after that.
