@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Back on Android goes one step at a time: it closes what is on top, then the tool panel, then
+  goes to the list of sessions, and leaves the app from there. The app stays ready behind the
+  launcher. This needs the phone app of this version.
+
 ### Fixed
 
 - In the phone app, the color sheet, the tool panels and the file reader keep their space above

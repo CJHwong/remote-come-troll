@@ -232,6 +232,36 @@ async (page) => {
     await tab.waitForTimeout(400);
   }
 
+  // The phone app asks the page for one step back, until the page has none left.
+  async function checkBack() {
+    const { tab, close } = await open(PHONE, true);
+    await enterApp(tab);
+    await choose(tab, "needle");
+    const back = async () => {
+      const done = await tab.evaluate(() => window.rcTrollBack());
+      await tab.waitForTimeout(450);
+      return done;
+    };
+    const list = tab.locator(".app.menu-open");
+    const panel = tab.locator("#file-panel");
+    await tab.locator('.chat .file-link[data-path="docs/notes.md"][data-line=""]').last().click();
+    await panel.waitFor();
+    expect(await back() && !(await panel.isVisible()) && !(await list.count()), "Back did not close the file");
+    await tab.locator("#tools-toggle").click();
+    await tab.locator('[data-tool="files"]').click();
+    await tab.locator("#files-list .file-row").first().click();
+    await tab.locator("#file-preview").waitFor();
+    expect(await back() && await tab.locator("#files-list").isVisible(), "Back did not return to the list of files");
+    expect(await back() && !(await panel.isVisible()), "Back did not close the list of files");
+    await tab.locator("#title-edit").click();
+    expect(await back() && !(await tab.locator("#title-field").isVisible()), "Back did not close the name field");
+    expect(await back() && await list.count(), "Back did not go to the sessions");
+    await tab.locator(".side-foot .settings-btn").click();
+    expect(await back() && !(await tab.locator("#settings-dialog").isVisible()) && await list.count(), "Back did not close the colors");
+    expect(!(await back()) && await list.count(), "Back on the sessions does not leave the app");
+    await close();
+  }
+
   // Android draws its bar over the page. The space under the last button starts above the bar.
   async function checkSystemBar() {
     const { tab, close } = await open(PHONE, true);
@@ -850,7 +880,7 @@ async (page) => {
     await checkList();
     await checkAnswers();
     await checkKeys();
-    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename(), checkBrand(), checkSystemBar()]);
+    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     return "";
   }
 

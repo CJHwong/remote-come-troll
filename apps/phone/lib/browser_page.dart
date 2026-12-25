@@ -59,6 +59,7 @@ class _BrowserPageState extends State<BrowserPage> {
     refusal: widget.refusal,
     trusted: _showsConsole,
   )..addListener(_sessionChanged);
+  static const _native = MethodChannel('remote_come_troll/native');
   final _seal = BridgeSeal();
   bool _loading = true;
   String? _error;
@@ -226,8 +227,7 @@ class _BrowserPageState extends State<BrowserPage> {
       return [];
     }
     try {
-      const channel = MethodChannel('remote_come_troll/native');
-      return await channel.invokeListMethod<String>(
+      return await _native.invokeListMethod<String>(
             'chooseImages',
             request.mode == FileSelectorMode.openMultiple,
           ) ??
@@ -450,19 +450,33 @@ class _BrowserPageState extends State<BrowserPage> {
     );
   }
 
+  /// The page knows what is open. An older page only has its history. A page that
+  /// does not answer, such as a frozen one, must not hold the user here.
+  Future<bool> _pageGoesBack() async {
+    if (_error != null) return false;
+    try {
+      final step = await _controller
+          .runJavaScriptReturningResult(
+            'window.rcTrollBack ? Number(window.rcTrollBack()) : -1',
+          )
+          .timeout(const Duration(seconds: 1));
+      if (step != -1) return step == 1;
+      if (!await _controller.canGoBack()) return false;
+      await _controller.goBack();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
-        if (await _controller.canGoBack()) {
-          await _controller.goBack();
-          return;
-        }
-        // The console is the root experience. Back with no page history
-        // leaves the app instead of showing a launcher behind it.
-        await SystemNavigator.pop();
+        if (didPop || await _pageGoesBack()) return;
+        // The console is the root experience, so Back leaves the app from here.
+        await _native.invokeMethod<void>('leave');
       },
       child: Scaffold(
         backgroundColor: ground,

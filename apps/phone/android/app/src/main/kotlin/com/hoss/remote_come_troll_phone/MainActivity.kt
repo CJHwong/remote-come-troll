@@ -75,6 +75,10 @@ class MainActivity : FlutterActivity() {
                     result.success(applicationInfo.nativeLibraryDir)
                 } else if (call.method == "chooseImages") {
                     chooseImages(call.arguments == true, result)
+                } else if (call.method == "leave") {
+                    // Like Home: the page and its connection stay ready behind the launcher.
+                    moveTaskToBack(true)
+                    result.success(null)
                 } else {
                     result.notImplemented()
                 }
