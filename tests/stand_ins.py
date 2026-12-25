@@ -139,7 +139,7 @@ class Model(BaseHTTPRequestHandler):
             "content": [],
             "stop_reason": None,
             "stop_sequence": None,
-            "usage": USAGE,
+            "usage": self.server.usage,
         }
         if "Bash" not in tools or not body.get("stream"):
             # A side job of the client, such as a title. It is no turn of the conversation.
@@ -166,7 +166,7 @@ class Model(BaseHTTPRequestHandler):
             {"type": "content_block_start", "index": 0, "content_block": block},
             {"type": "content_block_delta", "index": 0, "delta": delta},
             {"type": "content_block_stop", "index": 0},
-            {"type": "message_delta", "delta": stop, "usage": USAGE},
+            {"type": "message_delta", "delta": stop, "usage": self.server.usage},
             {"type": "message_stop"},
         )
 
@@ -237,9 +237,11 @@ def codex_call(name, given):
 
 
 def serve(brain):
-    """One model on a free port of loopback. `turns` holds each turn that it was asked."""
+    """One model on a free port of loopback. `turns` holds each turn that it was asked, and
+    `usage` is what it says about the length of the conversation."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     server.daemon_threads = True
     server.brain, server.turns, server.closed = brain, [], 0
+    server.usage = USAGE
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
