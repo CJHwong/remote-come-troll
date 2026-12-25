@@ -1,9 +1,12 @@
 //! Codex: how it writes a conversation to its transcript.
 use crate::{
-    Agent,
+    Agent, Answering, Readiness, Refusal,
+    question::{Dialog, Form},
     timeline::{Timeline, blocks, join, str_at},
 };
+use regex::Regex;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 const CODEX_INJECTED: &[&str] = &[
     "<environment_context>",
@@ -14,6 +17,32 @@ const CODEX_INJECTED: &[&str] = &[
     "## Skills",
 ];
 
+static PLACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Question (\d+)/(\d+) \(").expect("static regex"));
+static SLASH_COMMAND: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/[\w-]+(?:\s|$)").expect("static regex"));
+
+fn place(text: &str) -> Option<(usize, usize)> {
+    let found = PLACE.captures(text)?;
+    Some((found[1].parse().ok()?, found[2].parse().ok()?))
+}
+const FORM: Form = Form {
+    foot: "enter to submit",
+    head: |line| PLACE.is_match(line),
+    own_answer: "None of the above",
+    place,
+};
+
+fn is_slash_command(text: &str) -> bool {
+    SLASH_COMMAND.is_match(text.trim_start())
+}
+/// `/rename` with a name on one line. It keeps the thread, unlike a command such as `/new`,
+/// and with a name it opens no dialog, so the message path may send it to Codex.
+fn is_rename(text: &str) -> bool {
+    text.strip_prefix("/rename ")
+        .is_some_and(|name| !name.trim().is_empty() && !name.contains(['\n', '\r']))
+}
+
 pub(crate) struct Codex;
 impl Agent for Codex {
     fn runtime(&self) -> &'static str {
@@ -22,6 +51,36 @@ impl Agent for Codex {
     fn record(&self, timeline: &mut Timeline, record: &Value, _stop: i64) {
         // One Codex record holds one message, so a page never ends inside a record.
         self::record(timeline, record);
+    }
+    fn dialog(&self, screen: &str) -> Option<Dialog> {
+        Dialog::read(&FORM, screen)
+    }
+    fn answering(&self) -> Answering {
+        Answering::Note
+    }
+    fn refuses(&self, text: &str) -> Option<Refusal> {
+        if text.contains('\0') {
+            return Some(Refusal {
+                status: 400,
+                code: "invalid_text",
+                message: "Codex messages cannot contain a null character.",
+            });
+        }
+        (is_slash_command(text) && !is_rename(text)).then_some(Refusal {
+            status: 409,
+            code: "terminal_command",
+            message: "Run slash commands in the Codex terminal, except /rename with a name.",
+        })
+    }
+    fn refuses_paste(&self, text: &str) -> Option<Refusal> {
+        is_slash_command(text).then_some(Refusal {
+            status: 409,
+            code: "terminal_command",
+            message: "Run slash commands in the Codex terminal.",
+        })
+    }
+    fn readiness(&self) -> Readiness {
+        Readiness::ConfirmedThread
     }
 }
 
@@ -130,5 +189,46 @@ fn record(timeline: &mut Timeline, rec: &Value) {
             );
         }
         _ => (),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slash_commands_are_not_file_paths() {
+        assert!(is_slash_command("  /status\n"));
+        assert!(is_slash_command("/test-plugin arg"));
+        assert!(!is_slash_command("/status.html"));
+        assert!(!is_slash_command("/ slash"));
+        // Codex may get a rename with a name, and no other command behind it.
+        assert!(is_rename("/rename Fix the /new page"));
+        for text in [
+            "/rename",
+            "/rename  ",
+            "/renamed x",
+            "/new",
+            "/rename a\n/new",
+            " /rename a",
+        ] {
+            assert!(!is_rename(text), "{text:?}");
+        }
+    }
+
+    /// A command could move the message to another thread, and a digit would send "None of
+    /// the above" before the note is written.
+    #[test]
+    fn codex_gets_only_messages_for_a_confirmed_thread() {
+        assert!(Codex.readiness() == Readiness::ConfirmedThread);
+        assert!(Codex.answering() == Answering::Note);
+        let refused = |text| Codex.refuses(text).map(|reason| reason.code);
+        assert_eq!(refused("/new"), Some("terminal_command"));
+        assert_eq!(refused("a\0"), Some("invalid_text"));
+        assert_eq!(refused("/rename x"), None);
+        assert_eq!(refused("see /new"), None);
+        let refused_paste = |text| Codex.refuses_paste(text).map(|reason| reason.code);
+        assert_eq!(refused_paste("/new"), Some("terminal_command"));
+        assert_eq!(refused_paste("see /new"), None);
     }
 }
