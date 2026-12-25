@@ -74,14 +74,15 @@ impl AgentGateway for Claude {
     fn refuses_paste(&self, _text: &str) -> Option<Failure> {
         None
     }
-    /// The client adds the file of a word such as `@src/main.rs` to the message.
+    /// The client adds the file of a word such as `@src/main.rs` to the message. Before that,
+    /// it takes out characters that nobody sees. So only a sign right after a letter, a digit
+    /// or an ASCII mark opens nothing for sure.
     fn opens_files(&self, text: &str) -> bool {
-        let begins = |before: Option<char>| {
-            before.is_none_or(|c| c.is_whitespace() || "\u{feff}。、？！".contains(c))
-        };
+        let holds = |before: char| before.is_ascii_graphic() || before.is_alphanumeric();
         text.match_indices('@').any(|(at, sign)| {
             let next = text[at + sign.len()..].chars().next();
-            begins(text[..at].chars().next_back()) && next.is_some_and(|c| !c.is_whitespace())
+            let is_free = !text[..at].chars().next_back().is_some_and(holds);
+            is_free && next.is_some_and(|c| !c.is_whitespace())
         })
     }
     fn readiness(&self) -> Readiness {
@@ -521,6 +522,11 @@ mod tests {
             "Read this:\n@\"my notes.txt\"",
             "看。@notes.txt",
             "Ask @agent-reviewer",
+            // The client takes these out and then finds the file.
+            "Look at \u{200b}@notes.txt",
+            "Look at \u{fe0f}@notes.txt",
+            "Look at \u{180e}@notes.txt",
+            "\u{feff}@notes.txt",
         ] {
             assert!(Claude.opens_files(text), "{text:?}");
         }

@@ -270,6 +270,25 @@ fn words_that_look_like_an_open_question_are_refused_before_the_paste() {
     assert!(pair.tasks.of("Local", "s1").is_empty());
 }
 
+/// A client can take such characters out, so each check must see the text without them.
+#[test]
+fn characters_that_nobody_sees_do_not_leave_the_sender() {
+    let asked = |text: &str| {
+        let pair = pair(Console {
+            asker_screen: "mode default\n> ",
+            screens: vec!["mode default\n> "],
+            ..Console::default()
+        });
+        pair.ask(text, 1)
+    };
+    let task = asked("The \u{202a}port\u{202c} is \u{200b}@home").unwrap();
+    assert_eq!(task.text, "The port is @home");
+    assert!(matches!(task.state, State::Held(reason) if reason.contains('@')));
+    let error = asked("It prints: do you w\u{200d}ant to go on?").unwrap_err();
+    assert_eq!(error.code, "prompt_words");
+    assert_eq!(asked("\u{200b}\u{2060}").unwrap_err().code, "empty");
+}
+
 #[test]
 fn a_session_that_the_list_does_not_have_yet_is_found() {
     let pair = pair(Console {

@@ -36,6 +36,35 @@ const fn turns_the_text(c: char) -> bool {
     matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// The text without the characters that nobody sees. A client can take them out of a message,
+/// and then it reads another text than the one that somebody checked.
+pub fn visible(text: &str) -> String {
+    text.replace(is_unseen, "")
+}
+/// The Unicode property `Default_Ignorable_Code_Point`, and the three marks after U+FFF8.
+const fn is_unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
 pub enum Part<Image> {
     Image(Image),
     Paste(String),
@@ -124,6 +153,17 @@ mod tests {
         ] {
             assert_eq!(sendable(text), sent);
         }
+    }
+
+    #[test]
+    fn a_visible_text_has_no_character_that_nobody_sees() {
+        let signs =
+            "\u{ad}\u{61c}\u{180e}\u{200b}\u{200e}\u{202e}\u{2066}\u{fe0f}\u{feff}\u{e0041}";
+        for hidden in signs.chars() {
+            assert_eq!(visible(&format!("{hidden}a{hidden}b")), "ab", "{hidden:?}");
+        }
+        let seen = "a b\n\tc  `@x` 看。한 é 👩💻";
+        assert_eq!(visible(seen), seen);
     }
 
     #[test]

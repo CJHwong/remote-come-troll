@@ -14,7 +14,7 @@ use crate::l1_entities::{
     envelope::{Envelope, LAST_STEP, TaskId},
     failure::{Failure, Kind},
     input_box::Draft,
-    message::check_message,
+    message::{check_message, visible},
     rights::{Rights, hold_reason},
     safety::Safety,
     task::{Party, State, Task},
@@ -140,7 +140,9 @@ where
 {
     async fn ask(&self, ask: &Ask<'_>, id: &TaskId, written: &AtomicBool) -> Result<Task, Failure> {
         let limit = self.safety.max_message_bytes;
-        check_message::<()>(&[], ask.text, limit)?;
+        // Each check must see the text that the receiver reads.
+        let words = visible(ask.text);
+        check_message::<()>(&[], &words, limit)?;
         if ask.from == ask.to {
             return Err(Failure::new(
                 Kind::Invalid,
@@ -149,7 +151,7 @@ where
             ));
         }
         let (from, step) = self.sender(ask.from).await?;
-        let text = sealed(id, step, &from, ask.text);
+        let text = sealed(id, step, &from, &words);
         check_message::<()>(&[], &text, limit)?;
         self.has_no_prompt(&text)?;
         let pane = self.open(ask.to).await?;
@@ -166,7 +168,7 @@ where
             from,
             to,
             step,
-            text: ask.text.to_owned(),
+            text: words,
             state: reason.map_or(State::Sent, State::Held),
             mixed: false,
             made: now,
