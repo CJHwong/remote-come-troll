@@ -324,10 +324,12 @@ pub(super) fn live_threads<'a>(
     agent: &'static dyn Agent,
     events: &'a Events,
 ) -> impl Iterator<Item = &'a Event> {
-    events
-        .latest
-        .values()
-        .filter(move |e| e.agent == agent.runtime() && !e.ended())
+    let live = move |e: &&Event| e.agent == agent.runtime() && !e.ended();
+    let single = agent.holds_one_session();
+    events.latest.values().filter(live).filter(move |e| {
+        let mut others = events.latest.values().filter(live);
+        !single || !others.any(|other| other.pid == e.pid && other.position > e.position)
+    })
 }
 
 /// The rows of an agent whose sessions come from its events.

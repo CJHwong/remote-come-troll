@@ -35,6 +35,11 @@ pub trait Agent: AgentGateway {
     fn takes_id(&self, id: &str) -> bool {
         is_uuid(id)
     }
+    /// Whether its process holds one session at a time. A new session then replaces the one
+    /// before it, also when the end of that one never arrived.
+    fn holds_one_session(&self) -> bool {
+        false
+    }
     /// What the client lets its agent do before a record says it.
     fn first_rights(&self) -> Rights {
         Rights::Unknown

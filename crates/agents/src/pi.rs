@@ -40,6 +40,9 @@ impl Agent for Pi {
     fn takes_id(&self, id: &str) -> bool {
         !id.is_empty()
     }
+    fn holds_one_session(&self) -> bool {
+        true
+    }
     fn first_rights(&self) -> Rights {
         PERMISSIONS
     }
