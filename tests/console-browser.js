@@ -15,6 +15,8 @@ async (page) => {
     const context = await browser.newContext({ viewport, screen, hasTouch: touch, isMobile: touch, colorScheme });
     const tab = await context.newPage();
     tab.setDefaultTimeout(8000);
+    // Ten pages open at once, and a busy machine needs a second for each.
+    tab.setDefaultNavigationTimeout(30000);
     const errors = [];
     tab.on("pageerror", (error) => errors.push(String(error)));
     await tab.goto("ORIGIN/#token=TOKEN");
@@ -1043,16 +1045,17 @@ async (page) => {
 
     // The second press of a quick finger meets the next message, which nobody has read yet.
     await tab.waitForTimeout(600);
-    await press("Send it");
-    await tab.waitForFunction(() => {
+    const second = () => {
       const next = document.querySelector("#held");
       if (!next.textContent.includes("Which name")) return false;
       next.querySelector(".done").click();
       return true;
-    });
+    };
+    // The note goes away by itself, so look for it from the start.
+    const note = tab.locator("#toast").getByText("Sent. Now tell Release checks to read the answer.");
+    await Promise.all([note.waitFor(), press("Send it"), tab.waitForFunction(second)]);
     await tab.waitForTimeout(800);
     expect(server.asked.length === 1, `a quick press sent ${JSON.stringify(server.asked)}`);
-    await tab.locator("#toast").getByText("Sent. Now tell Release checks to read the answer.").waitFor();
     expect((await card.locator(".held-place").innerText()) === "", "one message still has a count");
     const shown = await card.locator(".held-text").innerText();
     expect(shown.includes("name[U+202E] does") && shown.includes("\u{1f468}\u200d\u{1f33e}"), `the card hides a character: ${shown}`);
