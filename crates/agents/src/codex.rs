@@ -1,6 +1,6 @@
 //! Codex: how it writes a conversation to its transcript.
 use crate::{
-    Agent, Answering, Readiness, Refusal,
+    Agent, Answering, Readiness, Refusal, file_name,
     question::{Dialog, Form},
     timeline::{Timeline, blocks, join, str_at},
 };
@@ -51,6 +51,24 @@ impl Agent for Codex {
     fn record(&self, timeline: &mut Timeline, record: &Value, _stop: i64) {
         // One Codex record holds one message, so a page never ends inside a record.
         self::record(timeline, record);
+    }
+    fn runs_as(&self, command: &str) -> bool {
+        file_name(command) == "codex"
+    }
+    fn is_activity(&self, record: &Value) -> bool {
+        matches!(
+            (str_at(record, "type"), str_at(&record["payload"], "type")),
+            (
+                "event_msg",
+                "user_message" | "task_complete" | "turn_aborted"
+            ) | (
+                "response_item",
+                "function_call"
+                    | "function_call_output"
+                    | "custom_tool_call"
+                    | "custom_tool_call_output"
+            )
+        )
     }
     fn dialog(&self, screen: &str) -> Option<Dialog> {
         Dialog::read(&FORM, screen)

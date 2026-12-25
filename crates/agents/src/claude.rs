@@ -1,6 +1,6 @@
 //! Claude Code: how it writes a conversation to its transcript.
 use crate::{
-    Agent, Answering, Readiness, Refusal,
+    Agent, Answering, Readiness, Refusal, file_name,
     question::{Dialog, Form},
     timeline::{MAX_QUEUED, Timeline, blocks, images, injected, join, str_at},
     tools,
@@ -31,6 +31,17 @@ impl Agent for Claude {
     }
     fn record(&self, timeline: &mut Timeline, record: &Value, stop: i64) {
         self::record(timeline, record, stop);
+    }
+    fn runs_as(&self, command: &str) -> bool {
+        let command = command.to_lowercase();
+        file_name(&command) == "claude"
+            || command.contains("/claude/versions/")
+            || command.contains("/claude-code/")
+    }
+    fn is_activity(&self, record: &Value) -> bool {
+        record["isSidechain"] != true
+            && record["isMeta"] != true
+            && matches!(str_at(record, "type"), "user" | "assistant")
     }
     fn dialog(&self, screen: &str) -> Option<Dialog> {
         Dialog::read(&FORM, screen)

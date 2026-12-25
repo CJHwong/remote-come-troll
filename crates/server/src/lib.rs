@@ -189,6 +189,7 @@ pub fn last_hook_activity(path: &std::path::Path, runtime: &str) -> Option<i64> 
     use std::io::{Read, Seek, SeekFrom};
     use time::{OffsetDateTime, format_description::well_known::Rfc3339};
     const LIMIT: u64 = 256 * 1024;
+    let agent = rc_troll_agents::find(runtime)?;
     if !path.symlink_metadata().ok()?.is_file() {
         return None;
     }
@@ -201,30 +202,7 @@ pub fn last_hook_activity(path: &std::path::Path, runtime: &str) -> Option<i64> 
         let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
             continue;
         };
-        let kind = record["type"].as_str().unwrap_or("");
-        let event = record["payload"]["type"].as_str().unwrap_or("");
-        let relevant = match runtime {
-            "claude" => {
-                record["isSidechain"] != true
-                    && record["isMeta"] != true
-                    && matches!(kind, "user" | "assistant")
-            }
-            "codex" => matches!(
-                (kind, event),
-                (
-                    "event_msg",
-                    "user_message" | "task_complete" | "turn_aborted"
-                ) | (
-                    "response_item",
-                    "function_call"
-                        | "function_call_output"
-                        | "custom_tool_call"
-                        | "custom_tool_call_output"
-                )
-            ),
-            _ => false,
-        };
-        if relevant
+        if agent.is_activity(&record)
             && let Some(t) = record["timestamp"].as_str()
             && let Ok(timestamp) = OffsetDateTime::parse(t, &Rfc3339)
         {

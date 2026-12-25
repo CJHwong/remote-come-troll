@@ -21,6 +21,14 @@ use timeline::Timeline;
 pub trait Agent: Send + Sync {
     /// The name in hook events and in every session row.
     fn runtime(&self) -> &'static str;
+    /// Its command on the search path.
+    fn program(&self) -> &'static str {
+        self.runtime()
+    }
+    /// Whether `command`, as `ps` prints it, is this agent.
+    fn runs_as(&self, command: &str) -> bool;
+    /// Whether a transcript record is a turn or a tool call. A title or a snapshot is not.
+    fn is_activity(&self, record: &Value) -> bool;
     /// Add one transcript record to the timeline. One record can hold several messages.
     /// Stop before the message number `stop`, which a page before it already shows.
     fn record(&self, timeline: &mut Timeline, record: &Value, stop: i64);
@@ -65,7 +73,22 @@ impl PartialEq for dyn Agent {
 }
 impl Eq for dyn Agent {}
 
+fn file_name(command: &str) -> &str {
+    std::path::Path::new(command)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+}
+
+/// For code that finds the sessions of one agent in its own way.
+pub static CLAUDE: &dyn Agent = &claude::Claude;
+pub static CODEX: &dyn Agent = &codex::Codex;
+
 static AGENTS: [&dyn Agent; 2] = [&claude::Claude, &codex::Codex];
+
+pub fn all() -> impl Iterator<Item = &'static dyn Agent> {
+    AGENTS.into_iter()
+}
 
 pub fn find(runtime: &str) -> Option<&'static dyn Agent> {
     AGENTS.into_iter().find(|agent| agent.runtime() == runtime)
@@ -74,6 +97,24 @@ pub fn find(runtime: &str) -> Option<&'static dyn Agent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_agent_knows_only_its_own_process() {
+        let [claude, codex] = ["claude", "codex"].map(|name| find(name).unwrap());
+        for command in [
+            "claude",
+            "/opt/Claude",
+            "/home/a/.local/share/claude/versions/2.1.0",
+            "/usr/lib/node_modules/claude-code/cli",
+        ] {
+            assert!(
+                claude.runs_as(command) && !codex.runs_as(command),
+                "{command}"
+            );
+        }
+        assert!(codex.runs_as("/opt/bin/codex") && !claude.runs_as("/opt/bin/codex"));
+        assert!(!codex.runs_as("/opt/bin/Codex") && !codex.runs_as("codex-helper"));
+    }
 
     #[test]
     fn an_unknown_agent_is_never_read_as_another_one() {
