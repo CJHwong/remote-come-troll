@@ -23,6 +23,11 @@ All notable changes to this project are recorded here. The format follows
 - **Preview** and **Raw** are one switch. The terminal controls are part of the dark screen, with
   the keys in groups. On a wide panel the keys are beside the input.
 
+### Fixed
+
+- A Claude Code session stays in the list after you press Escape in it. It left the list some
+  seconds later and came back only with its next message.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added

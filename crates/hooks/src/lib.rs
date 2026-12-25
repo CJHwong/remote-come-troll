@@ -318,7 +318,7 @@ fn hook_record(agent: &str, payload: Payload, ts: i64, pid: i32) -> Option<Value
 // layout, then the plugin runtime and finally the agent process markers.
 fn agent_for(payload: &Payload) -> &'static str {
     let path = payload.transcript_path.as_deref().unwrap_or_default();
-    if path.contains("/rollout-") || payload.hook_event_name.as_deref() == Some("Interrupt") {
+    if path.contains("/rollout-") {
         "codex"
     } else if path.contains("/projects/")
         || matches!(
