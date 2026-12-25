@@ -9,6 +9,7 @@ Made-up sessions run in a private tmux server with a temporary home. It never st
 a real agent. question-probe.py answers the real clients.
 """
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -17,12 +18,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from importlib.machinery import SourceFileLoader
-
 HERE = Path(__file__).resolve().parent
-shared = SourceFileLoader(
-    "status_clear_probe", str(HERE / "status-clear-probe.py")
-).load_module()
+spec = importlib.util.spec_from_file_location(
+    "status_clear_probe", HERE / "status-clear-probe.py"
+)
+shared = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(shared)
 
 PROMPT = "Do you want to proceed?\\n > 1. Yes\\n   2. No\\n"
 REPLY = """The split is ready. **Old clients keep working**, see `models.py`.
