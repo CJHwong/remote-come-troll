@@ -1006,7 +1006,7 @@ async (page) => {
     senderMode: "workspace-write, on-request, user", receiverMode: "default", reason: "The receiver may do more than the sender.", ...more,
   });
   const PORT = waiting("aaaaaaaa", `Which port do the tests use? ${"Read the setup of the tests first. ".repeat(12)}`, 1, { step: 2 });
-  const NAME = waiting("bbbbbbbb", "Which name does the table have?", 2);
+  const NAME = waiting("bbbbbbbb", "Which name\u202e does the table have? \u{1f468}\u200d\u{1f33e}", 2);
   const BUSY = () => ({ status: 409, json: { error: "The agent works on something.", code: "busy" } });
 
   // A message from another agent waits. One card at a time, the oldest first, and only a press sends it.
@@ -1051,9 +1051,11 @@ async (page) => {
     await tab.waitForTimeout(800);
     expect(server.asked.length === 1, `a quick press sent ${JSON.stringify(server.asked)}`);
     expect((await card.locator(".held-place").innerText()) === "", "one message still has a count");
+    const shown = await card.locator(".held-text").innerText();
+    expect(shown.includes("name[U+202E] does") && shown.includes("\u{1f468}\u200d\u{1f33e}"), `the card hides a character: ${shown}`);
     server.reply = BUSY;
     await press("Drop it");
-    await card.getByText("The agent works on something.").waitFor();
+    await card.getByText("This session works on something else.").waitFor();
     expect(await card.getByText("Which name").isVisible(), "an error took the message away");
     server.reply = null;
     await press("Drop it");
@@ -1118,7 +1120,7 @@ async (page) => {
     await server.hold("asks", [NAME]);
     await choose(tab, "asks");
     answer(BUSY());
-    await tab.locator("#toast").getByText("Fix the done-1 and a long title after it: The agent works on something.").waitFor();
+    await tab.locator("#toast").getByText("Fix the done-1 and a long title after it: This session works on something else.").waitFor();
     expect(await tab.locator("#question .dock").isVisible() && !(await card.isVisible()), "the card covers a question");
     await server.tell("asks", { needsInput: false, status: "idle" });
     await card.getByText("Which name").waitFor();

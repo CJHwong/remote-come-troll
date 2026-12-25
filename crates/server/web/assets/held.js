@@ -9,9 +9,15 @@ export const LAST_STEP = 4;
 const MODES = { default: "manual mode", acceptEdits: "accept edits", plan: "plan mode", auto: "auto mode" };
 /** The second tap of a quick finger must not send the next message unread. */
 const READ_FIRST = 600;
+/** Nobody sees these characters, but an agent reads them. Emoji and some scripts need the two joiners. */
+const HIDDEN = /(?![\u200c\u200d])[\p{Cf}\u{e0100}-\u{e01ef}]/gu;
 const SLIDE = { duration: 260, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" };
 /** Between the last line of the conversation and the troll. */
 const CLEAR = 14;
+
+/** You must see everything that you send on. */
+const visible = (text) =>
+  text.replace(HIDDEN, (sign) => `[U+${sign.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`);
 
 /** `api` holds load, act, report, room, offline, agentName, agentMark and clock. */
 export function heldPanel(root, api) {
@@ -149,7 +155,7 @@ export function heldPanel(root, api) {
   }
 
   function letter({ text, time }) {
-    const words = el("p", { className: "held-text", textContent: text });
+    const words = el("p", { className: "held-text", textContent: visible(text) });
     words.prepend(el("time", { textContent: api.clock(time) }));
     const all = button("plain", () => {
       const open = words.classList.toggle("open");
@@ -169,7 +175,7 @@ export function heldPanel(root, api) {
   function card(message) {
     const { task, sender, step } = message;
     const receiver = api.agentName(session);
-    const from = `${sender.title || "An agent"}${sender.host === "Local" ? "" : ` on ${sender.host}`}`;
+    const from = `${visible(sender.title) || "An agent"}${sender.host === "Local" ? "" : ` on ${sender.host}`}`;
     // A name with a hyphen stays on one line.
     const mode = (name) => (MODES[name] || name).replaceAll("-", "\u2011");
     const problem = el("p", { className: "dock-problem", role: "alert", hidden: true });

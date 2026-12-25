@@ -36,9 +36,15 @@ pub struct Envelope {
     pub host: String,
 }
 
+/// These characters turn the direction of the text around them, and nobody sees them.
+const fn turns_the_text(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// One short line without the characters that separate the parts of the first line. A name
 /// can then not end the line early and add words of its own.
 fn plain(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !turns_the_text(*c)).collect();
     let separates = |c: char| c.is_control() || matches!(c, '"' | '(' | ')' | '[' | ']');
     let words = name.split(|c: char| c.is_whitespace() || separates(c));
     let line = words
@@ -126,6 +132,7 @@ mod tests {
             ),
             ("  two\n\tlines ", "two lines"),
             ("[]()\"", "no name"),
+            ("Fix\u{202e} log\u{2066}in\u{200f}", "Fix login"),
             ("", "no name"),
             (&"台".repeat(80), &"台".repeat(60)),
         ] {
