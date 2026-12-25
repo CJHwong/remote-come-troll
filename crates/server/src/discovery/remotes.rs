@@ -1,6 +1,7 @@
 use super::{
     Session,
     events::{Events, Reader},
+    pi,
     remote_profiles::Homes,
     scan::{self, Origin},
 };
@@ -9,7 +10,7 @@ use crate::{
     terminal::{list_panes, process_table},
     transport::{Host, quote, remote_path_expr},
 };
-use rc_troll_agents::CODEX;
+use rc_troll_agents::{CODEX, PI};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -53,6 +54,7 @@ impl Drop for Running<'_> {
 struct Probe {
     remote: EventTail,
     paths: HashMap<(String, i32), (String, String)>,
+    pi: pi::Files,
 }
 pub(super) struct Remote {
     pub config: RemoteConfig,
@@ -245,6 +247,14 @@ impl Remote {
             )
             .await?;
         rows.extend(codex);
+        let origin = Origin {
+            profile: PI.runtime(),
+            config: pi::REMOTE_HOME,
+            ..origin
+        };
+        let mut pi = pi::rows(&origin, events, &panes, &procs);
+        probe.pi.find(&self.host, events, &mut pi).await?;
+        rows.extend(pi);
         self.board.processes(&config.name, &procs);
         Ok(rows)
     }
