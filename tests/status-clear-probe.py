@@ -97,7 +97,7 @@ def drive(root, origin, token, reply):
     session = f"rct-clear-{os.getpid()}"
     try:
         browser(root, session, "open")
-        for step in ("load", "later", "phone"):
+        for step in ("load", "later", "phone", "notification"):
             if step != "load":
                 reply()
                 time.sleep(1)
