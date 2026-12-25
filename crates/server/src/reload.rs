@@ -326,7 +326,10 @@ mod tests {
         assert!(listeners.apply(&args, &app).await.is_err());
         assert_eq!(app.runtime.borrow().config.server.port, old_port);
         assert!(health(old_port).await);
-        assert!(!health(new_port).await, "the new socket was left open");
+        // A program that a test beside this one starts has a copy of each socket until it runs.
+        let closed = async { while health(new_port).await {} };
+        let closed = tokio::time::timeout(Duration::from_secs(10), closed).await;
+        closed.expect("the new socket was left open");
         assert!(app.sharing.lock().await.connect.running());
         assert!(forwarded().contains(&format!("--port {old_port}")));
 
