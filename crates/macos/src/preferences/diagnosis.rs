@@ -57,7 +57,7 @@ pub(super) fn build_status(data: &Value) -> (&'static str, bool) {
 
 /// Duplicate registration. Direct hooks and the plugin record the same event twice.
 pub(super) fn direct_findings(data: &Value) -> Vec<Finding> {
-    ["claude", "codex"]
+    super::layout::AGENTS
         .into_iter()
         .flat_map(|name| profile_rows(data, name).iter().map(move |row| (name, row)))
         .filter(|(_, row)| row["direct"] == true)
@@ -96,7 +96,11 @@ pub(super) fn profile_findings(data: &Value, name: &str) -> Vec<Finding> {
         findings.push(Finding::new(
             "A transcript changed without a matching hook.",
             "The plugin may not load in that session.",
-            "Check that the plugin loads in that session, then run /reload-plugins there.",
+            if name == "pi" {
+                super::PI_RELOAD
+            } else {
+                "Check that the plugin loads in that session, then run /reload-plugins there."
+            },
         ));
     }
     findings
@@ -143,11 +147,11 @@ fn row_findings(data: &Value, name: &str, row: &Value) -> Vec<Finding> {
             "Open /hooks in that profile to check the review state.",
         ));
     }
-    findings.extend(migration_findings(data, &profile, row));
+    findings.extend(migration_findings(data, name, &profile, row));
     findings
 }
 
-fn migration_findings(data: &Value, profile: &str, row: &Value) -> Vec<Finding> {
+fn migration_findings(data: &Value, name: &str, profile: &str, row: &Value) -> Vec<Finding> {
     let mut findings = Vec::new();
     match row["migration"].as_str() {
         Some("ready") => findings.push(Finding::new(
@@ -168,7 +172,11 @@ fn migration_findings(data: &Value, profile: &str, row: &Value) -> Vec<Finding> 
         findings.push(Finding::new(
             format!("The plugin in {profile} is not the bundled version."),
             &format!("It is version {installed}. This app bundles version {bundled}."),
-            "Update Plugin in Details, then run /reload-plugins or open a new session.",
+            if name == "pi" {
+                "Choose Repair in Diagnostics. Then start a new session, or run /reload in Pi."
+            } else {
+                "Update Plugin in Details, then run /reload-plugins or open a new session."
+            },
         ));
     }
     findings
