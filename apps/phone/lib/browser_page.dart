@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
+import 'bridge_seal.dart';
 import 'connection_recovery.dart';
 import 'console_state.dart';
 import 'palette.dart';
@@ -58,6 +59,7 @@ class _BrowserPageState extends State<BrowserPage> {
     refusal: widget.refusal,
     trusted: _showsConsole,
   )..addListener(_sessionChanged);
+  final _seal = BridgeSeal();
   bool _loading = true;
   String? _error;
 
@@ -138,7 +140,10 @@ class _BrowserPageState extends State<BrowserPage> {
   button.style.lineHeight = '1';
   button.style.cursor = 'pointer';
   button.style.flex = 'none';
-  button.addEventListener('click', () => { if (window.PhoneBridge) window.PhoneBridge.postMessage('connection'); });
+  button.addEventListener('click', () => {
+    if (window.rcTrollSay) window.rcTrollSay('connection');
+    else if (window.PhoneBridge) window.PhoneBridge.postMessage('connection');
+  });
   host.appendChild(button);
 })();
 """;
@@ -154,16 +159,19 @@ class _BrowserPageState extends State<BrowserPage> {
       ..addJavaScriptChannel(
         'PhoneBridge',
         onMessageReceived: (message) {
-          if (message.message == 'connection') {
+          final text = _seal.open(message.message);
+          if (text == null) return;
+          if (text == 'connection') {
             _showConnection();
           } else {
-            unawaited(_session.message(message.message));
+            unawaited(_session.message(text));
           }
         },
       )
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (_) {
+            _seal.renew();
             if (!mounted) return;
             setState(() {
               _loading = true;
@@ -233,6 +241,9 @@ class _BrowserPageState extends State<BrowserPage> {
     try {
       final current = Uri.tryParse(await _controller.currentUrl() ?? '');
       if (current == null || !_trusted(current)) return;
+      await _controller.runJavaScript(
+        'if (window.rcTrollSeal) window.rcTrollSeal(${jsonEncode(_seal.key)});',
+      );
       await _controller.runJavaScript(_connectionTrigger);
     } catch (_) {
       // The page still works without the header control.

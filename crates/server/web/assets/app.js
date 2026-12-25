@@ -9,6 +9,7 @@ import { startCushions } from "./cushion.js";
 import * as panelMotion from "./panel-motion.js";
 import { questionPanel } from "./question.js";
 import { sessionName } from "./session-name.js";
+import { besideFile, fileView } from "./file-view.js";
 import { face, gamePad, peek } from "./troll.js";
 
 const DOT_LABEL = {
@@ -207,10 +208,10 @@ function userTextHtml(text, imageCount) {
     .join("");
 }
 
-const INLINE_MARKDOWN = /`([^`\n]+)`|\[([^\]\n]+)\]\((?:<([^<>\n]+)>|([^\s()]+))\)|\*\*([^*\n]+)\*\*/g;
+const INLINE_MARKDOWN = /`([^`\n]+)`|(!?)\[([^\]\n]*)\]\((?:<([^<>\n]+)>|([^\s()]+))\)|\*\*([^*\n]+)\*\*/g;
 
-function fileButton(file, labelHtml) {
-  return `<button type="button" class="file-link pending" tabindex="-1" data-path="${escapeHtml(file.path)}" data-line="${file.line || ""}">${labelHtml}</button>`;
+function fileButton(file, labelHtml, picture = false) {
+  return `<button type="button" class="file-link pending" tabindex="-1"${picture ? ' data-picture="1"' : ""} data-path="${escapeHtml(file.path)}" data-line="${file.line || ""}">${labelHtml}</button>`;
 }
 
 function namedLinkFile(destination) {
@@ -220,13 +221,13 @@ function namedLinkFile(destination) {
   return extension && file.path.length <= 1000 && FILE_EXTENSIONS.has(extension[1].toLowerCase()) ? file : null;
 }
 
-function namedLinkHtml(label, destination) {
-  const labelHtml = inlineMarkdown(label, true);
+function namedLinkHtml(label, destination, picture = false) {
+  const labelHtml = inlineMarkdown(label || destination.split("/").pop(), true);
   if (/^https?:\/\//i.test(destination)) {
     return `<a href="${escapeHtml(destination)}" target="_blank" rel="noreferrer noopener">${labelHtml}</a>`;
   }
   const file = namedLinkFile(destination);
-  if (file) return fileButton(file, labelHtml);
+  if (file) return fileButton(file, labelHtml, picture);
   return `${labelHtml} (<code>${escapeHtml(destination)}</code>)`;
 }
 
@@ -235,14 +236,16 @@ function inlineMarkdown(text, inLabel = false) {
   let last = 0;
   for (const match of text.matchAll(INLINE_MARKDOWN)) {
     html += escapeHtml(text.slice(last, match.index));
-    const [, code, label, enclosed, bare, bold] = match;
+    const [whole, code, bang, label, enclosed, bare, bold] = match;
     if (code !== undefined) {
       const codeHtml = `<code>${escapeHtml(code)}</code>`;
       html += !inLabel && isFilePath(code) ? fileButton(splitFilePath(code), codeHtml) : codeHtml;
     } else if (bold !== undefined) {
       html += `<strong>${inlineMarkdown(bold, inLabel)}</strong>`;
+    } else if (!bang && !label) {
+      html += escapeHtml(whole);
     } else {
-      html += namedLinkHtml(label, enclosed ?? bare);
+      html += namedLinkHtml(label, enclosed ?? bare, Boolean(bang));
     }
     last = match.index + match[0].length;
   }
@@ -280,7 +283,10 @@ function tableHtml(lines, start) {
   };
 }
 
-function proseHtml(text) {
+/// Quotes inside quotes stop here, so a file of ">" cannot exhaust the stack.
+const MAX_QUOTE_DEPTH = 4;
+
+function proseHtml(text, quoted = 0) {
   if (!text || !text.trim()) return "";
   const lines = text.split("\n");
   const blocks = [];
@@ -321,10 +327,21 @@ function proseHtml(text) {
       index = table.next - 1;
       continue;
     }
-    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (quoted < MAX_QUOTE_DEPTH && /^\s{0,3}>/.test(line)) {
+      flush();
+      const inside = [];
+      while (index < lines.length && /^\s{0,3}>/.test(lines[index])) {
+        inside.push(lines[index].replace(/^\s{0,3}> ?/, ""));
+        index += 1;
+      }
+      index -= 1;
+      blocks.push(`<blockquote>${proseHtml(inside.join("\n"), quoted + 1)}</blockquote>`);
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       flush();
-      blocks.push(`<div class="md-h md-h${heading[1].length}">${inlineMarkdown(heading[2])}</div>`);
+      blocks.push(`<div class="md-h md-h${Math.min(3, heading[1].length)}">${inlineMarkdown(heading[2])}</div>`);
       continue;
     }
     if (/^\s*(?:-{3,}|\*{3,})\s*$/.test(line)) {
@@ -386,9 +403,9 @@ const LANGUAGE_ALIASES = { zsh: "bash", jsonc: "json" };
 
 const MAX_PROSE_HIGHLIGHT_CHARS = 20_000;
 
-function highlightCodeBlocks() {
+function highlightCodeBlocks(root = chatInner) {
   if (!window.hljs) return;
-  for (const block of chatInner.querySelectorAll(".code-block[data-lang]")) {
+  for (const block of root.querySelectorAll(".code-block[data-lang]")) {
     const code = block.querySelector("code");
     if (!code || code.classList.contains("hljs")) continue;
     const source = code.textContent || "";
@@ -2047,10 +2064,24 @@ function phoneBridge() {
     : null;
 }
 
-function postToPhone(message) {
-  const bridge = phoneBridge();
-  if (bridge) bridge.postMessage(JSON.stringify(message));
+/// Android gives the bridge to every frame, also to a file with its scripts on. The app
+/// hands this page a key, and from then on it takes only messages that carry the key.
+let phoneKey = "";
+
+function sayToPhone(text) {
+  phoneBridge()?.postMessage(phoneKey ? `${phoneKey}:${text}` : text);
 }
+
+function postToPhone(message) {
+  sayToPhone(JSON.stringify(message));
+}
+
+window.rcTrollSay = sayToPhone;
+window.rcTrollSeal = (key) => {
+  phoneKey = "";
+  sayToPhone(`seal:${key}`);
+  phoneKey = key;
+};
 
 let reauthPending = false;
 /// True once boot bound the console. Before that, there is no DOM state to keep.
@@ -3251,6 +3282,7 @@ const HIGHLIGHT_LANGUAGES = {
   rb: "ruby",
   php: "php",
   sql: "sql",
+  svg: "xml",
 };
 const MAX_HIGHLIGHT_CHARS = 200_000;
 
@@ -3320,10 +3352,10 @@ function extractFilePaths(text, bare = false) {
     }
     return found;
   }
-  for (const [, code, label, enclosed, barePath, bold] of text.matchAll(INLINE_MARKDOWN)) {
+  for (const [, code, bang, label, enclosed, barePath, bold] of text.matchAll(INLINE_MARKDOWN)) {
     if (code && isFilePath(code)) found.push(splitFilePath(code).path);
     if (bold) found.push(...extractFilePaths(bold));
-    if (label) {
+    if (label || bang) {
       const file = namedLinkFile(enclosed ?? barePath);
       if (file) found.push(file.path);
     }
@@ -3432,6 +3464,52 @@ async function verifyFileLinks() {
   }
 }
 
+async function fetchFile(path) {
+  const response = await fetch(
+    `/api/sessions/${encodeURIComponent(ui.selectedId)}/file?path=${encodeURIComponent(path)}&${hostQuery(ui.selectedId)}`,
+  );
+  return { response, data: await response.json().catch(() => ({})) };
+}
+
+/// A link in a file starts at the folder of that file. A path in code often starts at the
+/// folder of the session, so the second place to look is the path as it stands.
+async function linkFilesIn(root, file) {
+  highlightCodeBlocks(root);
+  const request = ui.fileRequest;
+  const links = [...root.querySelectorAll(".file-link[data-path]")].slice(0, 150);
+  const places = links.map(({ dataset }) => [besideFile(file, dataset.path), dataset.path]);
+  const found = await fetchFileExistence(ui.selectedId, [...new Set(places.flat())]);
+  if (request !== ui.fileRequest) return;
+  links.forEach((link, index) => {
+    const place = found ? places[index].find((path) => found[path]) : places[index][0];
+    if (place) link.dataset.path = place;
+    applyFileCheck(link, Boolean(place));
+  });
+}
+
+const reader = fileView({
+  storage,
+  markdown: richTextHtml,
+  linkFiles: linkFilesIn,
+  // An app without the key cannot tell a message of this page from one of the file.
+  mayRunScripts: () => !window.PhoneBridge || Boolean(phoneKey),
+  pageUrl: (path, scripts) =>
+    `/api/sessions/${encodeURIComponent(ui.selectedId)}/page?path=${encodeURIComponent(path)}&${hostQuery(ui.selectedId)}${scripts ? "&scripts=1" : ""}`,
+  showRaw(text, path, line) {
+    highlightFile(text || "(empty)", path);
+    scrollFileToLine(line);
+  },
+  showPicture(url, name) {
+    fileImageEl.src = url;
+    fileImageEl.alt = name;
+  },
+  async readPicture(path) {
+    const { response, data } = await fetchFile(path);
+    if (!response.ok || data.kind !== "image") throw new Error(data.error || "not a picture");
+    return data.dataUrl;
+  },
+});
+
 async function readPanelFile(target, targetLine) {
   const request = ui.fileRequest;
   fileTitle.textContent = targetLine ? `${target}:${targetLine}` : target;
@@ -3439,15 +3517,11 @@ async function readPanelFile(target, targetLine) {
   filePreview.scrollTop = filePreview.scrollLeft = 0;
   fileText.className = "";
   fileText.textContent = "";
-  fileText.parentElement.hidden = false;
-  fileImage.hidden = true;
   fileImageEl.removeAttribute("src");
   fileImageEl.alt = "";
+  reader.start(target, targetLine);
   try {
-    const response = await fetch(
-      `/api/sessions/${encodeURIComponent(ui.selectedId)}/file?path=${encodeURIComponent(target)}&${hostQuery(ui.selectedId)}`,
-    );
-    const data = await response.json().catch(() => ({}));
+    const { response, data } = await fetchFile(target);
     if (request !== ui.fileRequest) return;
     if (response.status === 401) {
       endSession();
@@ -3455,23 +3529,22 @@ async function readPanelFile(target, targetLine) {
     }
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     fileTitle.textContent = `${data.relative || data.path}${targetLine ? `:${targetLine}` : ""}`;
-    if (data.kind === "image" && data.dataUrl) {
+    const text = reader.show(data);
+    if (text === null) {
       fileText.parentElement.hidden = true;
       fileImage.hidden = false;
       fileImageEl.src = data.dataUrl;
       fileImageEl.alt = data.relative || data.path;
       fileMeta.textContent = `${data.path} / ${formatBytes(data.size)} / image`;
     } else {
-      fileImage.hidden = true;
-      fileText.parentElement.hidden = false;
-      fileMeta.textContent = `${data.path}${targetLine ? `:${targetLine}` : ""} / ${Math.max(1, String(data.text || "").split("\n").length)} lines`;
-      highlightFile(data.text || "(empty)", data.path || target);
+      fileMeta.textContent = `${data.path}${targetLine ? `:${targetLine}` : ""} / ${Math.max(1, String(text || "").split("\n").length)} lines`;
+      if (reader.handles()) return;
+      highlightFile(text || "(empty)", data.path || target);
       scrollFileToLine(targetLine);
     }
   } catch (error) {
     if (request !== ui.fileRequest) return;
-    fileImage.hidden = true;
-    fileText.parentElement.hidden = false;
+    reader.clear();
     fileMeta.textContent = target;
     fileText.className = "file-error";
     fileText.textContent = fileErrorText(error);
@@ -3491,7 +3564,7 @@ function textNodeAt(root, offset) {
   let remaining = offset;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const length = node.nodeValue.length;
-    if (remaining <= length) return { node, offset: remaining };
+    if (remaining < length) return { node, offset: remaining };
     remaining -= length;
   }
   return null;
@@ -3514,8 +3587,9 @@ function scrollFileToLine(line) {
   const point = textNodeAt(fileText, offset);
   if (!point) return;
   const range = document.createRange();
+  // One character, because a range without one has no place at the start of a line.
   range.setStart(point.node, point.offset);
-  range.collapse(true);
+  range.setEnd(point.node, point.offset + 1);
   const rect = range.getBoundingClientRect();
   const bodyRect = body.getBoundingClientRect();
   body.scrollTop = Math.max(0, body.scrollTop + rect.top - bodyRect.top - 40);
@@ -3961,6 +4035,12 @@ function bind() {
       ui.chatToolState = "";
       scheduleRender();
     }
+  });
+  $("#file-prose").addEventListener("click", (event) => {
+    const link = event.target.closest(".file-link:not(.pending)");
+    if (link) openFile(link.dataset.path, Number(link.dataset.line) || 0, filesList);
+    const copy = event.target.closest(".code-copy");
+    if (copy) void copyFrom(copy, copy.closest(".code-block")?.querySelector("code")?.textContent);
   });
   sendBtn.addEventListener("click", sendMessage);
   historyBtn.addEventListener("click", loadEarlier);

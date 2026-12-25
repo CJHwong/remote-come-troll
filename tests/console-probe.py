@@ -38,6 +38,8 @@ SELECT name, owner, created_at, updated_at FROM accounts WHERE owner IS NOT NULL
 | Table | Rows |
 |---|---|
 | accounts | 40,000 |
+
+See `docs/notes.md`, `docs/notes.md:9`, `docs/report.html`, `docs/pic.svg`.
 """
 
 
@@ -108,6 +110,54 @@ SESSIONS = {
 }
 
 
+# An HTML file that tries everything a file must not do, and says how far it came.
+HOSTILE = """<!doctype html><title>Report</title><style>h1 { color: rgb(1, 2, 3) }</style>
+<h1>Report</h1><p id="said">scripts are off</p>
+<a id="out" href="https://example.invalid/click">out</a>
+<img src="https://example.invalid/pixel.png">
+<script>
+const said = [];
+const attempt = async (name, run) => {
+  try { said.push(`${name}: ${await run() ?? "nothing"}`); } catch { said.push(`${name}: refused`); }
+  document.querySelector("#said").textContent = said.join(", ");
+};
+(async () => {
+  await attempt("page", () => parent.document.title);
+  await attempt("cookie", () => document.cookie);
+  await attempt("storage", () => localStorage.length);
+  await attempt("server", async () => (await fetch("/api/state")).status);
+  await attempt("internet", async () => (await fetch("https://example.invalid/")).status);
+  await attempt("popup", () => { if (!open("/")) throw 0; return "opened"; });
+  await attempt("top", () => { top.location = "https://example.invalid/top"; return "moved"; });
+  if (window.PhoneBridge) window.PhoneBridge.postMessage("connection");
+  document.querySelector("#said").textContent += ", end";
+})();
+</script>
+"""
+NOTES = (
+    """# Limits
+
+> Read this **first**.
+> > A quote in a quote.
+
+![The dot](pic.svg) and ![](missing.png)
+
+See [the other page](other.md), `models.py`, [the code](../models.py) and [nothing](gone.md).
+
+#### A small heading
+
+"""
+    + "A long line of notes.\n\n" * 60
+)
+FILES = {
+    "docs/notes.md": NOTES,
+    "docs/other.md": "# Other\n",
+    "docs/pic.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="18"/></svg>',
+    "docs/report.html": HOSTILE,
+    "models.py": "accounts = 1\n",
+}
+
+
 def start(tmux, home, log):
     projects = home / ".claude/projects/work"
     projects.mkdir(parents=True)
@@ -115,6 +165,9 @@ def start(tmux, home, log):
     records.mkdir(parents=True)
     work = home / "gateway"
     work.mkdir()
+    (work / "docs").mkdir()
+    for name, text in FILES.items():
+        (work / name).write_text(text)
     now = int(time.time())
     for name, event in SESSIONS.items():
         shown = f"printf '{PROMPT}'; exec sleep 300"
@@ -192,7 +245,7 @@ def check(binary, root):
         )
         token = shared.wait_for_token(home)
         shared.wait_for_listener(port)
-        for part in ("behaviour", "looks"):
+        for part in ("behaviour", "files", "looks"):
             drive(root, f"http://127.0.0.1:{port}", token, part)
     finally:
         if server:

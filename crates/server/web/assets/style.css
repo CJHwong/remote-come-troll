@@ -1999,6 +1999,13 @@ body::-webkit-scrollbar,
   margin-bottom: 0;
 }
 
+.prose blockquote {
+  max-width: 36rem;
+  margin: 0 0 1em;
+  padding: 2px 0 2px 14px;
+  border-left: 3px solid var(--accent-line);
+}
+
 .prose hr {
   margin: 1.4em 0;
   border: 0;
@@ -4500,6 +4507,63 @@ a:active {
   height: auto;
   border-radius: 8px;
   background: var(--surface-2);
+}
+
+.file-prose {
+  padding: 18px max(var(--panel-gutter), env(safe-area-inset-right, 0px)) max(28px, env(safe-area-inset-bottom, 0px)) max(var(--panel-gutter), env(safe-area-inset-left, 0px));
+}
+
+.file-prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 4px 0;
+  border-radius: 8px;
+}
+
+.prose-picture {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+
+.file-frame {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* A page without colours of its own expects black on white. */
+.file-frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+  color-scheme: light;
+}
+
+.file-frame.is-loading iframe {
+  visibility: hidden;
+}
+
+.file-frame p {
+  position: absolute;
+  inset: 24px 16px auto;
+  margin: 0;
+  color: var(--muted);
+  text-align: center;
+}
+
+.file-frame:not(.is-loading) p {
+  display: none;
 }
 
 .file-screen code.hljs {

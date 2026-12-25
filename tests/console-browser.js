@@ -702,6 +702,119 @@ async (page) => {
     return found;
   }
 
+  // One reader on a phone and on a desktop: the switch, its memory, and links to a line.
+  async function checkReader(viewport, touch) {
+    const { tab, close } = await open(viewport, touch);
+    await choose(tab, "needle");
+    const link = (path, line = "") => tab.locator(`.chat .file-link[data-path="${path}"][data-line="${line}"]`).last();
+    const show = async (path, line) => {
+      if (await tab.locator("#file-close").isVisible()) await tab.locator("#file-close").click();
+      await tab.locator("#file-panel").waitFor({ state: "hidden" });
+      await link(path, line).click();
+      await tab.waitForFunction(() => !document.querySelector("#file-meta").textContent.startsWith("Reading"));
+      await tab.waitForTimeout(350);
+    };
+    const prose = tab.locator("#file-prose");
+    const raw = tab.locator("#file-text");
+    await show("docs/notes.md");
+    expect(await prose.isVisible() && !(await raw.isVisible()), "a Markdown file did not open as a page");
+    expect((await prose.locator("blockquote blockquote").innerText()).includes("A quote in a quote"), "the quotes are not drawn");
+    await prose.locator('img[alt="The dot"]').waitFor();
+    expect((await prose.locator(".md-h3").innerText()) === "A small heading", "a small heading is not drawn");
+    await prose.getByText("Could not load missing.png").waitFor();
+    expect(!(await prose.getByRole("button", { name: "nothing" }).count()), "a link to a missing file stayed");
+    expect(await tab.evaluate(() => document.querySelector("#file-prose").scrollWidth <= document.querySelector("#file-preview").clientWidth), "the page is too wide");
+    expect((await prose.locator('.file-link:not(.pending)').allInnerTexts()).join() === "the other page,models.py,the code", "the links of the page are wrong");
+    const problems = await tab.evaluate(inspect, touch);
+    await prose.getByRole("button", { name: "the other page" }).click();
+    await prose.getByText("Other").waitFor();
+    await show("docs/notes.md", "9");
+    expect(await raw.isVisible(), "a link to a line did not open the text");
+    expect((await tab.locator("#file-preview").evaluate((body) => body.scrollTop)) > 0, "the text is not at the line");
+    await show("docs/notes.md");
+    expect(await prose.isVisible(), "a link to a line changed the saved choice");
+    await tab.locator("#file-as-text").click();
+    expect((await raw.innerText()).startsWith("# Limits"), "Raw does not show the text");
+    await tab.reload();
+    await tab.locator('.thread[data-session="needle"][aria-current="true"]').waitFor({ state: "attached" });
+    await tab.locator(".chat .turn").first().waitFor();
+    await tab.waitForTimeout(400);
+    await show("docs/notes.md");
+    expect(await raw.isVisible(), "the page forgot the choice");
+    await show("docs/pic.svg");
+    expect(await tab.locator("#file-image-el").isVisible(), "the SVG is not a picture");
+    await tab.locator("#file-as-text").click();
+    expect((await raw.innerText()).startsWith("<svg"), "the SVG has no text");
+    await close();
+    expect(!problems.length, `the reader at ${viewport.width} px:\n${problems.join("\n")}`);
+  }
+
+  // An HTML file is not from us. It shows, and it reaches nothing.
+  async function checkSealedPage() {
+    const { tab, close } = await open(PHONE, true);
+    const answered = [];
+    tab.context().on("response", (response) => { if (!response.url().startsWith("ORIGIN")) answered.push(response.url()); });
+    await choose(tab, "needle");
+    await tab.locator('.chat .file-link[data-path="docs/report.html"]').last().click();
+    await tab.locator("#file-text").getByText("<!doctype html>").waitFor();
+    expect(!(await tab.locator("#file-scripts").isVisible()), "Raw offers to run scripts");
+    const steps = await tab.evaluate(() => history.length);
+    await tab.locator("#file-as-page").click();
+    const page = tab.frameLocator("#file-frame iframe");
+    const said = page.locator("#said");
+    await said.waitFor();
+    expect((await said.innerText()) === "scripts are off", `a script ran: ${await said.innerText()}`);
+    expect((await page.locator("h1").evaluate((node) => getComputedStyle(node).color)) === "rgb(1, 2, 3)", "the page lost its styles");
+    await tab.locator("#file-scripts").click();
+    await said.getByText("end").waitFor();
+    const told = await said.innerText();
+    for (const name of ["page", "cookie", "storage", "server", "internet", "popup", "top"]) {
+      expect(told.includes(`${name}: refused`), `the file got through: ${told}`);
+    }
+    // The app gives its bridge to every frame, so without a key the button stays away.
+    await tab.locator("#file-as-text").click();
+    await tab.evaluate(() => { window.PhoneBridge = { postMessage() {} }; });
+    await tab.locator("#file-as-page").click();
+    expect(!(await tab.locator("#file-scripts").isVisible()), "an app without a key can run scripts");
+    await tab.evaluate(() => window.rcTrollSeal("key"));
+    await tab.locator("#file-as-page").click();
+    await tab.locator("#file-scripts").waitFor();
+    await said.waitFor();
+    await page.locator("#out").click();
+    await tab.waitForTimeout(400);
+    expect(tab.url().startsWith("ORIGIN") && !answered.length, `the file left the frame: ${tab.url()} ${answered}`);
+    expect((await tab.evaluate(() => history.length)) <= steps + 1, "each preview adds a step to the history");
+    await close();
+  }
+
+  // On a slow line the page says that it loads, and the text does not load again.
+  async function checkSlowPage() {
+    const { tab, close } = await open(PHONE, true);
+    await choose(tab, "needle");
+    let texts = 0;
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await tab.route("**/file?*", (route) => { texts += 1; return route.continue(); });
+    await tab.route("**/page?*", async (route) => { await held; await route.continue(); });
+    await tab.locator('.chat .file-link[data-path="docs/report.html"]').last().click();
+    await tab.locator("#file-as-page").click();
+    const waiting = tab.locator("#file-frame p");
+    await waiting.waitFor();
+    await tab.locator("#file-as-text").click();
+    await tab.locator("#file-text").getByText("<!doctype html>").waitFor();
+    await tab.locator("#file-as-page").click();
+    await waiting.waitFor();
+    release();
+    await waiting.waitFor({ state: "hidden" });
+    expect(texts === 1, `the text loaded ${texts} times`);
+    await close();
+  }
+
+  async function checkFiles() {
+    await Promise.all([checkReader(PHONE, true), checkReader(DESKTOP, false), checkSealedPage(), checkSlowPage()]);
+    return "";
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkAnswers();
@@ -725,7 +838,7 @@ async (page) => {
     return wide === null ? " Skipped the width of Chinese text: no typeface has it here." : "";
   }
 
-  const parts = { behaviour: checkBehaviour, looks: checkLooks };
+  const parts = { behaviour: checkBehaviour, files: checkFiles, looks: checkLooks };
   const note = await parts["PART"]();
   // The tool repeats this script in its output, so the script must not hold the whole sentence.
   return ["Console checks passed:", "PART."].join(" ") + note;

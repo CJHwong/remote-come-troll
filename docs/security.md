@@ -267,6 +267,25 @@ open file. An older remote helper cannot do this; the server then answers "Updat
 the rc-troll helper on <host> to read task output." and never falls back to a
 shell read.
 
+### HTML previews
+
+An HTML file in a session folder is data from an agent, so the console never puts it in
+its own page. `GET /api/sessions/{id}/page` makes the same checks as the file reader and
+answers with a policy of its own:
+
+- `sandbox` without `allow-same-origin` gives the file an origin of its own, also when its
+  address opens outside the frame. It has no cookie and no access to the console, and the
+  request policy refuses its calls.
+- `default-src 'none'` stops every load. Only styles, pictures and fonts inside the file
+  work. The policy of the console page stops the frame from going to another site.
+- Scripts run only after the owner chooses **Run scripts**, and only for that file.
+
+Android gives the `PhoneBridge` channel to every frame. The phone app hands the console
+page a random key at each load, and then drops each message without it. In an app that has
+no such key, the page does not offer **Run scripts**.
+
+A script that never ends can still freeze the page or the app until you close it.
+
 ## Delivery guarantees
 
 A message ends in one of four outcomes:

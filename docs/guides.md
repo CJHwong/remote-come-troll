@@ -159,6 +159,8 @@ A permission prompt has no choices here. The panel shows the end of the terminal
 
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 
+Markdown, SVG and HTML files have a **Preview** and a **Raw** button in the file reader. The reader remembers your last choice for each kind, and a link to a line always opens the text. An HTML preview starts with its scripts off. **Run scripts** turns them on for that file until you close it. The preview loads nothing from the internet and no other files, so a page with its styles or pictures in separate files shows without them.
+
 To rename a session, tap its name at the top of the page, write the new one and press Enter. Escape keeps the old name. The page sends `/rename` to the agent, so the name also changes there. This is off while the agent waits for an answer or a permission. `/rename` with a name is the only slash command that the message box sends to Codex.
 
 Tap or click the field below the terminal to type: each key goes to the terminal while the field has the focus. On desktop, a click on the terminal output does the same. With a keyboard, move to the terminal output and press Enter. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.
