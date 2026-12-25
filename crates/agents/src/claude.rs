@@ -74,6 +74,9 @@ impl AgentGateway for Claude {
     fn refuses_paste(&self, _text: &str) -> Option<Failure> {
         None
     }
+    fn separator(&self) -> &'static str {
+        ""
+    }
     /// The client adds the file of a word such as `@src/main.rs` to the message. Before that,
     /// it takes out characters that nobody sees. So only a sign right after a letter, a digit
     /// or an ASCII mark opens nothing for sure.

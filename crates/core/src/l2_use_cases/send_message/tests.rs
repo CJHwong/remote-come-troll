@@ -265,8 +265,8 @@ fn a_fault_after_the_first_paste_leaves_an_uncertain_send() {
     };
     for (console, code) in [
         // The terminal itself says whether a failed first paste may be there.
-        (broken("paste notes"), "tmux"),
-        (stuck("paste notes"), "unconfirmed"),
+        (broken("paste notes+"), "tmux"),
+        (stuck("paste notes+"), "unconfirmed"),
         (broken("paste look"), "unconfirmed"),
         (broken("press Enter"), "unconfirmed"),
     ] {
@@ -289,8 +289,8 @@ fn an_upload_is_followed_by_one_more_check() {
     assert_eq!(
         console.writes(),
         [
-            "paste /image.png",
-            "paste notes",
+            "paste /image.png+",
+            "paste notes+",
             "paste look",
             "press Enter"
         ]
