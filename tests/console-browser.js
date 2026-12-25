@@ -25,6 +25,14 @@ async (page) => {
     await tab.waitForTimeout(400);
     return { tab, close: () => context.close().then(() => expect(!errors.length, errors.join("\n"))) };
   }
+  /** A motion takes longer on a busy machine, so wait for its end and not for a fixed time. */
+  async function until(tab, reached, message) {
+    const end = Date.now() + 8000;
+    while (!(await reached())) {
+      expect(Date.now() < end, message);
+      await tab.waitForTimeout(20);
+    }
+  }
   const row = (tab, id) => tab.locator(`.thread[data-session="${id}"]`);
   const title = (tab) => tab.locator(".dock-head span").textContent();
   // The button knows at once. A list that closes stays visible until its motion ends.
@@ -237,27 +245,30 @@ async (page) => {
     const { tab, close } = await open(PHONE, true);
     await enterApp(tab);
     await choose(tab, "needle");
-    const back = async () => {
-      const done = await tab.evaluate(() => window.rcTrollBack());
-      await tab.waitForTimeout(450);
-      return done;
+    const back = () => tab.evaluate(() => window.rcTrollBack());
+    const backTo = async (reached, message) => {
+      expect(await back(), message);
+      await until(tab, reached, message);
     };
+    const gone = async (part) => !(await part.isVisible());
     const list = tab.locator(".app.menu-open");
     const panel = tab.locator("#file-panel");
     await tab.locator('.chat .file-link[data-path="docs/notes.md"][data-line=""]').last().click();
     await panel.waitFor();
-    expect(await back() && !(await panel.isVisible()) && !(await list.count()), "Back did not close the file");
+    await backTo(() => gone(panel), "Back did not close the file");
+    expect(!(await list.count()), "Back from a file went to the sessions");
     await tab.locator("#tools-toggle").click();
     await tab.locator('[data-tool="files"]').click();
     await tab.locator("#files-list .file-row").first().click();
     await tab.locator("#file-preview").waitFor();
-    expect(await back() && await tab.locator("#files-list").isVisible(), "Back did not return to the list of files");
-    expect(await back() && !(await panel.isVisible()), "Back did not close the list of files");
+    await backTo(() => tab.locator("#files-list").isVisible(), "Back did not return to the list of files");
+    await backTo(() => gone(panel), "Back did not close the list of files");
     await tab.locator("#title-edit").click();
-    expect(await back() && !(await tab.locator("#title-field").isVisible()), "Back did not close the name field");
-    expect(await back() && await list.count(), "Back did not go to the sessions");
+    await backTo(() => gone(tab.locator("#title-field")), "Back did not close the name field");
+    await backTo(() => list.count(), "Back did not go to the sessions");
     await tab.locator(".side-foot .settings-btn").click();
-    expect(await back() && !(await tab.locator("#settings-dialog").isVisible()) && await list.count(), "Back did not close the colors");
+    await backTo(() => gone(tab.locator("#settings-dialog")), "Back did not close the colors");
+    expect(await list.count(), "Back from the colors left the sessions");
     expect(!(await back()) && await list.count(), "Back on the sessions does not leave the app");
     await close();
   }
