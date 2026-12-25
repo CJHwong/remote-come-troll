@@ -286,6 +286,13 @@ no such key, the page does not offer **Run scripts**.
 
 A script that never ends can still freeze the page or the app until you close it.
 
+### Phone app builds
+
+A real phone needs a release build. The app turns page inspection off, but Android keeps
+it on in a debug build. A computer that the phone allows for debugging can then read the
+page with its session, and list the private files of the app. In a release build, Android
+refuses both. See [Release build](../apps/phone/README.md#release-build).
+
 ## Delivery guarantees
 
 A message ends in one of four outcomes:

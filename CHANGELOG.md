@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- The phone app README now says to install a release build on a real phone. Android lets a
+  computer that the phone allows for debugging open the page and the files of a debug build.
+
 ## [0.7.1] - 2026-12-25
 
 ### Changed
