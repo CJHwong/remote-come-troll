@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 import 'browser_page.dart';
 import 'connections.dart';
 import 'console_state.dart';
+import 'notices.dart';
 import 'palette.dart';
 import 'pairing.dart';
 import 'probe.dart';
 import 'scanner.dart';
+import 'session_watcher.dart';
 import 'transport.dart';
 
 class HomePage extends StatefulWidget {
@@ -21,6 +23,7 @@ class HomePage extends StatefulWidget {
     this.checkToken,
     this.console,
     this.scanner,
+    this.notices,
   });
 
   final PipeTransport? transport;
@@ -37,6 +40,9 @@ class HomePage extends StatefulWidget {
 
   /// Reads a pairing link. Tests replace the camera.
   final Future<String?> Function(BuildContext context)? scanner;
+
+  /// The notifications of the phone. Tests replace them.
+  final Notices? notices;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -262,8 +268,17 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _pushBrowser(SavedConnection entry) async {
     if (!mounted) return;
+    final watcher = SessionWatcher(
+      port: entry.pairing.port,
+      token: () => _tokenFor(entry.endpoint),
+      restart: () => _restart(entry.endpoint),
+      computer: entry.label,
+      notices: widget.notices,
+    );
+    unawaited(watcher.start());
     final page = BrowserPage(
       port: entry.pairing.port,
+      opened: watcher.opened,
       token: () => _tokenFor(entry.endpoint),
       restart: () => _restart(entry.endpoint),
       pairingUri: entry.pairing.toStoredUri(),
@@ -276,6 +291,8 @@ class _HomePageState extends State<HomePage> {
     final action = await Navigator.of(context).push<String>(
       MaterialPageRoute(builder: (_) => widget.console?.call(page) ?? page),
     );
+    // The leaving page still listens until its transition ends.
+    unawaited(watcher.close());
     if (!mounted) return;
     await _afterConsole(entry, action);
   }

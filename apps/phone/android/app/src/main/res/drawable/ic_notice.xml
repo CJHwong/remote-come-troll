@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The troll's head in one color. The status bar draws only the shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="840"
+    android:viewportHeight="840">
+    <group android:translateX="-92" android:translateY="40">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M455,205L443,150Q490,160 528,200Q560,170 596,168L583,215Q690,245 722,330Q800,285 890,285Q850,440 727,440Q700,610 513,610Q326,610 299,440Q176,440 132,295Q220,285 304,330Q340,235 455,205Z M335,395Q390,320 465,360L452,392L424,390Q415,425 385,420Q358,415 358,390Z M691,352Q630,310 552,360L566,392L596,380Q606,410 635,407Q664,402 668,370Z M392,462Q512,515 634,452Q630,555 512,555Q415,550 392,462Z"/>
+    </group>
+</vector>

@@ -10,6 +10,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'bridge_seal.dart';
 import 'connection_recovery.dart';
 import 'console_state.dart';
+import 'notices.dart';
 import 'palette.dart';
 import 'probe.dart';
 
@@ -30,9 +31,13 @@ class BrowserPage extends StatefulWidget {
     required this.token,
     this.saved = const [],
     this.refusal,
+    this.opened,
   });
 
   final int port;
+
+  /// The session of a tapped notification. The page opens it and clears this.
+  final ValueNotifier<OpenTarget?>? opened;
   final Future<void> Function() restart;
   final String pairingUri;
 
@@ -63,6 +68,9 @@ class _BrowserPageState extends State<BrowserPage> {
   final _seal = BridgeSeal();
   bool _loading = true;
   String? _error;
+
+  /// Whether the page has its functions. A tap that starts the app comes earlier.
+  bool _ready = false;
 
   Uri get _origin =>
       Uri.http('127.0.0.1:${widget.port}', '/', {'view': 'phone'});
@@ -173,6 +181,7 @@ class _BrowserPageState extends State<BrowserPage> {
         NavigationDelegate(
           onPageStarted: (_) {
             _seal.renew();
+            _ready = false;
             if (!mounted) return;
             setState(() {
               _loading = true;
@@ -183,6 +192,8 @@ class _BrowserPageState extends State<BrowserPage> {
             if (!mounted) return;
             setState(() => _loading = false);
             _session.pageLoaded();
+            _ready = true;
+            unawaited(_openTapped());
             unawaited(_installConnectionTrigger());
           },
           onWebResourceError: (error) {
@@ -210,6 +221,7 @@ class _BrowserPageState extends State<BrowserPage> {
     if (platform is AndroidWebViewController) {
       unawaited(platform.setOnShowFileSelector(_chooseImages));
     }
+    widget.opened?.addListener(_tapped);
     unawaited(_open());
   }
 
@@ -249,6 +261,18 @@ class _BrowserPageState extends State<BrowserPage> {
       // The page still works without the header control.
     }
   }
+
+  Future<void> _openTapped() async {
+    final target = widget.opened?.value;
+    if (target == null || !_ready || !await _showsConsole()) return;
+    widget.opened?.value = null;
+    await _controller.runJavaScript(
+      'if (window.rcTrollOpen) window.rcTrollOpen('
+      '${jsonEncode(target.id)}, ${jsonEncode(target.host)});',
+    );
+  }
+
+  void _tapped() => unawaited(_openTapped());
 
   Future<void> _open() async {
     try {
@@ -376,6 +400,7 @@ class _BrowserPageState extends State<BrowserPage> {
 
   @override
   void dispose() {
+    widget.opened?.removeListener(_tapped);
     _session
       ..removeListener(_sessionChanged)
       ..dispose();

@@ -6,6 +6,15 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The Android app shows notifications while it is behind other apps. A permanent one lists the
+  running sessions. A session that asks a question, fails or finishes makes an alert, and each
+  kind has its own switch in the Android settings. A finish waits 30 seconds first, so a reply
+  that you read on the computer makes no alert. A tap opens the session. An alert goes away when
+  you read the session on any device. A finished session takes a reply from the notification
+  after the phone is unlocked. This needs the server and the phone app of this version.
+
 ### Security
 
 - The phone app README now says to install a release build on a real phone. Android lets a

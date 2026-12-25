@@ -1,10 +1,18 @@
 package com.hoss.remote_come_troll_phone
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.webkit.WebView
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -56,8 +64,119 @@ class MainActivity : FlutterActivity() {
         result.success(images.take(4))
     }
 
+    /** The session of a tapped notification, until the Flutter side takes it. */
+    private var tapped: Target? = null
+    private var asking: MethodChannel.Result? = null
+
+    private fun keepTapped(intent: Intent?) {
+        // The recent apps list starts the app with its last intent. That is not a new tap.
+        val old = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY
+        if (intent == null || intent.flags and old != 0) return
+        tapped = Target.from(intent) ?: tapped
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        keepTapped(intent)
+        Alerts.channel?.invokeMethod("opened", null)
+    }
+
+    /** Ask once. A person who said no finds the switch in the settings of the phone. */
+    private fun allowed(result: MethodChannel.Result) {
+        // Android 7 has no notification channels. The console works there without alerts.
+        if (Build.VERSION.SDK_INT < 26) return result.success(false)
+        val asked = getPreferences(MODE_PRIVATE)
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT < 33 || asked.getBoolean(permission, false) || asking != null ||
+            checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return result.success(settled())
+        }
+        asked.edit().putBoolean(permission, true).apply()
+        asking = result
+        requestPermissions(arrayOf(permission), NOTICE_PERMISSION)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != NOTICE_PERMISSION) return
+        asking?.success(settled())
+        asking = null
+    }
+
+    private fun settled(): Boolean {
+        val allowed = Alerts.allowed(this)
+        if (allowed) askForBattery()
+        return allowed
+    }
+
+    /**
+     * Android stops the network of a sleeping app, and Samsung goes further. The app works
+     * without this, but alerts then come late.
+     */
+    @SuppressLint("BatteryLife")
+    private fun askForBattery() {
+        val asked = getPreferences(MODE_PRIVATE)
+        val power = getSystemService(PowerManager::class.java)
+        if (asked.getBoolean(BATTERY, false) || power.isIgnoringBatteryOptimizations(packageName)) return
+        asked.edit().putBoolean(BATTERY, true).apply()
+        val request = Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+        try {
+            startActivity(Intent(request, Uri.parse("package:$packageName")))
+        } catch (_: ActivityNotFoundException) {
+            Alerts.note(this, "no battery settings on this phone")
+        }
+    }
+
+    private fun answerAlerts(channel: MethodChannel) {
+        channel.setMethodCallHandler { call, result ->
+            val values = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+            when (call.method) {
+                "allowed" -> return@setMethodCallHandler allowed(result)
+                "takeOpened" -> {
+                    result.success(tapped?.map())
+                    tapped = null
+                    return@setMethodCallHandler
+                }
+                "live" -> showLive(values)
+                "alert" -> Alerts.alert(this, values)
+                "keep" -> Alerts.keep(this, (call.arguments as List<*>).map { "$it" }.toSet())
+                "replied" -> Alerts.replied(
+                    this, Target.of(values), "${values["text"]}", values["problem"] as String?,
+                )
+                "awake" -> Alerts.awake(this)
+                "note" -> Alerts.note(this, "${call.arguments}")
+                "stop" -> stopAlerts()
+                else -> return@setMethodCallHandler result.notImplemented()
+            }
+            result.success(null)
+        }
+    }
+
+    private fun showLive(values: Map<*, *>) {
+        val lines = (values["lines"] as? List<*>).orEmpty().map { "$it" }
+        val notice = Alerts.live(this, "${values["title"]}", lines, "${values["computer"]}")
+        AlertService.show(this, notice)
+    }
+
+    private fun stopAlerts() {
+        AlertService.stop(this)
+        getSystemService(NotificationManager::class.java).cancelAll()
+    }
+
+    override fun onDestroy() {
+        // The Flutter side ends with this activity, and nothing reads the sessions then.
+        Alerts.channel = null
+        AlertService.stop(this)
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 26) Alerts.createChannels(this)
+        if (savedInstanceState == null) keepTapped(intent)
         // A debugger attached to the WebView could read the device token and
         // drive the authenticated session. A debug build stays open even so, which
         // is why a real phone needs the release build.
@@ -70,6 +189,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val alerts = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "remote_come_troll/alerts")
+        answerAlerts(alerts)
+        Alerts.channel = alerts
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "remote_come_troll/native")
             .setMethodCallHandler { call, result ->
                 if (call.method == "nativeLibraryDir") {
@@ -88,6 +210,8 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val IMAGE_PICK = 4108
+        private const val NOTICE_PERMISSION = 4109
+        private const val BATTERY = "battery"
 
         init {
             System.loadLibrary("rc_troll_pipe")
