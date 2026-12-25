@@ -59,7 +59,8 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // A debugger attached to the WebView could read the device token and
-        // drive the authenticated session. Keep inspection off in every build.
+        // drive the authenticated session. A debug build stays open even so, which
+        // is why a real phone needs the release build.
         WebView.setWebContentsDebuggingEnabled(false)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // iroh resolves names through Android APIs. A standalone process has no

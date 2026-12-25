@@ -15,6 +15,8 @@ flutter build apk --debug --target-platform android-arm64
 
 The native library is generated, not checked in. Build it before the APK with `bash tool/build_pipe.sh`. The script needs Rust, cargo-ndk and an Android NDK. Set `ANDROID_NDK_HOME` if cargo-ndk cannot locate it. CI builds it from the same revision before it runs the Flutter build, so the Dart FFI and the library cannot disagree.
 
+Use the debug build in an emulator only. On a real phone, install the [release build](#release-build): Android lets any computer that the phone allows for debugging open a debug build, with its page and its saved files.
+
 ## Pair and verify
 
 1. Start the desktop web server, open **Connect**, and turn on remote access. Choose **Pair New Device**. The QR code holds a reachability ticket and a single-use code. The code expires after ten minutes, and the panel shows the time left.
@@ -22,8 +24,10 @@ The native library is generated, not checked in. Build it before the APK with `b
 3. Confirm the phone and web console show the same tmux sessions. Standalone terminal tabs stay in the Mac menu. Background and reopen the app, change networks and verify the saved token reconnects. A disconnected SSH machine should leave local sessions usable.
 4. To revoke one device, press **Revoke** on its row in **Connect**. Press **Revoke all devices** to clear the list. A revoked device loses its session immediately and must scan a fresh code to return. **Rotate address** replaces the host identity and ticket; enrolled devices need the new QR ticket, but keep their saved token.
 
-## Release signing
+## Release build
 
 Create a private, untracked `android/key.properties` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Use an absolute path to the release keystore outside the checkout. Preserve the signing key and increment the build number for updates.
+
+A phone that runs a debug build from the same computer accepts a release build with the same key, and it keeps its pairing. That key is `~/.android/debug.keystore`, with the alias `androiddebugkey` and the password `android` for both the store and the key. Every Android SDK uses this password, so keep the file private and use a key of your own for an app that you give to others.
 
 Run `flutter build apk --release --target-platform android-arm64`. Release builds require the signing properties. Debug builds continue using the development key. Check the APK with Android SDK `apksigner verify --print-certs` and compare the certificate with the intended distribution identity before publishing.
