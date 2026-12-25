@@ -1425,6 +1425,9 @@ impl<'a> Layout<'a> {
         if saved.safety.refuse_on_prompt != running.refuse {
             names.push("prompt protection");
         }
+        if saved.agent_messages.enabled != running.agent_messages {
+            names.push("agent messages");
+        }
         if saved.safety.extra_roots != running.extra_roots {
             names.push("file preview folders");
         }
@@ -1685,7 +1688,7 @@ impl<'a> Layout<'a> {
             .borrow()
             .as_ref()
             .and_then(|s| s.running.clone());
-        self.group(3., 3);
+        self.group(3., 4);
         let defaults = rc_troll_config::Config::default().agents;
         let config = &ed.config;
         for (key, y, name, label, default, minimum, saved, live) in [
@@ -1759,16 +1762,30 @@ impl<'a> Layout<'a> {
             self.w.refuse.get(),
             Action::Protect,
         );
+        let messages = config.agent_messages.enabled;
+        let allows = match running.as_ref().map(|r| r.agent_messages) {
+            Some(live) if live != messages => {
+                "They can ask any session. The server has not applied this yet."
+            }
+            _ => "They can ask any session and read its reply. Saves now.",
+        };
+        self.toggle(
+            201.,
+            "Let agents send messages to each other",
+            allows,
+            messages,
+            Action::AgentMessages,
+        );
         self.button(
             "Restore Defaults",
             236.,
-            214.,
+            280.,
             140.,
             Action::RestoreAdvancedDefaults,
         );
-        self.button("Apply Changes", 388., 214., 140., Action::SaveAdvanced);
-        self.group_rows(262., 1, 86.);
-        self.label("File Previews", 14., 275., 300., 13., true);
+        self.button("Apply Changes", 388., 280., 140., Action::SaveAdvanced);
+        self.group_rows(328., 1, 86.);
+        self.label("File Previews", 14., 341., 300., 13., true);
         let mut previews = state::preview_text(&config.safety);
         if running
             .as_ref()
@@ -1776,19 +1793,19 @@ impl<'a> Layout<'a> {
         {
             previews.push_str(" The server still uses the previous folders.");
         }
-        self.note(&previews, 14., 296., 500., 48.);
-        self.group(360., 2);
-        self.row(360., "Configuration File", &ed.path().display().to_string());
-        self.button("Open TOML", 403., 377., 118., Action::File);
-        self.row(426., "Logs", "Recorder and server logs on this Mac.");
-        self.button("Open Logs", 403., 443., 118., Action::Logs);
+        self.note(&previews, 14., 362., 500., 48.);
+        self.group(426., 2);
+        self.row(426., "Configuration File", &ed.path().display().to_string());
+        self.button("Open TOML", 403., 443., 118., Action::File);
+        self.row(492., "Logs", "Recorder and server logs on this Mac.");
+        self.button("Open Logs", 403., 509., 118., Action::Logs);
         // Rotating removes the pipe identity file, so the address changes. Phones need a new code.
-        self.group(492., 1);
-        self.label("Endpoint Identity", 14., 505., 360., 13., true);
+        self.group(558., 1);
+        self.label("Endpoint Identity", 14., 571., 360., 13., true);
         self.note(
             "Changes the address and disconnects clients. Phones scan a new code. Use only if a key may be exposed.",
             14.,
-            526.,
+            592.,
             360.,
             30.,
         );
@@ -1802,12 +1819,12 @@ impl<'a> Layout<'a> {
         self.button(
             "Rotate Address…",
             380.,
-            509.,
+            575.,
             140.,
             Action::Server(server::Action::Phone(PhoneAction::Rotate)),
         )
         .setEnabled(owned);
-        576.
+        642.
     }
     fn phone(&self) -> f64 {
         use server::{Action as S, Status};

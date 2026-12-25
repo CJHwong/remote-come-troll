@@ -69,6 +69,8 @@ enum Action {
     /// Replace an edited field with the value the file holds now.
     Revert(&'static str),
     Protect,
+    /// Let agents send messages to each other, or stop them.
+    AgentMessages,
     ShareAtLaunch,
     /// Turn one plan meter of this Mac on or off.
     Track(rc_troll_usage::Provider),
@@ -1229,6 +1231,14 @@ impl Controller {
                     .is_some_and(|e| e.config.usage.providers.contains(&provider));
                 w.save(Edit::Track { provider, on: !on })?;
             }
+            Action::AgentMessages => {
+                let on = w
+                    .editor
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|e| e.config.agent_messages.enabled);
+                w.save(Edit::AgentMessages(!on))?;
+            }
             Action::ShareAtLaunch => {
                 let on = w
                     .editor
@@ -1629,6 +1639,7 @@ pub(super) fn check(c: &Controller) {
     check_machines(c);
     check_fixtures(c);
     check_usage_rows(c);
+    check_agent_messages(c);
     check_appearances(c);
     w.window.close();
     println!(
@@ -1670,6 +1681,24 @@ fn check_actions(c: &Controller) {
     quiet["events"] = serde_json::json!({});
     quiet["codex"]["possibleMiss"] = Value::Bool(false);
     assert_eq!(summary_for_check(&quiet, "claude"), ("No events yet", true));
+}
+
+/// The switch is off until the user turns it on, and only then does the file get its section.
+fn check_agent_messages(c: &Controller) {
+    let w = c.prefs();
+    let path = c.state().config.clone().expect("a check config");
+    let file = || std::fs::read_to_string(&path).expect("the check config");
+    let press = || click(c, |a| matches!(a, Action::AgentMessages));
+    w.page.set(Advanced);
+    c.draw_settings();
+    let root = w.window.contentView().expect("settings content");
+    assert!(shows_text(&root, "Let agents send messages to each other"));
+    assert!(shows_text(&root, "They can ask any session"));
+    assert!(!file().contains("agent_messages"));
+    press();
+    assert!(file().contains("[agent_messages]\nenabled = true"));
+    press();
+    assert!(file().contains("[agent_messages]\nenabled = false"));
 }
 
 /// This Mac shows one switch per provider. A switch saves the config file at

@@ -27,6 +27,9 @@ pub enum Edit<'a> {
     ShareOnStart(bool),
     /// Only the prompt protection key changes. Other safety fields stay as they are.
     RefuseOnPrompt(bool),
+    /// Let agents send messages to each other. Nothing else writes this section, because
+    /// an older version of the app cannot load a file with a section it does not know.
+    AgentMessages(bool),
     /// Turn one plan meter on or off. The list stays in one fixed order, so the
     /// file does not change with the order of clicks.
     Track {
@@ -198,6 +201,7 @@ impl Editor {
             }
             Edit::ShareOnStart(on) => put(&mut doc, "connect", "enabled", value(on))?,
             Edit::RefuseOnPrompt(on) => put(&mut doc, "safety", "refuse_on_prompt", value(on))?,
+            Edit::AgentMessages(on) => put(&mut doc, "agent_messages", "enabled", value(on))?,
             Edit::Track { provider, on } => {
                 let tracked = &self.config.usage.providers;
                 let names: toml_edit::Array = rc_troll_usage::Provider::ALL
@@ -331,6 +335,34 @@ mod tests {
         }
         // Editor::open resolves symlinks, so compare with the resolved path.
         assert_eq!(ed.path(), path.canonicalize().unwrap().as_path());
+    }
+    /// An older version refuses a file with an unknown section, so only the switch adds it.
+    #[test]
+    fn only_its_own_switch_writes_the_section_of_agent_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        fs::write(
+            &path,
+            "# keep me\n[safety]\nmax_message_bytes = 4096 # bytes\n",
+        )
+        .unwrap();
+        let mut ed = Editor::open(Some(&path)).unwrap();
+        assert!(!ed.config.agent_messages.enabled);
+        ed.save(Edit::RefuseOnPrompt(false)).unwrap();
+        ed.save(Edit::ShareOnStart(true)).unwrap();
+        assert!(!read(&path).unwrap().contains("agent_messages"));
+        ed.save(Edit::AgentMessages(true)).unwrap();
+        assert!(ed.config.agent_messages.enabled);
+        let text = read(&path).unwrap();
+        for part in [
+            "# keep me",
+            "max_message_bytes = 4096 # bytes",
+            "[agent_messages]\nenabled = true",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+        ed.save(Edit::AgentMessages(false)).unwrap();
+        assert!(!Config::load(Some(&path)).unwrap().agent_messages.enabled);
     }
     #[test]
     fn tracking_keeps_one_canonical_list_and_the_comments() {
