@@ -1,5 +1,6 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 //! Remote Come Troll, standalone server.
+mod a2a;
 mod auth;
 pub use auth::private_file;
 mod config;
@@ -10,6 +11,7 @@ pub use desktop::{Desktop, Listener, PhoneAction};
 pub mod doctor;
 mod error;
 mod files;
+mod held;
 pub mod images;
 pub use files::remote_files;
 mod reload;
@@ -118,6 +120,7 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
         streams: Arc::new(Semaphore::new(web::STREAMS)),
         ticks,
         usage: Default::default(),
+        tasks: Default::default(),
     });
     tokio::spawn(usage::run(usage::Reader {
         runtime: app.runtime.subscribe(),

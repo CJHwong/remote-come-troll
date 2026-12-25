@@ -1,10 +1,11 @@
 use crate::{
+    a2a,
     auth::{self, Context, Role},
     config::Config,
     connect::Connect,
     discovery::{Discovery, Lookup, Session, select_row},
     error::{ApiError, Result},
-    files, images, terminal,
+    files, held, images, terminal,
     transcripts::Store,
 };
 use axum::{
@@ -23,7 +24,7 @@ use qrcode::{QrCode, render::svg};
 use rc_troll_agents::question::read_answer;
 use rc_troll_core::{
     l1_entities::message::Part,
-    l2_use_cases::{answer_question::Reply, send_message::Message},
+    l2_use_cases::{answer_question::Reply, send_message::Message, tasks::Tasks},
 };
 use rust_embed::RustEmbed;
 use serde_json::{Value, json};
@@ -78,6 +79,8 @@ pub struct App {
     pub ticks: watch::Receiver<u64>,
     /// The last plan usage reading per machine.
     pub usage: Arc<crate::usage::Usage>,
+    /// The messages between agents. A restart forgets them.
+    pub tasks: Tasks,
 }
 /// The most live SSE streams at once.
 pub const STREAMS: usize = 32;
@@ -129,7 +132,7 @@ fn scoped(s: &Session, host: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
-fn validate_id(id: &str) -> Result<()> {
+pub(crate) fn validate_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 128
         || !id
@@ -141,7 +144,7 @@ fn validate_id(id: &str) -> Result<()> {
         Ok(())
     }
 }
-fn object(body: &Bytes) -> Result<Value> {
+pub(crate) fn object(body: &Bytes) -> Result<Value> {
     let v: Value = serde_json::from_slice(body)
         .map_err(|_| ApiError::new(400, "", "the request body must be JSON"))?;
     if !v.is_object() {
@@ -185,6 +188,18 @@ fn brief(session: &Session, now_seconds: i64) -> Value {
         "mark":if calls { mark } else { Value::Null }})
 }
 impl App {
+    /// Whether agents may send messages now. The owner can change it at any time, so each
+    /// request asks again.
+    pub fn agent_messages(&self) -> Result<()> {
+        if self.runtime.borrow().config.agent_messages.enabled {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            403,
+            "off",
+            "Messages between agents are off. The user can turn them on in the settings.",
+        ))
+    }
     async fn brief(&self) -> Value {
         let runtime = self.runtime.borrow().clone();
         let sessions = runtime.discovery.console_view().await;
@@ -207,7 +222,8 @@ impl App {
         };
         let mut v = runtime.discovery.diagnostics().await;
         v["configError"] = json!(self.config_error.borrow().as_str());
-        let rows = sessions.iter().map(Session::public).collect();
+        let mut rows: Vec<_> = sessions.iter().map(Session::public).collect();
+        held::count(self, &mut rows);
         v["sessions"] = Value::Array(rows);
         v["selected"] = selected;
         v["serverTime"] = json!(now());
@@ -939,10 +955,12 @@ pub fn router(a: Shared) -> Router {
             get(session_get).post(session_post),
         )
         .route("/api/sessions/{id}/page", get(file_page))
+        .route("/api/sessions/{id}/held", get(held::list).post(held::decide))
         .route("/api/sessions/{id}/attachments", attachments.clone())
         // Open tabs from the initial image composer still use this path.
         .route("/api/sessions/{id}/images", attachments)
         .route("/api/connect/{op}", post(connect).get(connect))
+        .merge(a2a::routes())
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn_with_state(a.clone(), auth::guard))
@@ -954,7 +972,7 @@ pub fn router(a: Shared) -> Router {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     fn row(session_id: &str, host: &str) -> Session {
         Session {
@@ -1046,7 +1064,7 @@ mod tests {
         operator(&h).unwrap();
     }
 
-    fn test_app(
+    pub(crate) fn test_app(
         cfg: &Config,
         discovery: crate::Discovery,
         trust: Arc<crate::auth::Trust>,
@@ -1076,6 +1094,7 @@ mod tests {
             streams: Arc::new(Semaphore::new(4)),
             ticks,
             usage: Default::default(),
+            tasks: Default::default(),
         })
     }
 
@@ -1725,6 +1744,7 @@ mod tests {
             streams: Arc::new(Semaphore::new(4)),
             ticks,
             usage: Default::default(),
+            tasks: Default::default(),
         });
         let response = router(app)
             .oneshot(
