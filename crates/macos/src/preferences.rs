@@ -347,6 +347,7 @@ impl MachineReport {
                     Some("claude") => {
                         "Installed. Run /reload-plugins in Claude Code or open a new session."
                     }
+                    Some("pi") => PI_RELOAD,
                     Some(_) => "Installation verified.",
                     None => "",
                 }
@@ -1421,6 +1422,9 @@ impl Controller {
     }
 }
 
+/// A running Pi session loads the recorder only after one of these.
+const PI_RELOAD: &str = "Start a new session, or run /reload in Pi.";
+
 /// What an installer component changes, for its confirmation.
 fn install_scope(name: &str, migrate: bool) -> &'static str {
     match name {
@@ -1433,6 +1437,9 @@ fn install_scope(name: &str, migrate: bool) -> &'static str {
         "runtime" => "Update the private recorder, stream helper and marketplace on this machine.",
         "codex" if migrate => {
             "Keep the previous plugin until Codex trusts all replacement hooks. After reviewing /hooks, choose Finish Migration. Existing clients keep their cached plugin."
+        }
+        "pi" => {
+            "Install the native recorder, and add its folder to the packages of Pi. If you turned the recorder off in pi config, this turns it on again. Other packages stay unchanged."
         }
         _ if migrate => {
             "Install the shared plugin in the listed profiles and retire the previous plugin registration. Managed Claude settings hooks will be backed up and removed. Exclude the old Remote Come Troll plugin from any --plugin-dir launcher."
@@ -1518,7 +1525,8 @@ fn fixture_report() -> Value {
     serde_json::json!({
         "claude":{"available":true,"profiles":[{"profile":".claude","current":true,"enabled":true},{"profile":".claude-lab","enabled":true,"direct":true}]},
         "codex":{"available":true,"profiles":[{"profile":".codex","current":true,"enabled":true,"reviewed":10,"version":"0.2.0"}],"possibleMiss":true,"sessions":[{"pane":"%1","profile":".codex","session":"71af6e90","health":"recent","lastEvent":now()-4},{"pane":"%3","profile":".codex","session":"42bc50af","health":"gap","lastEvent":now()-720}]},
-        "events":{"claude":now()-6,"codex":now()-4},
+        "pi":{"available":true,"profiles":[{"profile":".pi","current":true,"enabled":true,"version":"0.2.0","direct":false,"legacy":null}],"possibleMiss":false,"sessions":[]},
+        "events":{"claude":now()-6,"codex":now()-4,"pi":now()-5},
         "installedBuild":{"version":"0.1.0","sha256":"359a43956240"},
         "availableBuild":{"version":"0.1.0","sha256":"9afa4f394204"},
         "updateAvailable":true,"marketplace":true, "compatibility":{"terminalClients":1},
@@ -1587,6 +1595,7 @@ fn capture_pages(c: &Controller, suffix: &str) {
         (Phone, "Phone"),
         (Integrations, "Integrations"),
         (Details("codex"), "Codex"),
+        (Details("pi"), "Pi"),
         (Diagnostics, "Diagnostics"),
         (Welcome, "Setup"),
     ] {
@@ -1661,6 +1670,10 @@ fn check_actions(c: &Controller) {
     c.present(Details("codex"));
     assert_eq!(w.current().data["codex"]["profiles"][0]["enabled"], true);
     assert!(w.has_action(|a| matches!(a, Action::Install("codex", false))));
+    c.present(Details("pi"));
+    assert!(w.has_action(|a| matches!(a, Action::Install("pi", false))));
+    let root = w.window.contentView().expect("settings content");
+    assert!(shows_text(&root, PI_RELOAD));
     for page in [Integrations, Diagnostics] {
         w.page.set(page);
         c.draw_settings();

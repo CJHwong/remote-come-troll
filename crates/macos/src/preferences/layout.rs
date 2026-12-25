@@ -29,6 +29,7 @@ fn title(page: Page) -> &'static str {
         Welcome => "Welcome to Remote Come Troll",
         Details("claude") => "Claude Code",
         Details("codex") => "Codex",
+        Details("pi") => "Pi",
         Details(_) => "tmux sidebar",
     }
 }
@@ -196,12 +197,16 @@ fn machine_lines(report: &MachineReport) -> Vec<String> {
     }
     vec![
         format!(
-            "Claude Code: {}. Codex: {}. tmux sidebar: {}.",
+            "Claude Code: {}. Codex: {}. Pi: {}.",
             agent("claude"),
             agent("codex"),
+            agent("pi")
+        ),
+        format!(
+            "tmux sidebar: {}. Recorder and stream helper: {recorder}.",
             agent("tmux")
         ),
-        format!("Recorder and stream helper: {recorder}. Build: {build}."),
+        format!("Build: {build}."),
         checked.trim().to_owned(),
     ]
 }
@@ -387,11 +392,15 @@ fn meters(windows: &[rc_troll_usage::Window]) -> String {
     };
     windows.iter().map(meter).collect::<Vec<_>>().join(", ")
 }
-/// The brand logos. Claude and OpenAI are the web page's own symbols; a test
-/// keeps the two copies equal.
+/// The logos are the web page's own symbols; a test keeps the two copies equal.
 const CLAUDE_LOGO: &[u8] = include_bytes!("../../assets/logos/claude.svg");
 const OPENAI_LOGO: &[u8] = include_bytes!("../../assets/logos/openai.svg");
 const OLLAMA_LOGO: &[u8] = include_bytes!("../../assets/logos/ollama.svg");
+/// The Greek letter, drawn for this app. It is not the logo of the Pi project.
+const PI_MARK: &[u8] = include_bytes!("../../assets/logos/pi.svg");
+/// The agents with a recorder, in the order that every page shows them.
+pub(super) const AGENTS: [&str; 3] = ["claude", "codex", "pi"];
+const ROW: f64 = 66.;
 fn usage_look(provider: Provider) -> (&'static str, &'static [u8], Retained<NSColor>) {
     match provider {
         Provider::Ollama => ("Ollama", OLLAMA_LOGO, NSColor::systemGrayColor()),
@@ -404,11 +413,13 @@ fn integration_health(data: &Value) -> Health {
     if data.is_null() {
         return Health::new("Integrations", "This Mac is not checked yet.", true, open);
     }
-    let agents = ["claude", "codex"]
+    let mut agents = AGENTS
         .iter()
         .filter(|name| data[**name]["available"] == true)
         .map(|name| (title(Details(name)), summary(data, name)))
         .collect::<Vec<_>>();
+    // The line can be longer than its row, so a problem comes first.
+    agents.sort_by_key(|(_, (_, ok))| *ok);
     if agents.is_empty() {
         return Health::new("Integrations", "No agent found on this Mac.", false, open);
     }
@@ -426,12 +437,12 @@ fn required_steps(data: &Value) -> Vec<String> {
     if data.is_null() {
         return vec!["Check this Mac. Open Diagnostics and choose Check Again.".into()];
     }
-    let agents = ["claude", "codex"]
+    let agents = AGENTS
         .into_iter()
         .filter(|name| data[*name]["available"] == true)
         .collect::<Vec<_>>();
     if agents.is_empty() {
-        return vec!["Install Claude Code or Codex on this Mac.".into()];
+        return vec!["Install Claude Code, Codex or Pi on this Mac.".into()];
     }
     let mut steps = agents
         .into_iter()
@@ -909,7 +920,8 @@ impl<'a> Layout<'a> {
     /// One machine: identity, reachability, agents, sidebar, recorder, build and warnings,
     /// all from the last report, with actions that stay on this page.
     fn machine_card(&self, key: &str, name: &str, ssh: &str, y: f64) -> f64 {
-        const HEIGHT: f64 = 150.;
+        const HEIGHT: f64 = 168.;
+        let buttons = y + HEIGHT - 38.;
         let report = self.w.report(key);
         let data = &report.data;
         self.box_at(
@@ -938,7 +950,7 @@ impl<'a> Layout<'a> {
         self.button_sized(
             "Test Connection",
             12.,
-            y + 112.,
+            buttons,
             124.,
             28.,
             Action::Test(key.clone()),
@@ -947,7 +959,7 @@ impl<'a> Layout<'a> {
         self.button_sized(
             "Integrations…",
             138.,
-            y + 112.,
+            buttons,
             104.,
             28.,
             Action::Manage(key.clone()),
@@ -963,7 +975,7 @@ impl<'a> Layout<'a> {
             self.button_sized(
                 "Edit…",
                 next(64.),
-                y + 112.,
+                buttons,
                 64.,
                 28.,
                 Action::Edit(key.clone()),
@@ -973,7 +985,7 @@ impl<'a> Layout<'a> {
         self.button_sized(
             "Repair…",
             next(74.),
-            y + 112.,
+            buttons,
             74.,
             28.,
             Action::MachineInstall(key.clone(), "repair"),
@@ -983,7 +995,7 @@ impl<'a> Layout<'a> {
             self.button_sized(
                 "Update",
                 next(66.),
-                y + 112.,
+                buttons,
                 66.,
                 28.,
                 Action::MachineInstall(key.clone(), "update"),
@@ -991,7 +1003,7 @@ impl<'a> Layout<'a> {
             .setEnabled(ready);
         }
         if !key.is_empty() {
-            self.button_sized("Remove", next(66.), y + 112., 66., 28., Action::Remove(key))
+            self.button_sized("Remove", next(66.), buttons, 66., 28., Action::Remove(key))
                 .setEnabled(editable);
         }
         y + HEIGHT
@@ -1089,25 +1101,29 @@ impl<'a> Layout<'a> {
         }
     }
     fn integrations(&self) -> f64 {
+        /// The terminal group follows the agents and its own heading.
+        const TERMINAL: f64 = 82. + ROW * AGENTS.len() as f64 + 46.;
         self.picker();
         let report = self.w.current();
         let data = &report.data;
         if !data.is_null() {
             self.label("Agent plugins", 1., 57., 255., 14., true);
             self.label("At last check", 312., 58., 187., 12., false);
-            self.group(82., 2);
-            self.label("Terminal", 1., 236., 450., 14., true);
-            self.group(260., 1);
+            self.group(82., AGENTS.len());
+            self.label("Terminal", 1., TERMINAL - 24., 450., 14., true);
+            self.group(TERMINAL, 1);
             for (name, y, color) in [
                 ("claude", 82., NSColor::systemOrangeColor()),
-                ("codex", 148., NSColor::systemIndigoColor()),
-                ("tmux", 260., NSColor::systemTealColor()),
+                ("codex", 82. + ROW, NSColor::systemIndigoColor()),
+                ("pi", 82. + 2. * ROW, NSColor::systemPinkColor()),
+                ("tmux", TERMINAL, NSColor::systemTealColor()),
             ] {
                 self.box_at(rect(14., y + 16., 34., 34.), &color, 9.);
                 let white = NSColor::whiteColor();
                 match name {
                     "claude" => self.logo(CLAUDE_LOGO, rect(21., y + 23., 20., 20.), &white),
                     "codex" => self.logo(OPENAI_LOGO, rect(21., y + 23., 20., 20.), &white),
+                    "pi" => self.logo(PI_MARK, rect(21., y + 23., 20., 20.), &white),
                     _ => self.symbol("terminal", rect(20., y + 22., 22., 22.), &white),
                 }
                 self.label(title(Details(name)), 58., y + 13., 240., 14., true);
@@ -1145,10 +1161,10 @@ impl<'a> Layout<'a> {
                 self.indicator(text, ok, 315., y + 25., 127.);
                 self.button("Details", 442., y + 17., 80., Action::Show(Details(name)));
             }
-            self.build_row(&report, 331.);
+            self.build_row(&report, TERMINAL + 71.);
         }
         // Remote machines get plan usage when their streams carry it.
-        let mut top = 373.;
+        let mut top = TERMINAL + 113.;
         if !data.is_null() && self.w.machine.borrow().is_empty() {
             // The same gap as above the Terminal heading.
             top = self.usage_rows(top + 22.);
@@ -1163,7 +1179,7 @@ impl<'a> Layout<'a> {
             self.note(&finding.text(), 22., top, 504., 40.);
             top += 38.;
         }
-        let footer = top.max(383.);
+        let footer = top.max(TERMINAL + 123.);
         if data.is_null() && report.job.is_some() {
             self.note("Reading agent profiles and tmux status… You can switch machines or keep using Settings.",2.,64.,503.,60.);
         }
@@ -1269,10 +1285,14 @@ impl<'a> Layout<'a> {
             // Every problem gets its own paragraph. The default hint shows only when none exists.
             let findings = diagnosis::profile_findings(d, name);
             if findings.is_empty() {
-                let hint = if name == "codex" {
-                    "Codex reports how many hooks are enabled and trusted in each profile. Review pending hooks in /hooks."
-                } else {
-                    "Open a new Claude Code session or run /reload-plugins. Remove any manual --plugin-dir override after migration."
+                let hint = match name {
+                    "codex" => {
+                        "Codex reports how many hooks are enabled and trusted in each profile. Review pending hooks in /hooks."
+                    }
+                    "pi" => super::PI_RELOAD,
+                    _ => {
+                        "Open a new Claude Code session or run /reload-plugins. Remove any manual --plugin-dir override after migration."
+                    }
                 };
                 self.note(hint, 1., y, 522., 51.);
                 y += 56.;
@@ -1545,7 +1565,7 @@ impl<'a> Layout<'a> {
             (
                 "marketplace",
                 "Plugin marketplace",
-                "Bundled Claude Code and Codex hooks",
+                "Hooks for Claude Code, Codex and Pi",
                 "repair",
                 "Repair…",
             ),
@@ -1607,7 +1627,7 @@ impl<'a> Layout<'a> {
         .setEnabled(report.can_install());
         let mut y = y + 45.;
         let mut findings = diagnosis::machine_findings(d);
-        for agent in ["codex", "claude"] {
+        for agent in AGENTS {
             let (status, ok) = summary(d, agent);
             if !ok && d[agent]["available"] == true {
                 findings.push(diagnosis::Finding::new(
@@ -1631,9 +1651,10 @@ impl<'a> Layout<'a> {
         self.note("Choose the agents you use on this Mac. You can return to Guided Setup in General at any time.",2.,1.,515.,32.);
         let report = self.w.report("");
         let d = &report.data;
-        self.group(40., 3);
-        for (i, name) in ["claude", "codex", "tmux"].iter().enumerate() {
-            let y = 40. + 66. * i as f64;
+        let rows = AGENTS.iter().chain(&["tmux"]);
+        self.group(40., AGENTS.len() + 1);
+        for (i, name) in rows.enumerate() {
+            let y = 40. + ROW * i as f64;
             let available = d[name]["available"] == true;
             let optional = if *name == "tmux" { " Optional." } else { "" };
             self.row(
@@ -1650,7 +1671,7 @@ impl<'a> Layout<'a> {
             self.button("Set Up…", 429., y + 17., 92., Action::SetUp(name))
                 .setEnabled(available);
         }
-        let mut y = 248.;
+        let mut y = 50. + ROW * (AGENTS.len() + 1) as f64;
         let steps = if report.job.is_some() && d.is_null() {
             vec!["Checking this Mac…".to_owned()]
         } else {
@@ -2182,6 +2203,7 @@ mod tests {
             ("i-claude", CLAUDE_LOGO),
             ("i-openai", OPENAI_LOGO),
             ("i-ollama", OLLAMA_LOGO),
+            ("i-pi", PI_MARK),
         ] {
             let svg = std::str::from_utf8(svg).unwrap();
             let path = |text: &str| {
@@ -2194,7 +2216,7 @@ mod tests {
             assert_eq!(path(svg), path(symbol), "{id}");
             assert!(path(svg).is_some_and(|d| d.len() > 100), "{id}");
         }
-        for svg in [CLAUDE_LOGO, OPENAI_LOGO, OLLAMA_LOGO] {
+        for svg in [CLAUDE_LOGO, OPENAI_LOGO, OLLAMA_LOGO, PI_MARK] {
             let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(svg));
             assert!(image.is_some_and(|i| i.size().width > 0.));
         }
@@ -2273,6 +2295,43 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("tmux") || s.contains("phone"))
         );
+    }
+
+    #[test]
+    fn pi_needs_a_setup_step_only_where_it_is_installed() {
+        let mut data = json!({"runtime":true,"pi":{"available":true,"profiles":[{"profile":".pi","enabled":false}]}});
+        assert_eq!(required_steps(&data), ["Pi: Setup needed. Choose Set Up…"]);
+        assert!(!integration_health(&data).ok);
+        data["pi"]["profiles"][0] = json!({"profile":".pi","enabled":true,"current":true});
+        assert!(required_steps(&data).is_empty());
+        data["pi"] = json!({"available":false,"profiles":[]});
+        assert!(required_steps(&data)[0].contains("Install Claude Code, Codex or Pi"));
+    }
+
+    #[test]
+    fn every_line_of_a_machine_card_fits_its_row() {
+        let migrate = json!([{"enabled":true,"current":true,"reviewed":1,"migration":"ready"}]);
+        let report = MachineReport {
+            data: json!({
+                "checkedAt":1,"runtime":false,"updateAvailable":true,
+                "availableBuild":{"version":"10.10.10","sha256":"9afa4f394204"},
+                "claude":{"available":true,"profiles":migrate},
+                "codex":{"available":true,"profiles":migrate},
+                "pi":{"available":true,"profiles":[{"enabled":true,"current":true}]},
+                "tmux":{"available":true,"installed":true,"current":false},
+            }),
+            ..Default::default()
+        };
+        let lines = machine_lines(&report);
+        assert!(lines[0].contains("Pi: Update recorder."), "{lines:?}");
+        assert!(
+            lines[1].contains("tmux sidebar: Update available."),
+            "{lines:?}"
+        );
+        // 502 points hold about 86 characters of the system font at 12 points.
+        for line in lines {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
     }
 
     #[test]
