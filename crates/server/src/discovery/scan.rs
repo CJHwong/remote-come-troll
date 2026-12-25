@@ -231,6 +231,10 @@ pub(super) fn claude_rows(
         } else {
             name
         };
+        // A name from /rename counts more than the title that the agent finds by itself.
+        let chosen = string(meta, "name").trim();
+        let named = string(meta, "nameSource") == "user" && !chosen.is_empty();
+        let title = if named { chosen } else { title };
         let transcript = if local {
             claude_transcript(Path::new(origin.config), cwd, id)
         } else if !cwd.is_empty() {
@@ -250,6 +254,7 @@ pub(super) fn claude_rows(
             runtime: "claude".into(),
             profile: origin.profile.into(),
             title: title.into(),
+            named,
             status: status.into(),
             dot_state: String::new(),
             needs_input: status == "needs_you",

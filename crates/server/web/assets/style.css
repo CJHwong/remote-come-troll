@@ -1272,6 +1272,90 @@ body::-webkit-scrollbar,
   white-space: nowrap;
 }
 
+/* The name is a button with room for a finger. Only its own line shows a color or a
+   ring, so nothing covers the line below. */
+.head #title-heading {
+  overflow: visible;
+}
+
+#title-edit {
+  display: block;
+  max-width: calc(100% + 16px);
+  margin: -12px -8px;
+  border: 0;
+  padding: 10px 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+#title-edit:focus-visible {
+  outline: none;
+}
+
+#title-edit:disabled {
+  cursor: default;
+}
+
+.title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 2px 8px;
+}
+
+#title-edit:focus-visible .title-line {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+#title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#title-edit svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--faint);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#title-edit:disabled svg {
+  display: none;
+}
+
+@media (hover: hover) {
+  #title-edit:not(:disabled):hover .title-line {
+    background: var(--surface-2);
+  }
+}
+
+#title-field {
+  display: block;
+  width: calc(100% + 16px);
+  height: 24px;
+  margin: -2px -8px;
+  border: 0;
+  border-radius: 8px;
+  outline-offset: -1px;
+  padding: 0 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 650 17px/24px var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+#title-field[hidden] {
+  display: none;
+}
+
 .head-meta {
   display: flex;
   align-items: center;

@@ -76,7 +76,8 @@
         </button>
         <span class="mark" id="head-mark" aria-hidden="true"></span>
         <div class="head">
-          <h1 id="title">No session selected</h1>
+          <h1 id="title-heading"><button id="title-edit" type="button" title="Rename this session" disabled><span class="title-line"><span id="title">No session selected</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16l.8-3.4L13 4.4l2.6 2.6-8.2 8.2zM11.4 6l2.6 2.6"/></svg></span></button></h1>
+          <input id="title-field" type="text" maxlength="80" enterkeyhint="done" autocomplete="off" spellcheck="false" aria-label="New name for this session" hidden>
           <p id="config-error" class="host-errors" role="alert" hidden></p>
           <div class="head-meta" id="head-meta">
             <span id="meta">Claude Code and Codex sessions in tmux appear here.</span><span class="host-chip" id="host" hidden></span>

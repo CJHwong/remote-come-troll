@@ -405,10 +405,10 @@ impl Discovery {
                 };
                 row.transcript_path = location;
                 row.config_dir = path.to_string_lossy().into_owned();
-                if events.title(&row.session_id).is_empty()
-                    && let Some(title) = index.titles.get(&row.session_id)
-                {
+                // Each /rename adds to the index at once. The hooks copy it at the next event.
+                if let Some(title) = index.titles.get(&row.session_id) {
                     row.title.clone_from(title);
+                    row.named = true;
                 }
                 break;
             }
@@ -762,6 +762,19 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].pane_id, "%live");
         assert_eq!(rows[0].title, "task");
+        // A title that the agent found gives way to the pane. A name from /rename does not.
+        for (source, title, named) in [("auto", "task", false), ("user", "Chosen", true)] {
+            let registry = [
+                json!({"sessionId":"one","pid":200,"tmux":"work.%old","status":"idle",
+                "name":"Chosen","nameSource":source}),
+            ];
+            let origin = Origin {
+                host: "Local",
+                ..origin
+            };
+            let rows = scan::claude_rows(&origin, &panes, &procs, &registry, &[]);
+            assert_eq!((rows[0].title.as_str(), rows[0].named), (title, named));
+        }
     }
     #[test]
     fn replay_waits_for_newline_and_keeps_the_latest_named_event() {

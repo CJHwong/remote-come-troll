@@ -8,6 +8,7 @@ import * as outbox from "./outbox.js";
 import { startCushions } from "./cushion.js";
 import * as panelMotion from "./panel-motion.js";
 import { questionPanel } from "./question.js";
+import { sessionName } from "./session-name.js";
 import { face, gamePad, peek } from "./troll.js";
 
 const DOT_LABEL = {
@@ -1580,6 +1581,7 @@ function renderHeader() {
   toolsToggle.disabled = !session || unavailable;
   if (toolsToggle.disabled && toolsPopover.matches(":popover-open")) toolsPopover.hidePopover();
   headMark.hidden = !session;
+  names.sync(session);
   if (!session) {
     titleEl.textContent = "No session selected";
     metaEl.textContent = "Claude Code and Codex sessions in tmux appear here.";
@@ -1626,6 +1628,28 @@ async function sessionRequest(session, action, body, timeoutMs) {
   const reply = await response.json().catch(() => null);
   return { response, reply };
 }
+
+const names = sessionName({
+  session: () => state.sessions.find(sameSelection),
+  keyOf: (session) => sessionKey(session.id, session.host),
+  // With an open prompt, the text would answer that prompt.
+  canRename: (session) => Boolean(session) && !terminalOffline && !hostOffline(session) && !needsTerminalInput(session),
+  report: (message) => toast(message, "negative"),
+  show(session, title) {
+    const same = (row) => row && sessionKey(row.id, row.host) === sessionKey(session.id, session.host);
+    for (const row of [...state.sessions, state.selected].filter(same)) row.title = title;
+    renderHeader();
+    renderThreads();
+  },
+  async send(session, text) {
+    try {
+      const { response, reply } = await sessionRequest(session, "messages", { text, requestId: newRequestId() }, 30000);
+      return response.ok && reply?.ok ? "" : reply?.error || "The session was not renamed.";
+    } catch {
+      return "The new name may not have arrived. Check the terminal.";
+    }
+  },
+});
 
 const question = questionPanel($("#question"), {
   agentName: (session) => runtimeLabel(session.runtime),
@@ -1890,6 +1914,7 @@ function applyMessages(selected) {
 function apply(data) {
   const stick = nearBottom();
   state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+  names.settle(state.sessions, data.selected);
   state.tmuxAvailable = data.tmuxAvailable !== false;
   const configError = data.configError || "";
   if (configErrorEl.textContent !== configError) {

@@ -302,7 +302,7 @@ impl Board {
                 }
             };
             if s.matches_event(event) {
-                if !event.title.is_empty() {
+                if !event.title.is_empty() && !s.named {
                     s.title.clone_from(&event.title)
                 }
                 s.history = Some(event.clone());
@@ -373,6 +373,36 @@ mod tests {
         board.mark(Action::Ack("office/test".into(), 100, pos))?;
         assert_eq!(rows(&board)[0].dot(), "attention");
         Ok(())
+    }
+
+    #[test]
+    fn a_saved_name_wins_over_the_name_from_an_older_event() {
+        let temp = tempfile::tempdir().unwrap();
+        let board = Board::new(temp.path(), false);
+        let event = serde_json::from_str(
+            r#"{"ts":1000,"event":"Stop","session":"run","title":"Before","agent_pid":123}"#,
+        )
+        .unwrap();
+        board.0.lock().unwrap().store.reduce(Action::Event(
+            "office".into(),
+            Box::new(event),
+            rc_troll_session::Position {
+                file: "x".into(),
+                offset: 1,
+            },
+        ));
+        for (named, title) in [(false, "Before"), (true, "After")] {
+            let row = Session {
+                host: "office".into(),
+                session_id: "run".into(),
+                title: "After".into(),
+                named,
+                agent_pid: 123,
+                ..Default::default()
+            };
+            let hosts = BTreeMap::from([("office".into(), "connected".into())]);
+            assert_eq!(board.select(vec![row], hosts, Scope::All)[0].title, title);
+        }
     }
 
     #[test]

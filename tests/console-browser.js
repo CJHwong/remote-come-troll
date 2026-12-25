@@ -181,6 +181,47 @@ async (page) => {
     await close();
   }
 
+  // A new name shows at once, and the old one comes back when the agent does not get it.
+  async function checkRename() {
+    const { tab, close } = await open(DESKTOP, false);
+    await choose(tab, "needle");
+    const name = tab.locator("#title");
+    const field = tab.locator("#title-field");
+    const old = await name.textContent();
+    const edit = async (text, key) => {
+      await tab.locator("#title-edit").click();
+      await field.fill(text);
+      await field.press(key);
+      await field.waitFor({ state: "hidden" });
+    };
+    const sent = [];
+    let answer;
+    await tab.route("**/sessions/needle/messages", async (route) => {
+      sent.push(route.request().postDataJSON().text);
+      await new Promise((resolve) => { answer = resolve; });
+      await route.fulfill({ status: 409, json: { error: "The agent said no.", code: "stale" } });
+    });
+    await edit("Not this", "Escape");
+    await edit("   ", "Enter");
+    await edit(old, "Enter");
+    expect(!sent.length && (await name.textContent()) === old, `a name was sent without a change: ${sent}`);
+    await edit("  New   name 新  ", "Enter");
+    expect((await name.textContent()) === "New name 新", `the new name did not show at once: ${await name.textContent()}`);
+    const listed = () => row(tab, "needle").locator(".thread-title").textContent();
+    expect((await listed()) === "New name 新", "the list kept the old name");
+    while (!answer) await tab.waitForTimeout(20);
+    answer();
+    await tab.locator("#toast").getByText("The agent said no.").waitFor();
+    expect((await name.textContent()) === old && (await listed()) === old, "the old name did not come back");
+    expect(sent.join() === "/rename New name 新", `the wrong text was sent: ${sent}`);
+    // The field belongs to one session, and an open prompt would take the text.
+    await tab.locator("#title-edit").click();
+    await choose(tab, "permission");
+    expect(await field.isHidden(), "the field stayed open for another session");
+    expect(await tab.locator("#title-edit").isDisabled(), "a session with an open prompt can be renamed");
+    await close();
+  }
+
   async function checkFoldable() {
     const { tab, close } = await open(FOLDABLE, true);
     await choose(tab, "needle");
@@ -637,7 +678,7 @@ async (page) => {
     await checkList();
     await checkAnswers();
     await checkKeys();
-    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant()]);
+    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename()]);
     return "";
   }
 
