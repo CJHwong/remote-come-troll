@@ -944,10 +944,11 @@ fn worker(root: &Path) -> PathBuf {
     );
     output
 }
+/// A shell creates a file first and fills it a moment later, so an empty one is not ready.
 fn wait_for_file(path: &Path) {
     let end = std::time::Instant::now() + SETTLE;
     while std::time::Instant::now() < end {
-        if path.exists() {
+        if fs::metadata(path).is_ok_and(|file| file.len() > 0) {
             return;
         }
         std::thread::sleep(Duration::from_millis(30));
