@@ -29,6 +29,8 @@ const ASSETS: &[(&str, &[u8])] = &[
     asset!("plugins/remote-come-troll/.claude-plugin/icon.png"),
     asset!("plugins/remote-come-troll/.claude-plugin/plugin.json"),
     asset!("plugins/remote-come-troll/hooks/hooks.json"),
+    asset!("plugins/remote-come-troll/package.json"),
+    asset!("plugins/remote-come-troll/pi/recorder.ts"),
     asset!("plugins/remote-come-troll/skills/ask-another-agent/SKILL.md"),
     asset!(".claude-plugin/marketplace.json"),
 ];
@@ -989,6 +991,20 @@ mod tests {
             .collect();
         carried.sort();
         assert_eq!(found, carried);
+    }
+    /// Pi reads package.json, and the other agents read plugin.json. Both name one plugin.
+    #[test]
+    fn both_manifests_of_the_plugin_have_the_same_version() {
+        let version = |name: &str| {
+            let path = format!("{PLUGIN}{name}");
+            let (_, bytes) = ASSETS.iter().find(|(asset, _)| *asset == path).unwrap();
+            serde_json::from_slice::<Value>(bytes).unwrap()["version"].clone()
+        };
+        assert!(version("package.json").is_string());
+        assert_eq!(
+            version("package.json"),
+            version(".claude-plugin/plugin.json")
+        );
     }
     #[test]
     fn exclude_archives_and_duplicate_profiles() {
