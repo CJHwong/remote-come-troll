@@ -51,6 +51,36 @@ fn a_dialog_that_opens_after_the_paste_gets_no_enter() {
     assert_eq!(console.writes(), ["write hi"]);
 }
 
+/// The Enter would choose from the menu, and the message would never arrive.
+#[test]
+fn an_open_menu_stops_the_paste_and_the_enter() {
+    let before = Console {
+        agent: Some(&THREADED),
+        screens: vec!["menu"],
+        ..Console::default()
+    };
+    let error = send(&before, &Requests::default(), message("hi", "r1")).unwrap_err();
+    assert_eq!(
+        (error.code, error.kind),
+        ("permission_prompt", Kind::Conflict)
+    );
+    assert!(before.writes().is_empty());
+    let after = Console {
+        agent: Some(&THREADED),
+        screens: vec!["ready", "menu"],
+        ..Console::default()
+    };
+    let error = send(&after, &Requests::default(), message("hi", "r1")).unwrap_err();
+    assert_eq!(
+        (error.code, error.detail.as_str()),
+        ("draft_only", "permission_prompt")
+    );
+    assert_eq!(after.writes(), ["write hi"]);
+    // The owner can turn the check off.
+    let (requests, hi) = (Requests::default(), message("hi", "r1"));
+    run(send_message(&before, &safety(false), &requests, hi)).unwrap();
+}
+
 /// An escape could end the paste early, and the rest would arrive as keys.
 #[test]
 fn a_text_that_no_terminal_may_get_is_refused_at_once() {

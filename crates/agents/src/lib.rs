@@ -10,6 +10,7 @@
 //! No other code may guess an agent: `find` returns nothing for a name it does not know.
 mod claude;
 mod codex;
+mod commands;
 mod pi;
 pub mod question;
 mod screen;

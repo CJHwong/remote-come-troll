@@ -16,7 +16,7 @@ use rc_troll_core::{
     },
     l2_use_cases::{
         answer_question::{Reply, answer_question},
-        boundaries::TerminalGateway,
+        boundaries::{Look, TerminalGateway},
         open_terminal::open_terminal,
         read_screen::read_screen,
         requests::Requests,
@@ -313,28 +313,51 @@ fn check_pane(pane: &str) -> Result<(), Failure> {
 
 async fn capture(host: &Host, binary: &str, pane: &str, ansi: bool) -> Result<String, Failure> {
     check_pane(pane)?;
+    let args = capture_command(pane, ansi);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    tmux(host, binary, &args, None).await.map_err(tmux_error)
+}
+
+fn capture_command(pane: &str, ansi: bool) -> [String; 7] {
     // A full-screen program draws on the alternate screen, which has no history. tmux
     // would put the older shell output above it, so ask for history only without one.
     // tmux decides within one call, so the program cannot change screens in between.
     let screen = format!("capture-pane -p {} -t {pane}", if ansi { "-e" } else { "" });
     let history = format!("{screen} -S {}", if ansi { "-40" } else { "-35" });
-    let args = [
-        "if-shell",
-        "-F",
-        "-t",
-        pane,
-        "#{alternate_on}",
-        &screen,
-        &history,
-    ];
-    tmux(host, binary, &args, None).await.map_err(tmux_error)
+    let branch = ["if-shell", "-F", "-t", pane, "#{alternate_on}"].map(String::from);
+    let [command, format, flag, target, condition] = branch;
+    [command, format, flag, target, condition, screen, history]
+}
+
+/// The visible rows with the cursor, and the plain text. One tmux call gives both, so they
+/// show one moment, and a remote machine needs one round trip.
+async fn look(host: &Host, binary: &str, pane: &str) -> Result<Look, Failure> {
+    check_pane(pane)?;
+    let plain = capture_command(pane, false);
+    let mut args = Vec::from(view_command(pane));
+    args.push(";");
+    args.extend(plain.iter().map(String::as_str));
+    let answer = tmux(host, binary, &args, None).await.map_err(tmux_error)?;
+    read_view(&answer)
+        .map(|(view, rest)| Look {
+            text: rest.into(),
+            view,
+        })
+        .ok_or_else(|| tmux_error("tmux named no cursor"))
 }
 
 /// The visible rows and the cursor. One tmux call gives both, so they fit together.
 async fn view(host: &Host, binary: &str, pane: &str) -> Result<View, Failure> {
     check_pane(pane)?;
-    let place = "#{cursor_x} #{cursor_y} #{pane_in_mode}";
-    let args = [
+    let answer = tmux(host, binary, &view_command(pane), None).await;
+    let answer = answer.map_err(tmux_error)?;
+    let shown = read_view(&answer).map(|(view, _)| view);
+    shown.ok_or_else(|| tmux_error("tmux named no cursor"))
+}
+
+fn view_command(pane: &str) -> [&str; 12] {
+    let place = "#{cursor_x} #{cursor_y} #{pane_in_mode} #{pane_height}";
+    [
         "display-message",
         "-p",
         "-t",
@@ -347,20 +370,27 @@ async fn view(host: &Host, binary: &str, pane: &str) -> Result<View, Failure> {
         "-N",
         "-t",
         pane,
-    ];
-    let answer = tmux(host, binary, &args, None).await.map_err(tmux_error)?;
-    let shown = answer.split_once('\n').and_then(|(place, screen)| {
-        let numbers: Vec<usize> = place.split(' ').flat_map(str::parse).collect();
-        let [column, row, scrolled] = numbers[..] else {
-            return None;
-        };
-        Some(View {
-            rows: screen.lines().map(String::from).collect(),
-            cursor: (column, row),
-            scrolled: scrolled != 0,
-        })
-    });
-    shown.ok_or_else(|| tmux_error("tmux named no cursor"))
+    ]
+}
+
+/// Read the answer to `view_command`, and give what comes after its last row.
+fn read_view(answer: &str) -> Option<(View, &str)> {
+    let (place, screen) = answer.split_once('\n')?;
+    let numbers: Vec<usize> = place.split(' ').flat_map(str::parse).collect();
+    let [column, row, scrolled, height] = numbers[..] else {
+        return None;
+    };
+    let rows: Vec<&str> = screen.split_inclusive('\n').take(height).collect();
+    let length = rows.iter().map(|row| row.len()).sum();
+    let view = View {
+        rows: rows
+            .iter()
+            .map(|row| row.trim_end_matches(['\n', '\r']).to_owned())
+            .collect(),
+        cursor: (column, row),
+        scrolled: scrolled != 0,
+    };
+    Some((view, &screen[length..]))
 }
 
 type PaneLocks = std::sync::Mutex<HashMap<(String, String), Weak<AsyncMutex<()>>>>;
@@ -955,6 +985,15 @@ mod tests {
             }
             assert!(screen.contains(ready), "{screen}");
             assert_eq!(screen.contains("\n12\n"), history, "{screen}");
+            let look = look(&host, binary, pane.trim()).await.unwrap();
+            let plain = capture(&host, binary, pane.trim(), false).await.unwrap();
+            assert_eq!(look.text, plain);
+            let seen = view(&host, binary, pane.trim()).await.unwrap();
+            assert_eq!(
+                (&look.view.rows, look.view.cursor),
+                (&seen.rows, seen.cursor)
+            );
+            assert!(seen.rows.iter().any(|row| row.starts_with(ready)));
         }
         let injected = capture(&host, binary, "%0 ; kill-server", true).await;
         assert_eq!(injected.unwrap_err().code, "stale");

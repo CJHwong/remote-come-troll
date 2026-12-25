@@ -99,6 +99,10 @@ impl AgentGateway for Claude {
             Some(_) => Draft::Text,
         }
     }
+    /// The live status already tells it.
+    fn shows_menu(&self, _view: &View) -> bool {
+        false
+    }
     fn shown_rights(&self, view: &View) -> Option<Rights> {
         let screen = Screen::read(view)?;
         let footer = screen.footer(FOOTER);
