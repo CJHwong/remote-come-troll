@@ -6,7 +6,7 @@ use super::{
 };
 use crate::l1_entities::{
     failure::{Failure, Kind},
-    message::{Input, Part, check_message, with_closed_list},
+    message::{Input, Part, check_message, sendable},
     safety::Safety,
 };
 use std::{
@@ -166,7 +166,7 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
     pub async fn send(&self, written: &AtomicBool) -> Result<(), Failure> {
         written.store(true, Ordering::Relaxed);
         self.gateways
-            .write(self.terminal, &with_closed_list(self.text), Input::Message)
+            .write(self.terminal, &sendable(self.text), Input::Message)
             .await?;
         self.submit().await
     }
@@ -227,7 +227,7 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
         let mut uploaded = false;
         for part in parts {
             pastes.push(match part {
-                Part::Paste(text) => text,
+                Part::Paste(text) => sendable(&text),
                 Part::Image(image) => {
                     uploaded = true;
                     self.gateways.store_image(self.terminal, image).await?
@@ -235,7 +235,7 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
             });
         }
         if !self.text.trim().is_empty() {
-            pastes.push(with_closed_list(self.text).into_owned());
+            pastes.push(sendable(self.text));
         }
         // Uploading can take several seconds. Check the same agent, pane,
         // thread and prompt again while holding the per-pane send lock.
