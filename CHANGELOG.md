@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-25
+
 ### Changed
 
 - Back on Android goes one step at a time: it closes what is on top, then the tool panel, then
