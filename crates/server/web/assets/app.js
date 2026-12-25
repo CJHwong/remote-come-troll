@@ -2633,6 +2633,20 @@ function dismissOverlay() {
   return true;
 }
 
+/** One step back for the phone app: what is on top, then the panel, then the conversation.
+    False on the list of sessions, where Back leaves the app. */
+function goBack() {
+  const dialog = document.querySelector("dialog[open]");
+  if (dialog) dialog.close();
+  else if (ui.rotateOpen || ui.connectOpen) dismissOverlay();
+  else if (document.activeElement?.id === "title-field") document.activeElement.blur();
+  else if (panelRoute) backWithinPanel();
+  else if (drawerLayout.matches && !ui.sidebarOpen) openMenu();
+  else return false;
+  return true;
+}
+window.rcTrollBack = goBack;
+
 function onPanelPop(event) {
   if (dismissingPanelHistory) {
     dismissingPanelHistory = false;
