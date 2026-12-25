@@ -131,7 +131,7 @@ fn a_task_belongs_to_one_receiver() {
     };
     assert_eq!(numbers("s1"), ["00000002", "00000001"]);
     assert!(numbers("s2").is_empty() && tasks.of("Other", "s1").is_empty());
-    assert_eq!(tasks.held(), [("Local".to_owned(), "s1".to_owned())]);
+    assert_eq!(tasks.held(), [(held.id.clone(), held.to.clone())]);
     let other = Address {
         session: "s2",
         ..TO

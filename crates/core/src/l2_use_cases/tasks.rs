@@ -43,11 +43,11 @@ impl<Row> Tasks<Row> {
         let own = entries.iter().rev().filter(|entry| entry.is_for(to));
         own.map(|entry| entry.task.clone()).collect()
     }
-    /// The host and the session of every message that waits for the user, once per message.
-    pub fn held(&self) -> Vec<(String, String)> {
+    /// Every message that waits for the user, with its receiver.
+    pub fn held(&self) -> Vec<(TaskId, Party)> {
         let entries = self.entries();
         let held = entries.iter().filter(|entry| entry.is_held());
-        held.map(|entry| (entry.task.to.host.clone(), entry.task.to.session.clone()))
+        held.map(|entry| (entry.task.id.clone(), entry.task.to.clone()))
             .collect()
     }
     pub fn find(&self, host: &str, session: &str, id: &TaskId) -> Option<Task> {

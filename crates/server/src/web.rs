@@ -223,7 +223,7 @@ impl App {
         let mut v = runtime.discovery.diagnostics().await;
         v["configError"] = json!(self.config_error.borrow().as_str());
         let mut rows: Vec<_> = sessions.iter().map(Session::public).collect();
-        held::count(self, &mut rows);
+        held::mark(self, &mut rows);
         v["sessions"] = Value::Array(rows);
         v["selected"] = selected;
         v["serverTime"] = json!(now());

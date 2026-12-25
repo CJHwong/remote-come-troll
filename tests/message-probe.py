@@ -192,7 +192,13 @@ class Agent:
         return self.rig.call(path)[1]["held"]
 
     def decide(self, card, action):
-        body = {"task": card["task"], "action": action, "expectedHost": "Local"}
+        """The user of the page reads this card and presses a button."""
+        body = {
+            "task": card["task"],
+            "receiverMode": card["receiverMode"],
+            "action": action,
+            "expectedHost": "Local",
+        }
         return self.rig.call(f"/api/sessions/{self.session}/held", body)
 
 
@@ -411,7 +417,8 @@ def held_until_the_user_decides(kind):
         asker.heard("held")
         card = until("the held message", helper.held)[0]
         assert card["text"] == QUESTION and card["reason"], card
-        assert helper.row()["held"] == 1, helper.row()
+        entry = {key: card[key] for key in ("task", "receiverMode")}
+        assert helper.row()["held"] == [entry], helper.row()
         assert not any(QUESTION in turn.said for turn in helper.model.turns), (
             "it arrived"
         )
@@ -458,8 +465,10 @@ def another_mode_needs_another_decision(rig):
     first = helper.held()[0]
     helper.key("BTab")
     until("the other mode", lambda: "accept edits on" in helper.screen())
-    status, reply = helper.decide(first, "release")
-    assert (status, reply["code"]) == (409, "mode_changed"), reply
+    # Two devices show the first card, and the second one did not read the news.
+    for _ in range(2):
+        status, reply = helper.decide(first, "release")
+        assert (status, reply["code"]) == (409, "mode_changed"), reply
     second = helper.held()[0]
     modes = first["receiverMode"], second["receiverMode"]
     assert modes == ("default", "acceptEdits"), modes

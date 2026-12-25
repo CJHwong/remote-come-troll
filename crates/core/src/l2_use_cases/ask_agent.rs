@@ -63,8 +63,8 @@ where
     result
 }
 
-/// The user lets a held message go. It passes every check of a new message. The user must
-/// have seen the rights that the receiver has now. If a check fails, the message stays held.
+/// The user lets a held message go. It passes every check of a new message. `seen` names the
+/// rights of the receiver that this user saw. If a check fails, the message stays held.
 pub async fn release_task<Gateways, Conversations>(
     gateways: &Gateways,
     conversations: &Conversations,
@@ -72,6 +72,7 @@ pub async fn release_task<Gateways, Conversations>(
     tasks: &Tasks<Gateways::Row>,
     to: Address<'_>,
     id: &TaskId,
+    seen: &str,
 ) -> Result<Task, Failure>
 where
     Gateways: TerminalGateway + ClockGateway,
@@ -89,7 +90,7 @@ where
         tasks,
     };
     let written = AtomicBool::new(false);
-    let result = in_time(gateways, &written, post.release(&held, &written)).await;
+    let result = in_time(gateways, &written, post.release(&held, seen, &written)).await;
     post.settle(to, id, result)
 }
 
@@ -182,12 +183,18 @@ where
         Ok(task)
     }
 
-    async fn release(&self, held: &Task, written: &AtomicBool) -> Result<Task, Failure> {
+    async fn release(
+        &self,
+        held: &Task,
+        seen: &str,
+        written: &AtomicBool,
+    ) -> Result<Task, Failure> {
         let text = sealed(&held.id, held.step, &held.from, &held.text);
         let pane = self.open(held.to.address()).await?;
         let delivery = self.delivery(&pane, &text);
         let to = self.check(&delivery).await?;
-        if to.rights != held.to.rights
+        // Two devices can show the same message, and one of them can be out of date.
+        if to.rights.name() != seen
             && let Some(reason) = reason(&held.from, &to, &delivery)?
         {
             self.tasks.hold_again(&held.id, to, reason)?;
