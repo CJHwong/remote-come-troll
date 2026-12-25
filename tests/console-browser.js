@@ -1088,8 +1088,13 @@ async (page) => {
     // The row still names a message, but another device was faster.
     await server.tell("needle", { held: [{ task: "bbbbbbbb", receiverMode: "plan" }] });
     await tab.waitForTimeout(200);
+    // The next message comes while you write, and you keep the keyboard.
+    await tab.locator("#composer").pressSequentially("Please ");
     await server.hold("needle", [NAME]);
     await card.getByText("Which name").waitFor();
+    await tab.keyboard.type("go on");
+    const box = await tab.locator("#composer").inputValue();
+    expect(box === "Please go on", `the message box has: ${box}`);
     await close();
   }
 
@@ -1146,6 +1151,13 @@ async (page) => {
     await server.tell("asks", { needsInput: false, status: "idle" });
     await card.getByText("Which name").waitFor();
     expect(!(await tab.locator("#question").isVisible()), "the question stayed");
+    // It went out after a switch. The user must still learn whom to tell.
+    await tab.waitForTimeout(650);
+    await card.getByRole("button", { name: "Send it" }).click();
+    await card.getByRole("button", { name: "Sending" }).waitFor();
+    await choose(tab, "needle");
+    answer();
+    await tab.locator("#toast").getByText("Sent. Now tell Release checks to read the answer.").waitFor();
     await close();
   }
 

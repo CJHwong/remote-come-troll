@@ -58,6 +58,7 @@ export function heldPanel(root, api) {
     known = "";
     messages = [];
     busy = false;
+    refocus = false;
     remove();
     api.room(0, true);
   }
@@ -132,7 +133,6 @@ export function heldPanel(root, api) {
     fit();
     slide(away(), 0);
     if (refocus) root.querySelector(".dock-head").focus({ preventScroll: true });
-    refocus = false;
   }
 
   function leave() {
@@ -141,6 +141,8 @@ export function heldPanel(root, api) {
     slide(0, away(), () => {
       remove();
       turnOver();
+      // Only the next card takes the keyboard. A later one could come while you write.
+      refocus = false;
     });
   }
 
@@ -228,6 +230,7 @@ export function heldPanel(root, api) {
     root.classList.add("busy");
     pressed.lastChild.data = doing;
     const problem = await api.act(asked, message, action);
+    if (action === "release" && !problem) api.sent(senderName(message.sender, "that agent"));
     if (asked !== session) {
       if (problem) api.report(`${asked.title || "A session"}: ${problem}`);
       return;
@@ -241,7 +244,6 @@ export function heldPanel(root, api) {
       else api.report(problem);
       return;
     }
-    if (action === "release") api.sent(senderName(message.sender, "that agent"));
     const rest = messages.filter((one) => one.task !== message.task);
     known = summary(rest);
     show(rest);
