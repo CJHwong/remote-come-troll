@@ -16,11 +16,13 @@ Stopping that listener leaves the store and discovery running.
 An independent `rc-troll serve` process uses the same code.
 
 Each row has a host, a runtime and a session ID, and those three together name
-one session. Two machines can report the same ID, and so can Claude Code and
-Codex. Each stays its own row with its own transcript, draft, attachments and
+one session. Two machines can report the same ID, and so can two
+agents. Each stays its own row with its own transcript, draft, attachments and
 terminal target. Two reports of the same host, runtime and ID are one session,
 and the newer report wins. The checkpoint keys a session by host and ID. If two
 runtimes ever report one ID on one host, neither row becomes a terminal target.
+If two terminals hold the same Pi or Codex session and the newer one quits, the
+session leaves the list until the older one gets its next prompt.
 A request that names an ID without a host works only while exactly one row has
 that ID.
 
@@ -57,6 +59,7 @@ It leaves the imported archive intact.
 ## The sidebar reads the same hooks
 
 The macOS panel and optional tmux sidebar read the events written by the same hooks.
+Pi has no hooks that start a command, so an extension starts the same program there.
 The terminal installer adds no agent hooks, and the sidebar needs no running macOS panel.
 Run `bash build.sh` to package the Rust panel from `crates/macos/`.
 

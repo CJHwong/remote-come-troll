@@ -231,6 +231,10 @@ new mode.
 The audit log gets one line for each message, release and drop. The line has the two
 sessions, the decision and the code, never the text.
 
+Pi asks for no permission, so its rights always count as full access. The server cannot
+see an extension of the user that blocks tools. A message from an agent with limits to Pi
+therefore waits for the user, and a message from Pi does not wait.
+
 The agent token limits a mistake or a leak of this one file. It is no wall against a
 hostile agent:
 

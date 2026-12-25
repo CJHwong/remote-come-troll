@@ -2,7 +2,7 @@
   "name": "remote-come-troll",
   "version": "0.9.0",
   "private": true,
-  "description": "Record Pi session events for the Remote Come Troll panel.",
+  "description": "Record Claude Code, Codex and Pi session events for the Remote Come Troll panel, and let the agents ask each other.",
   "license": "MIT",
   "pi": {
     "extensions": ["./pi/recorder.ts"],

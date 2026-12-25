@@ -104,6 +104,7 @@ Older records without `source` show `ready`.
 The hook does not report auto recap as a separate start source.
 
 Claude Code can send `session_title` in a hook payload.
+Pi sends the name from `/name`, or else the first text of the user. A new session has neither.
 For Codex, the hook reads `thread_name` from the active profile's `session_index.jsonl`.
 It matches the exact session identifier and uses the latest valid matching name.
 `CODEX_HOME` selects the profile. If unset, the hook uses `~/.codex`.
@@ -124,7 +125,7 @@ If the index is missing or unreadable, the hook still writes the event without a
 | Path | What |
 |---|---|
 | `~/.local/state/rc-troll/bin/rc-troll` | Native executable for plugin events, run completion and setup. |
-| `~/.local/state/rc-troll/marketplace/` | The machine-local marketplace for both agents. |
+| `~/.local/state/rc-troll/marketplace/` | The machine-local marketplace for all agents. |
 | `~/.local/state/rc-troll/bin/rc-troll-*.sh` | Compatibility scripts for older registrations and orchestrators. |
 | `~/.local/state/rc-troll/bin/rc-troll stream` | The helper that streams this host's events and process status. |
 | `~/.local/state/rc-troll/hosts/<host>-<date>.jsonl` | Local events, one writer per file per day. |
@@ -205,7 +206,7 @@ An error is one line on standard error: `error CODE: sentence`. A Codex sandbox 
 - The agent said something, its background work goes on, and its words did not change for 2 minutes. The exit code is 3.
 - The server did not answer for 60 seconds.
 
-The sender is the session in `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. If both are set, `--from claude` or `--from codex` picks one.
+The sender is the session in `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or `PI_SESSION_ID`. If more than one is set, `--from claude`, `--from codex` or `--from pi` picks one.
 
 The server keeps 64 tasks at most, in memory only. It ends an open task after 2 hours and a held one after 30 minutes. It forgets each task 1 hour after its end.
 

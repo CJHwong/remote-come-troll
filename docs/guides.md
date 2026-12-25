@@ -141,7 +141,7 @@ SSH navigation selects the pane on the remote machine. If tmux has a custom inst
 
 ## Use the web console
 
-1. Start Claude Code or Codex in a tmux pane. The web console and phone show verified tmux sessions. The Mac menu also includes standalone terminal tabs.
+1. Start Claude Code, Codex or Pi in a tmux pane. The web console and phone show verified tmux sessions. The Mac menu also includes standalone terminal tabs.
 2. Right-click the menu bar icon and choose **Start Server**, then **Open Web Console**. The app passes a one-time owner code; the page exchanges it for a private session. Opening <http://127.0.0.1:8787> by hand does not authenticate, so use the menu item or `rc-troll serve --open`.
 3. Select a session. Use the composer to send a message, [review a long paste](#paste-text) or [attach an image](#paste-images). When an agent waits for you, a yellow panel takes the place of the composer. See [Answer a question](#answer-a-question).
 
@@ -176,7 +176,7 @@ An agent in one tmux pane can send a message to an agent in another pane and get
 This is off until you turn it on. The agent that gets the message acts on it with its own rights.
 
 1. Choose **Settings → Advanced** and turn on **Let agents send messages to each other**. The server must run.
-2. In **Settings → Integrations**, update the Claude Code and Codex plugins. The plugin brings the skill `ask-another-agent`, which teaches an agent the commands. Open a new session, or run `/reload-plugins` in Claude Code.
+2. In **Settings → Integrations**, update the plugin of each agent. The plugin brings the skill `ask-another-agent`, which teaches an agent the commands. Open a new session, or run `/reload-plugins` in Claude Code and `/reload` in Pi.
 3. Tell an agent whom to ask, for example: "Ask the agent in the api folder which port it uses."
 
 The agent then runs these commands. You can run `rc-troll agents` yourself too.
@@ -364,9 +364,10 @@ rct=".build/Remote Come Troll.app/Contents/MacOS/rc-troll"
 "$rct" setup
 "$rct" setup --component claude --apply
 "$rct" setup --component codex --apply
+"$rct" setup --component pi --apply
 ```
 
-Both clients use the same [plugin manifest](../plugins/remote-come-troll/.claude-plugin/plugin.json) and [hook definitions](../plugins/remote-come-troll/hooks/hooks.json). Review commands with `/hooks` in each Codex profile. Start a fresh Claude Code session or run `/reload-plugins`.
+Claude Code and Codex use the same [plugin manifest](../plugins/remote-come-troll/.claude-plugin/plugin.json) and [hook definitions](../plugins/remote-come-troll/hooks/hooks.json). Review commands with `/hooks` in each Codex profile. Start a fresh Claude Code session or run `/reload-plugins`.
 
 The command `rc-troll setup --component runtime --apply` deploys the native recorder, SSH helper and local marketplace only. The marketplace root is `~/.local/state/rc-troll/marketplace`. The agent install actions also deploy these files and run the equivalent of the following commands for their profiles.
 
@@ -376,7 +377,20 @@ claude plugin marketplace add "$market"
 claude plugin install remote-come-troll@rc-troll --scope user
 codex plugin marketplace add "$market"
 codex plugin add remote-come-troll@rc-troll
+pi install "$market/plugins/remote-come-troll"
 ```
+
+Pi reads the recorder from that folder, so an update needs no new install. Start a new session, or run `/reload` in Pi. If you turned the recorder off in `pi config`, only the install action turns it on again.
+
+If you keep the settings of Pi in another folder, run `rc-troll setup --component pi --apply` in a shell that has `PI_CODING_AGENT_DIR`. The app does not see a variable of your shell, so its settings window still reports on `~/.pi/agent` and does not show this install.
+
+These limits apply to Pi:
+
+- A session shows only with the recorder. Start a new session or run `/reload` after the install.
+- A session shows its state but no conversation when Pi keeps it outside of its own `sessions` folder. This is the case with `sessionDir`, `--session-dir` and `PI_CODING_AGENT_SESSION_DIR`. Such a session cannot ask another agent, because the server checks the sender in its transcript.
+- Ctrl+V does not paste an image into Pi over SSH.
+- After a restart of tmux, nothing starts Pi again in its pane.
+- The state "waits for you" can be missing when an extension draws its own window.
 
 For the older skills-directory or `@agents` plugin, choose **Migrate Plugin** or add `--migrate` to the agent install command. The installer checks each profile and updates each shared settings and plugin directory pair once.
 
@@ -390,7 +404,7 @@ After a turn, use **Check Again** to verify the last event. See the [cutover che
 
 1. In **Settings → Machines**, add an SSH alias that works without interactive prompts. Choose **Test & Manage**.
 2. Select the remote machine in **Integrations**. Install or migrate each agent and optionally the tmux sidebar. Approve the Codex plugin locally on that machine.
-3. For the command line, use `rc-troll setup --remote office` to inspect, then add `--component claude --apply`, `--component codex --apply` or `--component tmux --apply`. The SSH account needs a compatible OS and CPU for this build and `shasum`. Status checks reuse the installed recorder if its digest matches the bundled build. For other checks and deployments, the app sends the executable to a private temporary file, verifies its digest, and removes it when done.
+3. For the command line, use `rc-troll setup --remote office` to inspect, then add `--component claude --apply`, `--component codex --apply`, `--component pi --apply` or `--component tmux --apply`. The SSH account needs a compatible OS and CPU for this build and `shasum`. Status checks reuse the installed recorder if its digest matches the bundled build. For other checks and deployments, the app sends the executable to a private temporary file, verifies its digest, and removes it when done.
 4. Check the remote’s event times and confirm the session list updates.
 
 Each host writes events locally under `~/.local/state/rc-troll`.

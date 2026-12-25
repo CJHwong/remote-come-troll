@@ -1,7 +1,7 @@
 <p align="center"><img src="apps/phone/assets/logo.png" width="72" alt=""></p>
 <h1 align="center">Remote Come Troll</h1>
 
-See which Claude Code and Codex sessions need you across local and remote machines.
+See which Claude Code, Codex and Pi sessions need you across local and remote machines.
 Jump to a terminal from the macOS menu bar or tmux sidebar, or reply from the web console and Android app.
 Watch your Claude, Codex and Ollama plan limits in the console and in desktop widgets.
 Let one agent [ask another one](docs/guides.md#let-agents-ask-each-other) and get its reply.
