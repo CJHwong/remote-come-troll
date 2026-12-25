@@ -1,14 +1,16 @@
 //! One independently locked, append-only timeline per session.
 use crate::{
     discovery::Session,
-    error::ApiError,
     transport::{Host, remote_path_expr},
 };
 use rc_troll_agents::{
     Agent, find,
     timeline::{self, Boundary, Timeline},
 };
-use rc_troll_core::l1_entities::question::Open;
+use rc_troll_core::l1_entities::{
+    failure::{Failure, Kind},
+    question::Open,
+};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::{
@@ -497,10 +499,10 @@ impl Store {
         Some(tailer.timeline.snapshot(after, since))
     }
     /// The open question as the transcript has it now, never from the cache.
-    pub async fn question(&self, s: &Session) -> Result<Option<Open>, ApiError> {
+    pub async fn question(&self, s: &Session) -> Result<Option<Open>, Failure> {
         let unread = |_| {
-            ApiError::new(
-                502,
+            Failure::new(
+                Kind::Broken,
                 "transcript",
                 "Could not read the session's transcript.",
             )

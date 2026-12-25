@@ -1,9 +1,13 @@
 //! Claude Code: how it writes a conversation to its transcript.
 use crate::{
-    Agent, Answering, Readiness, Refusal, file_name,
-    question::{Dialog, Form},
+    Agent, file_name,
+    question::Form,
     timeline::{MAX_QUEUED, Timeline, blocks, images, injected, join, str_at},
     tools,
+};
+use rc_troll_core::{
+    l1_entities::{dialog::Dialog, failure::Failure},
+    l2_use_cases::boundaries::{AgentGateway, Answering, Readiness},
 };
 use serde_json::{Value, json};
 
@@ -21,6 +25,7 @@ const FORM: Form = Form {
     foot: "esc to cancel",
     head: |line| line.trim().chars().count() > 9 && line.trim().chars().all(|c| c == '─'),
     own_answer: "Type something else",
+    submit: Some("Submit answers"),
     place: |_| None,
 };
 
@@ -43,16 +48,21 @@ impl Agent for Claude {
             && record["isMeta"] != true
             && matches!(str_at(record, "type"), "user" | "assistant")
     }
+}
+impl AgentGateway for Claude {
+    fn name(&self) -> &'static str {
+        "Claude"
+    }
     fn dialog(&self, screen: &str) -> Option<Dialog> {
-        Dialog::read(&FORM, screen)
+        FORM.read(screen)
     }
     fn answering(&self) -> Answering {
         Answering::OwnRow
     }
-    fn refuses(&self, _text: &str) -> Option<Refusal> {
+    fn refuses(&self, _text: &str) -> Option<Failure> {
         None
     }
-    fn refuses_paste(&self, _text: &str) -> Option<Refusal> {
+    fn refuses_paste(&self, _text: &str) -> Option<Failure> {
         None
     }
     fn readiness(&self) -> Readiness {

@@ -21,6 +21,10 @@ use axum::{
 };
 use qrcode::{QrCode, render::svg};
 use rc_troll_agents::question::read_answer;
+use rc_troll_core::{
+    l1_entities::message::Part,
+    l2_use_cases::{answer_question::Reply, send_message::Message},
+};
 use rust_embed::RustEmbed;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -498,10 +502,10 @@ async fn attachment_message(
             .into_iter()
             .map(|(kind, bytes)| {
                 if kind == "image" {
-                    images::Attachment::checked(bytes.to_vec()).map(terminal::MessagePart::Image)
+                    images::Attachment::checked(bytes.to_vec()).map(Part::Image)
                 } else {
                     String::from_utf8(bytes.to_vec())
-                        .map(terminal::MessagePart::Paste)
+                        .map(Part::Paste)
                         .map_err(|_| "Pasted text must be UTF-8.".to_owned())
                 }
             })
@@ -515,12 +519,14 @@ async fn attachment_message(
     let result = terminal::send(
         &runtime.config,
         &runtime.discovery,
-        &id,
-        text,
-        Some(host),
-        Some(pane),
-        parts,
-        request.as_deref(),
+        Message {
+            session: &id,
+            text,
+            host: Some(host),
+            pane: Some(pane),
+            parts,
+            request: request.as_deref(),
+        },
     )
     .await;
     audit_terminal(&a, context, "attachments", &id, &result);
@@ -547,14 +553,16 @@ async fn session_post(
             let result = terminal::send(
                 &runtime.config,
                 &runtime.discovery,
-                &id,
-                v["text"]
-                    .as_str()
-                    .ok_or_else(|| ApiError::new(400, "", "text must be a string"))?,
-                v["expectedHost"].as_str(),
-                v["expectedPaneId"].as_str(),
-                vec![],
-                v["requestId"].as_str(),
+                Message {
+                    session: &id,
+                    text: v["text"]
+                        .as_str()
+                        .ok_or_else(|| ApiError::new(400, "", "text must be a string"))?,
+                    host: v["expectedHost"].as_str(),
+                    pane: v["expectedPaneId"].as_str(),
+                    parts: vec![],
+                    request: v["requestId"].as_str(),
+                },
             )
             .await;
             audit_terminal(&a, context, &action, &id, &result);
@@ -622,21 +630,16 @@ async fn session_post(
                 .as_array()
                 .and_then(|answers| answers.iter().map(read_answer).collect())
                 .ok_or_else(|| ApiError::new(400, "answers", "answers must be a list"))?;
-            let request = terminal::AnswerRequest {
+            let reply = Reply {
+                session: &id,
                 question: field("questionId")?,
                 request: field("requestId")?,
                 host: field("expectedHost")?,
                 pane: field("expectedPaneId")?,
                 answers,
             };
-            let result = terminal::answer(
-                &runtime.config,
-                &runtime.discovery,
-                &a.transcripts,
-                &id,
-                request,
-            )
-            .await;
+            let result =
+                terminal::answer(&runtime.config, &runtime.discovery, &a.transcripts, reply).await;
             audit_terminal(&a, context, &action, &id, &result);
             result?
         }
