@@ -2,7 +2,6 @@
 // file is a page from somebody else, so it goes into a sealed frame: the server gives it
 // its own origin and rules, and its scripts stay off until the owner turns them on.
 const KINDS = { md: "markdown", markdown: "markdown", html: "html", htm: "html", svg: "svg" };
-const FIRST = { markdown: "preview", html: "raw", svg: "preview" };
 
 export const fileKind = (path) => KINDS[String(path || "").split(".").pop().toLowerCase()] || null;
 
@@ -14,7 +13,7 @@ function svgSource(dataUrl) {
   return new TextDecoder().decode(Uint8Array.from(bytes, (char) => char.charCodeAt(0)));
 }
 
-/** `api` holds storage, pageUrl, showRaw, showPicture, markdown, readPicture, linkFiles
+/** `api` holds pageUrl, showRaw, showPicture, markdown, readPicture, linkFiles
     and mayRunScripts. */
 export function fileView(api) {
   const $ = (id) => document.querySelector(id);
@@ -23,11 +22,6 @@ export function fileView(api) {
   const [raw, picture, prose, holder] = [$("#file-text").parentElement, $("#file-image"), $("#file-prose"), $("#file-frame")];
   let file = null;
   let watcher = null;
-
-  const savedMode = (kind) => {
-    const saved = api.storage.get(`rct.file-mode.${kind}`);
-    return saved === "preview" || saved === "raw" ? saved : FIRST[kind];
-  };
 
   function drawTools() {
     const preview = file?.mode === "preview";
@@ -125,7 +119,6 @@ export function fileView(api) {
     // Preview again loads the page again, such as after the agent changed it.
     if (mode === "preview" && file.mode === mode) holder.querySelector("iframe")?.remove();
     file.mode = mode;
-    api.storage.set(`rct.file-mode.${file.kind}`, mode);
     raw.parentElement.scrollTop = 0;
     draw();
   }
@@ -147,8 +140,8 @@ export function fileView(api) {
     clear();
     const kind = fileKind(path);
     if (!kind) return;
-    // A link to a line needs the lines. It does not change what this kind opens in.
-    file = { kind, path, line, text: null, scripts: false, mode: line ? "raw" : savedMode(kind) };
+    // Each file opens as a page. Only a link to a line needs the lines.
+    file = { kind, path, line, text: null, scripts: false, mode: line ? "raw" : "preview" };
     draw();
   }
 

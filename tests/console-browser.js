@@ -683,6 +683,72 @@ async (page) => {
     await close();
   }
 
+  // A large screen works beside the conversation: the panel is there without a question,
+  // stays for the next session, and leaves only when a person closes it.
+  async function checkLargeScreen() {
+    const { tab, close } = await open({ width: 2560, height: 1300 }, false);
+    const panel = tab.locator("#file-panel");
+    const width = async (selector) => Math.round((await tab.locator(selector).boundingBox()).width);
+    await choose(tab, "needle");
+    expect(await panel.isVisible(), "a large screen does not open the panel");
+    expect(await tab.locator("#file-none").isVisible(), "nothing says that no file is open");
+    expect((await width("#file-panel")) === 1126, `the panel is ${await width("#file-panel")} px wide`);
+    const block = tab.locator(".chat .code-block").last();
+    const before = await block.boundingBox();
+    await block.locator("code").evaluate((node) => { node.textContent += `\n${"wide ".repeat(40)}`; });
+    const after = await block.boundingBox();
+    expect(after.x === before.x && after.width > 860 && after.width <= 896, `a wide code block is ${after.width} px`);
+    await tab.locator("#files-list .file-row").first().click();
+    await tab.locator("#file-preview").waitFor();
+    expect(await tab.locator("#files-list").isVisible(), "the open file hides the list");
+    expect((await tab.locator('.file-row[aria-current="true"]').count()) === 1, "the list does not mark the open file");
+    expect(!(await tab.locator("#panel-back").isVisible()), "Back to files shows beside the list");
+    const opened = await tab.locator("#file-title").textContent();
+    await tab.locator("#tab-terminal").click();
+    await tab.locator("#tab-files").click();
+    expect((await tab.locator("#file-title").textContent()) === opened, "the Files tab lost the open file");
+    // The border: the pointer, the keys, the limits, and the next visit.
+    const drag = async (x) => {
+      const border = await tab.locator("#panel-border").boundingBox();
+      await tab.mouse.move(border.x + 5, 400);
+      await tab.mouse.down();
+      await tab.mouse.move(x, 400, { steps: 6 });
+      await tab.mouse.up();
+    };
+    await drag(1705);
+    expect(Math.abs((await width("#file-panel")) - 860) <= 2, `the drag gave ${await width("#file-panel")} px`);
+    await tab.keyboard.press("Escape");
+    expect(await panel.isVisible(), "Escape closed the panel");
+    await drag(100);
+    expect((await width(".main")) === 640, `the conversation shrank to ${await width(".main")} px`);
+    const narrow = await tab.locator(".chat").evaluate((chat) => [chat.scrollWidth, chat.clientWidth]);
+    expect(narrow[0] === narrow[1], `a wide code block passes the edge: ${narrow}`);
+    await tab.locator("#panel-border").focus();
+    await tab.keyboard.press("Home");
+    await tab.keyboard.press("ArrowLeft");
+    expect((await width("#file-panel")) === 680, `the keys gave ${await width("#file-panel")} px`);
+    await tab.locator("#tab-tasks").click();
+    await choose(tab, "asks");
+    expect(await tab.locator("#tasks-dialog").isVisible(), "the panel did not stay for the next session");
+    await tab.reload();
+    await tab.locator("#tasks-dialog").waitFor();
+    expect((await width("#file-panel")) === 680, "the width was not kept");
+    // A narrow window has no place for a panel that nobody asked for.
+    await tab.setViewportSize({ width: 900, height: 800 });
+    await panel.waitFor({ state: "hidden" });
+    expect(!(await tab.locator(".main").evaluate((node) => node.inert)), "the conversation is locked");
+    await tab.setViewportSize({ width: 2560, height: 1300 });
+    await panel.waitFor();
+    await tab.locator("#file-close").click();
+    await choose(tab, "needle");
+    expect(!(await panel.isVisible()), "the panel came back after a person closed it");
+    await tab.reload();
+    await tab.locator(".chat .turn").first().waitFor();
+    await tab.waitForTimeout(500);
+    expect(!(await panel.isVisible()), "the closed panel came back on the next visit");
+    await close();
+  }
+
   // Runs in the page: what is off the side, too faint, too small to read or too small to press.
   const inspect = (touch) => {
     const paint = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -793,7 +859,7 @@ async (page) => {
     expect(await raw.isVisible(), "a link to a line did not open the text");
     expect((await tab.locator("#file-preview").evaluate((body) => body.scrollTop)) > 0, "the text is not at the line");
     await show("docs/notes.md");
-    expect(await prose.isVisible(), "a link to a line changed the saved choice");
+    expect(await prose.isVisible(), "a link to a line changed how the file opens");
     await tab.locator("#file-as-text").click();
     expect((await raw.innerText()).startsWith("# Limits"), "Raw does not show the text");
     await tab.reload();
@@ -801,7 +867,7 @@ async (page) => {
     await tab.locator(".chat .turn").first().waitFor();
     await tab.waitForTimeout(400);
     await show("docs/notes.md");
-    expect(await raw.isVisible(), "the page forgot the choice");
+    expect(await prose.isVisible(), "Raw for one visit changed how the file opens");
     await show("docs/pic.svg");
     expect(await tab.locator("#file-image-el").isVisible(), "the SVG is not a picture");
     await tab.locator("#file-as-text").click();
@@ -817,6 +883,8 @@ async (page) => {
     tab.context().on("response", (response) => { if (!response.url().startsWith("ORIGIN")) answered.push(response.url()); });
     await choose(tab, "needle");
     await tab.locator('.chat .file-link[data-path="docs/report.html"]').last().click();
+    await tab.locator("#file-frame iframe").waitFor();
+    await tab.locator("#file-as-text").click();
     await tab.locator("#file-text").getByText("<!doctype html>").waitFor();
     expect(!(await tab.locator("#file-scripts").isVisible()), "Raw offers to run scripts");
     const steps = await tab.evaluate(() => history.length);
@@ -858,7 +926,6 @@ async (page) => {
     await tab.route("**/file?*", (route) => { texts += 1; return route.continue(); });
     await tab.route("**/page?*", async (route) => { await held; await route.continue(); });
     await tab.locator('.chat .file-link[data-path="docs/report.html"]').last().click();
-    await tab.locator("#file-as-page").click();
     const waiting = tab.locator("#file-frame p");
     await waiting.waitFor();
     await tab.locator("#file-as-text").click();
@@ -881,6 +948,7 @@ async (page) => {
     await checkAnswers();
     await checkKeys();
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
+    await checkLargeScreen();
     return "";
   }
 
