@@ -1,5 +1,6 @@
 //! A question an agent asks its user: what the transcript records, and what the
 //! client draws for it in the terminal.
+use rc_troll_core::l1_entities::question::{Answer, Choice, Open, Question};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
@@ -10,124 +11,81 @@ const MAX_QUESTIONS: usize = 8;
 /// Real questions are a few sentences. A longer one stays on the terminal keys.
 const MAX_TEXT: usize = 4_000;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Choice {
-    pub label: String,
-    pub description: String,
-}
-#[derive(Debug, Clone, PartialEq)]
-pub struct Question {
-    pub text: String,
-    pub header: String,
-    pub many: bool,
-    pub choices: Vec<Choice>,
-}
-#[derive(Debug, Clone, PartialEq)]
-pub struct Open {
-    pub id: String,
-    pub questions: Vec<Question>,
-}
-
 fn text(value: &Value, key: &str) -> Option<String> {
     let text = value[key].as_str().unwrap_or("").trim();
     (text.len() <= MAX_TEXT).then(|| text.to_owned())
 }
 
-impl Question {
-    fn read(value: &Value) -> Option<Self> {
-        let choices = value["options"]
-            .as_array()?
-            .iter()
-            .map(|choice| {
-                Some(Choice {
-                    label: text(choice, "label").filter(|label| !label.is_empty())?,
-                    description: text(choice, "description")?,
-                })
+fn read_question(value: &Value) -> Option<Question> {
+    let choices = value["options"]
+        .as_array()?
+        .iter()
+        .map(|choice| {
+            Some(Choice {
+                label: text(choice, "label").filter(|label| !label.is_empty())?,
+                description: text(choice, "description")?,
             })
-            .collect::<Option<Vec<_>>>()?;
-        let question = Self {
-            text: text(value, "question").filter(|text| !text.is_empty())?,
-            header: text(value, "header")?,
-            many: value["multiSelect"] == true,
-            choices,
-        };
-        (1..=MAX_CHOICES)
-            .contains(&question.choices.len())
-            .then_some(question)
-    }
-}
-
-impl Open {
-    /// `None` for any other tool, and for a shape this code does not know. The console
-    /// then shows the terminal and its keys, which always work.
-    pub fn read(id: &str, tool: &str, input: &Value) -> Option<Self> {
-        if id.is_empty() || !matches!(tool, "AskUserQuestion" | "request_user_input") {
-            return None;
-        }
-        let decoded: Value;
-        let input = match input.as_str() {
-            Some(raw) => {
-                decoded = serde_json::from_str(raw).ok()?;
-                &decoded
-            }
-            None => input,
-        };
-        let questions = input["questions"]
-            .as_array()?
-            .iter()
-            .map(Question::read)
-            .collect::<Option<Vec<_>>>()?;
-        (1..=MAX_QUESTIONS)
-            .contains(&questions.len())
-            .then(|| Self {
-                id: id.into(),
-                questions,
-            })
-    }
-    pub fn public(&self) -> Value {
-        let questions = self.questions.iter().map(|question| {
-            let choices = question
-                .choices
-                .iter()
-                .map(|choice| json!({"label": choice.label, "description": choice.description}));
-            json!({"text": question.text, "header": question.header, "many": question.many,
-                "choices": choices.collect::<Vec<_>>()})
-        });
-        json!({"id": self.id, "questions": questions.collect::<Vec<_>>()})
-    }
-}
-
-/// The answer to one question: places in its list of choices, and text of the user's own.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Answer {
-    pub picked: Vec<usize>,
-    pub other: String,
-}
-impl Answer {
-    pub fn read(value: &Value) -> Option<Self> {
-        let picked = value["picked"]
-            .as_array()?
-            .iter()
-            .map(|place| place.as_u64().and_then(|place| usize::try_from(place).ok()))
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self {
-            picked,
-            other: value["other"].as_str().unwrap_or("").trim().to_owned(),
         })
+        .collect::<Option<Vec<_>>>()?;
+    let question = Question {
+        text: text(value, "question").filter(|text| !text.is_empty())?,
+        header: text(value, "header")?,
+        many: value["multiSelect"] == true,
+        choices,
+    };
+    (1..=MAX_CHOICES)
+        .contains(&question.choices.len())
+        .then_some(question)
+}
+
+/// `None` for any other tool, and for a shape this code does not know. The console
+/// then shows the terminal and its keys, which always work.
+pub fn read_open(id: &str, tool: &str, input: &Value) -> Option<Open> {
+    if id.is_empty() || !matches!(tool, "AskUserQuestion" | "request_user_input") {
+        return None;
     }
-    pub fn fits(&self, question: &Question) -> bool {
-        let known = self
-            .picked
+    let decoded: Value;
+    let input = match input.as_str() {
+        Some(raw) => {
+            decoded = serde_json::from_str(raw).ok()?;
+            &decoded
+        }
+        None => input,
+    };
+    let questions = input["questions"]
+        .as_array()?
+        .iter()
+        .map(read_question)
+        .collect::<Option<Vec<_>>>()?;
+    (1..=MAX_QUESTIONS)
+        .contains(&questions.len())
+        .then(|| Open {
+            id: id.into(),
+            questions,
+        })
+}
+pub fn public(open: &Open) -> Value {
+    let questions = open.questions.iter().map(|question| {
+        let choices = question
+            .choices
             .iter()
-            .all(|place| *place < question.choices.len());
-        let mut places = self.picked.clone();
-        places.sort_unstable();
-        places.dedup();
-        let given = self.picked.len() + usize::from(!self.other.is_empty());
-        known
-            && places.len() == self.picked.len()
-            && if question.many { given > 0 } else { given == 1 }
-    }
+            .map(|choice| json!({"label": choice.label, "description": choice.description}));
+        json!({"text": question.text, "header": question.header, "many": question.many,
+            "choices": choices.collect::<Vec<_>>()})
+    });
+    json!({"id": open.id, "questions": questions.collect::<Vec<_>>()})
+}
+
+pub fn read_answer(value: &Value) -> Option<Answer> {
+    let picked = value["picked"]
+        .as_array()?
+        .iter()
+        .map(|place| place.as_u64().and_then(|place| usize::try_from(place).ok()))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Answer {
+        picked,
+        other: value["other"].as_str().unwrap_or("").trim().to_owned(),
+    })
 }
 
 /// Letters and digits only. A client wraps lines, draws borders and formats Markdown,
@@ -273,7 +231,7 @@ mod tests {
     fn claude_question(many: bool) -> Open {
         let input = json!({"questions":[{"question":"Which `services` should it show?","header":"Services",
             "multiSelect":many,"options":[{"label":"Sign in","description":"a"},{"label":"Search","description":"b"}]}]});
-        Open::read("q1", "AskUserQuestion", &input).unwrap()
+        read_open("q1", "AskUserQuestion", &input).unwrap()
     }
     // Copied from Claude Code 2.1.358.
     const CLAUDE: &str = "❯ Ask me\n\n────────────────────\n  Ask · Services\n\n  Which services should it\n  show?\n    1. [✔] Sign in\n           a\n    2. [ ] Search\n           b\n    3. [ ] Type something else\n  ❯    Submit\n\n  ↑/↓ to navigate · enter to confirm · esc to cancel\n\n";
@@ -294,7 +252,7 @@ mod tests {
         let choice = |label: &str| json!({"label":label,"description":""});
         let question = |text: &str| json!({"id":"x","header":"H","question":text,"options":[choice("Minute"),choice("Hourly")]});
         let input = json!({"questions":[question("Where?"),question("How often?")]}).to_string();
-        let open = Open::read("q", "request_user_input", &json!(input)).unwrap();
+        let open = read_open("q", "request_user_input", &json!(input)).unwrap();
         let dialog = Dialog::read(true, CODEX).unwrap();
         assert!(dialog.shows(&open, 1) && !dialog.shows(&open, 0));
         assert_eq!(dialog.focus(), Some(1));
@@ -322,35 +280,12 @@ mod tests {
             ask(json!(options(9))),
             json!("{"),
         ] {
-            assert_eq!(Open::read("q", "AskUserQuestion", &input), None);
+            assert_eq!(read_open("q", "AskUserQuestion", &input), None);
         }
-        assert_eq!(Open::read("q", "Bash", &ask(json!(options(2)))), None);
+        assert_eq!(read_open("q", "Bash", &ask(json!(options(2)))), None);
         assert_eq!(
-            Open::read("", "AskUserQuestion", &ask(json!(options(2)))),
+            read_open("", "AskUserQuestion", &ask(json!(options(2)))),
             None
-        );
-    }
-    #[test]
-    fn an_answer_must_fit_its_question() {
-        let answer = |picked: &[usize], other: &str| Answer {
-            picked: picked.into(),
-            other: other.into(),
-        };
-        let (one, many) = (
-            claude_question(false).questions.remove(0),
-            claude_question(true).questions.remove(0),
-        );
-        assert!(answer(&[1], "").fits(&one) && answer(&[], "Both").fits(&one));
-        assert!(
-            !answer(&[0, 1], "").fits(&one)
-                && !answer(&[1], "Both").fits(&one)
-                && !answer(&[], "").fits(&one)
-        );
-        assert!(answer(&[0, 1], "More").fits(&many));
-        assert!(
-            !answer(&[0, 0], "").fits(&many)
-                && !answer(&[2], "").fits(&many)
-                && !answer(&[], "").fits(&many)
         );
     }
 }
