@@ -1,0 +1,480 @@
+//! `rc-troll agents`, `ask` and `task`: one agent asks another one through the server on this
+//! Mac. This file reads the arguments and the environment, `client` talks to the server, and
+//! `output` writes the words and picks the exit code.
+mod client;
+mod output;
+use clap::{Args, ValueEnum};
+use client::{Cause, Problem, Server, State, Task};
+use std::{
+    env,
+    io::{Read, Write},
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
+
+/// The server refuses a longer text in any case. This only bounds what is read.
+const MOST_INPUT: u64 = 1 << 20;
+
+/// Where the server is. The same options select it for `rc-troll serve` and `doctor`.
+#[derive(Args)]
+struct Place {
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[arg(long)]
+    port: Option<u16>,
+}
+
+/// The session that runs this command. A program cannot name another one here.
+#[derive(Args)]
+struct Sender {
+    /// Which session runs this command, if the environment names one of each.
+    #[arg(long, value_enum)]
+    from: Option<Program>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+enum Program {
+    Claude,
+    Codex,
+}
+
+#[derive(Args)]
+pub struct List {
+    #[command(flatten)]
+    sender: Sender,
+    #[command(flatten)]
+    place: Place,
+}
+
+#[derive(Args)]
+pub struct Ask {
+    /// The session to ask, from the first column of `rc-troll agents`.
+    #[arg(value_name = "HOST/SESSION", value_parser = SessionAddress::read)]
+    to: SessionAddress,
+    /// The message. `-` reads it from standard input.
+    #[arg(allow_hyphen_values = true)]
+    text: String,
+    #[command(flatten)]
+    sender: Sender,
+    #[command(flatten)]
+    place: Place,
+}
+
+#[derive(Args)]
+pub struct Follow {
+    /// The first word that `rc-troll ask` printed.
+    #[arg(value_name = "HOST/SESSION/TASK", value_parser = TaskAddress::read)]
+    task: TaskAddress,
+    /// Return when the task ends or needs a person, or after 9 minutes.
+    #[arg(long)]
+    wait: bool,
+    #[command(flatten)]
+    place: Place,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SessionAddress {
+    host: String,
+    session: String,
+}
+
+impl SessionAddress {
+    fn read(text: &str) -> Result<Self, String> {
+        match text.split_once('/') {
+            Some((host, session))
+                if !host.is_empty() && !session.is_empty() && !session.contains('/') =>
+            {
+                Ok(Self {
+                    host: host.into(),
+                    session: session.into(),
+                })
+            }
+            _ => Err("use HOST/SESSION, as `rc-troll agents` prints it".into()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TaskAddress {
+    to: SessionAddress,
+    task: String,
+}
+
+impl TaskAddress {
+    fn read(text: &str) -> Result<Self, String> {
+        let parts = text.rsplit_once('/').and_then(|(to, task)| {
+            let to = SessionAddress::read(to).ok()?;
+            let task = client::is_task_id(task).then(|| task.to_owned())?;
+            Some(Self { to, task })
+        });
+        parts.ok_or_else(|| "use HOST/SESSION/TASK, as `rc-troll ask` prints it".into())
+    }
+}
+
+/// How often and how long to look at a task.
+struct Pace {
+    every: Duration,
+    /// Claude Code stops a command after 10 minutes.
+    at_most: Duration,
+    /// The server may be away for this long, such as during a restart.
+    without_server: Duration,
+    /// The agent said something and its background work goes on. That can be a server that
+    /// never ends, so words that stay the same for this long go to the caller.
+    same_words: Duration,
+}
+
+const PACE: Pace = Pace {
+    every: Duration::from_secs(3),
+    at_most: Duration::from_secs(9 * 60),
+    without_server: Duration::from_secs(60),
+    same_words: Duration::from_secs(2 * 60),
+};
+
+pub fn list(options: List) -> i32 {
+    let answer = || {
+        let sender = sender(options.sender.from, &session_variable)?;
+        let agents = server(&options.place)?.agents()?;
+        Ok(output::agents(&agents, sender.as_deref()))
+    };
+    finish(answer())
+}
+
+pub fn ask(options: Ask) -> i32 {
+    let next = options.place.arguments();
+    let answer = || {
+        let sender = sender(options.sender.from, &session_variable)?.ok_or_else(no_sender)?;
+        let text = message(options.text)?;
+        let request = format!("{:032x}", rand::random::<u128>());
+        let task = server(&options.place)?.ask(&options.to, &sender, &request, &text)?;
+        Ok(output::asked(&options.to, &task, &next))
+    };
+    finish(answer())
+}
+
+pub fn follow(options: Follow) -> i32 {
+    let answer = || {
+        let server = server(&options.place)?;
+        let read = || server.task(&options.task);
+        let task = if options.wait {
+            wait(&PACE, read)?
+        } else {
+            read()?
+        };
+        Ok(output::task(&task))
+    };
+    finish(answer())
+}
+
+/// Print the result and give its exit code. A reader that closed the pipe loses the words, so
+/// that is an error too.
+fn finish(answer: Result<(String, i32), Problem>) -> i32 {
+    let (text, code) = match answer {
+        Ok(answer) => answer,
+        Err(problem) => {
+            let codex = session_variable(Program::Codex).is_some();
+            eprint!("{}", output::problem(&problem, codex.then(codex_program)));
+            return problem.exit;
+        }
+    };
+    let mut stdout = std::io::stdout().lock();
+    match stdout.write_all(text.as_bytes()).and(stdout.flush()) {
+        Ok(()) => code,
+        Err(error) => {
+            eprintln!("error output: Could not print the result: {error}.");
+            1
+        }
+    }
+}
+
+impl Place {
+    /// The options that the next command needs to reach the same server.
+    fn arguments(&self) -> Vec<String> {
+        let mut words = Vec::new();
+        if let Some(path) = &self.config {
+            words.extend(["--config".into(), path.display().to_string()]);
+        }
+        if let Some(port) = self.port {
+            words.extend(["--port".into(), port.to_string()]);
+        }
+        words
+    }
+}
+
+fn server(place: &Place) -> Result<Server, Problem> {
+    rc_troll_config::Config::load_with(place.config.as_deref(), place.port, &[])
+        .map(|config| Server::new(&config))
+        .map_err(|error| Problem::new("config", format!("{error}. Tell the user.")))
+}
+
+fn session_variable(program: Program) -> Option<String> {
+    let name = match program {
+        Program::Claude => "CLAUDE_CODE_SESSION_ID",
+        Program::Codex => "CODEX_THREAD_ID",
+    };
+    env::var(name).ok().filter(|id| !id.trim().is_empty())
+}
+
+/// The session that runs this command. One program can start the other, and then the
+/// environment names both. Only the caller knows which one it is.
+fn sender(
+    from: Option<Program>,
+    variable: &dyn Fn(Program) -> Option<String>,
+) -> Result<Option<String>, Problem> {
+    let (claude, codex) = (variable(Program::Claude), variable(Program::Codex));
+    match (from, claude, codex) {
+        (None, Some(_), Some(_)) => Err(Problem::usage(
+            "two_senders",
+            "The environment names a Claude Code session and a Codex session. Add `--from claude` or `--from codex` for the one you are.",
+        )),
+        (Some(Program::Claude), None, _) | (Some(Program::Codex), _, None) => Err(no_sender()),
+        (Some(Program::Claude), claude, _) => Ok(claude),
+        (Some(Program::Codex), _, codex) => Ok(codex),
+        (None, claude, codex) => Ok(claude.or(codex)),
+    }
+}
+
+fn no_sender() -> Problem {
+    Problem::new(
+        "no_sender",
+        "The environment does not name the session that asks. Run this command from a shell command of Claude Code or Codex.",
+    )
+}
+
+fn message(text: String) -> Result<String, Problem> {
+    if text != "-" {
+        return Ok(text);
+    }
+    let mut text = String::new();
+    std::io::stdin()
+        .take(MOST_INPUT + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| Problem::new("message", format!("Could not read the text: {error}.")))?;
+    if text.len() as u64 > MOST_INPUT {
+        return Err(Problem::new(
+            "too_large",
+            "The message is too long. Write it into a file and send the path.",
+        ));
+    }
+    Ok(text)
+}
+
+/// What a wait saw last.
+struct Watch {
+    answered: Instant,
+    words: String,
+    words_since: Instant,
+}
+
+impl Watch {
+    fn new(now: Instant) -> Self {
+        Self {
+            answered: now,
+            words: String::new(),
+            words_since: now,
+        }
+    }
+    /// Take one result in, and tell whether the caller must have it now.
+    fn ends(&mut self, pace: &Pace, result: &Result<Task, Problem>, now: Instant) -> bool {
+        let task = match result {
+            Ok(task) => task,
+            Err(problem) => {
+                return problem.cause == Cause::Refused
+                    || now - self.answered >= pace.without_server;
+            }
+        };
+        self.answered = now;
+        if task.words != self.words {
+            self.words.clone_from(&task.words);
+            self.words_since = now;
+        }
+        match task.state {
+            State::Sent => false,
+            State::Working => !self.words.is_empty() && now - self.words_since >= pace.same_words,
+            _ => true,
+        }
+    }
+}
+
+/// Look at a task until it ends, needs a person, or the time is over.
+fn wait(pace: &Pace, mut read: impl FnMut() -> Result<Task, Problem>) -> Result<Task, Problem> {
+    let started = Instant::now();
+    let mut watch = Watch::new(started);
+    loop {
+        let result = read();
+        let now = Instant::now();
+        if watch.ends(pace, &result, now) || now - started + pace.every > pace.at_most {
+            return result;
+        }
+        thread::sleep(pace.every);
+    }
+}
+
+/// The first `rc-troll` in PATH. Codex compares this path with the one it finds, so it must
+/// stay as it is, with no link resolved.
+fn codex_program() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |path: &PathBuf| {
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join("rc-troll"))
+        .find(runs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(state: State) -> Result<Task, Problem> {
+        Ok(Task {
+            id: "3f9a1c20".into(),
+            state,
+            ..Task::default()
+        })
+    }
+
+    fn lost() -> Result<Task, Problem> {
+        Err(Problem {
+            cause: Cause::NoServer,
+            ..Problem::new("server", "It does not run.")
+        })
+    }
+
+    fn says(words: &str) -> Result<Task, Problem> {
+        task(State::Working).map(|task| Task {
+            words: words.into(),
+            ..task
+        })
+    }
+
+    const FAST: Pace = Pace {
+        every: Duration::from_millis(5),
+        at_most: Duration::from_millis(1000),
+        without_server: Duration::from_millis(60),
+        same_words: Duration::from_millis(60),
+    };
+
+    /// Give the result for each look, counted from 1.
+    fn waited(
+        result: impl Fn(usize) -> Result<Task, Problem>,
+    ) -> (Result<Task, Problem>, usize, Duration) {
+        let started = Instant::now();
+        let mut looks = 0;
+        let result = wait(&FAST, || {
+            looks += 1;
+            result(looks)
+        });
+        (result, looks, started.elapsed())
+    }
+
+    #[test]
+    fn a_wait_ends_with_the_task_or_when_a_person_is_needed() {
+        for last in [
+            State::Done,
+            State::Held,
+            State::Waiting,
+            State::Failed,
+            State::Rejected,
+        ] {
+            let (result, looks, _) = waited(|look| match look {
+                1 => task(State::Sent),
+                2 => task(State::Working),
+                _ => task(last),
+            });
+            assert_eq!((result.unwrap().state, looks), (last, 3));
+        }
+    }
+
+    #[test]
+    fn a_wait_stops_at_its_limit_and_shows_the_last_state() {
+        let (result, looks, took) = waited(|_| task(State::Working));
+        assert_eq!(result.unwrap().state, State::Working);
+        assert!(looks > 2, "{looks}");
+        assert!(took >= FAST.at_most - 2 * FAST.every, "{took:?}");
+        assert!(PACE.at_most + PACE.every < Duration::from_secs(10 * 60));
+    }
+
+    /// A development server in the background can keep a turn open for hours.
+    #[test]
+    fn a_wait_gives_up_early_only_when_the_words_stay_the_same() {
+        let (result, _, took) = waited(|_| says("The server runs."));
+        assert_eq!(result.unwrap().words, "The server runs.");
+        assert!(
+            took >= FAST.same_words && took < FAST.at_most / 2,
+            "{took:?}"
+        );
+        let (_, _, took) = waited(|look| says(&format!("Step {look}")));
+        assert!(took >= FAST.at_most - 2 * FAST.every, "{took:?}");
+    }
+
+    #[test]
+    fn a_wait_survives_a_restart_of_the_server_but_not_a_refusal() {
+        let (result, looks, _) = waited(|look| match look {
+            1 | 5 => task(State::Working),
+            2..=6 => lost(),
+            _ => task(State::Done),
+        });
+        assert_eq!((result.unwrap().state, looks), (State::Done, 7));
+        let (result, _, took) = waited(|_| lost());
+        assert_eq!(result.unwrap_err().code, "server");
+        assert!(
+            took >= FAST.without_server && took < FAST.at_most / 2,
+            "{took:?}"
+        );
+        let (result, looks, _) = waited(|look| match look {
+            1 => task(State::Working),
+            _ => Err(Problem::new("not_found", "Unknown.")),
+        });
+        assert_eq!((result.unwrap_err().code.as_str(), looks), ("not_found", 2));
+    }
+
+    #[test]
+    fn the_sender_comes_from_the_environment_and_two_need_a_choice() {
+        use Program::{Claude, Codex};
+        let pick = |from, claude: Option<&str>, codex: Option<&str>| {
+            let variable = |program| match program {
+                Claude => claude.map(str::to_owned),
+                Codex => codex.map(str::to_owned),
+            };
+            sender(from, &variable).map_err(|problem| (problem.code, problem.exit))
+        };
+        let found = |id: &str| Ok(Some(id.to_owned()));
+        let refused = |code: &str, exit| Err((code.to_owned(), exit));
+        assert_eq!(pick(None, Some("a"), None), found("a"));
+        assert_eq!(pick(None, None, Some("b")), found("b"));
+        assert_eq!(pick(None, None, None), Ok(None));
+        assert_eq!(pick(None, Some("a"), Some("b")), refused("two_senders", 2));
+        assert_eq!(pick(Some(Claude), Some("a"), Some("b")), found("a"));
+        assert_eq!(pick(Some(Codex), Some("a"), Some("b")), found("b"));
+        assert_eq!(pick(Some(Codex), Some("a"), None), refused("no_sender", 1));
+        assert_eq!(pick(Some(Claude), None, Some("b")), refused("no_sender", 1));
+    }
+
+    #[test]
+    fn an_address_is_complete_or_wrong() {
+        let to = SessionAddress::read("Build Mac/5b77-x").unwrap();
+        assert_eq!(
+            (to.host.as_str(), to.session.as_str()),
+            ("Build Mac", "5b77-x")
+        );
+        for wrong in ["", "Local", "Local/", "/5b77", "Local/5b77/3f9a1c20"] {
+            assert!(SessionAddress::read(wrong).is_err(), "{wrong}");
+        }
+        let task = TaskAddress::read("Local/5b77/3f9a1c20").unwrap();
+        assert_eq!(
+            (task.to.session.as_str(), task.task.as_str()),
+            ("5b77", "3f9a1c20")
+        );
+        for wrong in [
+            "3f9a1c20",
+            "Local/3f9a1c20",
+            "Local/5b77/3F9A1C20",
+            "Local/5b77/3f9a",
+        ] {
+            assert!(TaskAddress::read(wrong).is_err(), "{wrong}");
+        }
+    }
+}

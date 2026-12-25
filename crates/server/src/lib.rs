@@ -1,6 +1,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 //! Remote Come Troll, standalone server.
 mod auth;
+pub use auth::private_file;
 mod config;
 mod connect;
 mod desktop;

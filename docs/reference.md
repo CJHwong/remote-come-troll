@@ -129,6 +129,7 @@ If the index is missing or unreadable, the hook still writes the event without a
 | `~/.local/state/rc-troll/bin/rc-troll stream` | The helper that streams this host's events and process status. |
 | `~/.local/state/rc-troll/hosts/<host>-<date>.jsonl` | Local events, one writer per file per day. |
 | `~/.local/state/rc-troll/remote/<host>/hosts/` | The receiver's cache of that remote host's events. |
+| `~/.local/state/rc-troll/agent.token` | The token of the commands `agents`, `ask` and `task`. It opens only the paths for agents, not the console. |
 | `~/.config/remote-come-troll/config.toml` | Shared settings, SSH aliases, and optional custom routes. |
 | `~/.config/rc-troll/routes.json` | Legacy navigation routes accepted by the migration command. |
 | `~/.local/state/rc-troll/state.json` | Private checkpoint with session state, log cursors, acknowledgements and dismissals. |
@@ -149,6 +150,9 @@ If the index is missing or unreadable, the hook still writes the event without a
 | `rc-troll setup --component repair --apply` | Repair the runtime, restart an installed sidebar and recover verified missing compatibility files. |
 | `rc-troll setup --component runtime\|claude\|codex\|tmux --apply` | Deploy one integration locally or with `--remote HOST`. Add `--migrate` to replace an old plugin. |
 | `rc-troll usage [--json] [ollama\|codex\|claude]` | Read plan usage on this machine: the 5-hour and weekly meters of each tool. The Claude read takes about 10 seconds and uses no tokens. It reads the profile the terminal uses, while the app always reads the default profile. Settings, Integrations, Plan usage saves the tracked tools to `usage.providers`. The web console shows them under the session list. To add an ssh machine with its own account, name it in `usage.machines`, for example `machines = ["avery"]` under `[usage]`. |
+| `rc-troll agents` | List the other agent sessions, one per line. See [Messages between agents](#messages-between-agents). |
+| `rc-troll ask HOST/SESSION 'TEXT'` | Send a message from this agent session to another one. `-` reads the text from standard input. |
+| `rc-troll task HOST/SESSION/TASK [--wait]` | Show what became of a message, and the reply. `--wait` returns when the task ends or needs a person, or after 9 minutes. |
 | `rc-troll run-end SESSION_ID` | Mark a completed orchestrated run. |
 | `python3 scripts/merge-stores.py --verify` | Check retained local events when both old and new stores exist. |
 | `target/release/rc-troll-tmux install` | Prints the terminal installation plan without writes. |
@@ -165,6 +169,45 @@ The shared socket and its locks use a private temporary directory.
 See the [terminal files reference](../crates/tmux/docs/reference.md#files-and-environment) for that exception and the deployment flags.
 
 Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md).
+
+## Messages between agents
+
+[Let agents ask each other](guides.md#let-agents-ask-each-other) explains how to turn this on. The setting is `enabled` under `[agent_messages]`, and it is `false` by default. The commands talk to the running server on this Mac. `--config` and `--port` select another server, as for `rc-troll doctor`.
+
+`rc-troll agents` prints one line per session, with tabs between the columns: address, state, agent, title and folder. The address is `HOST/SESSION`, with `Local` for this Mac. The session that runs the command is not in the list. The states are `idle`, `busy`, `waiting` (for its user), `offline` and `unknown`.
+
+`rc-troll ask` prints the address of the task and its state. The second line is the next command, unless the task has ended. `rc-troll task` prints the state. Both print the words after an empty line.
+
+| State of a task | Means |
+|---|---|
+| `held` | It waits until you release or drop it. |
+| `sent` | It is in the pane, and the agent has not taken it yet. |
+| `working` | The agent works on it. The words are what it said so far. |
+| `waiting` | The agent waits for its user. |
+| `done` | The words are the reply. |
+| `failed` | The code in parentheses says why: `unconfirmed`, `draft_only`, `interrupted`, `api`, `no_answer`, `closed` or `expired`. |
+| `rejected` | You dropped the held message (`hold_dropped`), or 30 minutes went by (`hold_expired`). |
+
+`(mixed)` after the state means that another message went into the same turn, so the reply may answer that one too. `(truncated)` means that the reply was too long and its end is missing.
+
+| Exit code | Means |
+|---|---|
+| 0 | The list is there, the message is sent, or the reply is there |
+| 1 | An error, or the task failed or was rejected |
+| 2 | Wrong usage |
+| 3 | `rc-troll task` only: not finished |
+| 4 | A person must act: `held` or `waiting` |
+
+An error is one line on standard error: `error CODE: sentence`. A Codex sandbox adds the two lines for its rules.
+
+`--wait` looks every 3 seconds and also returns in these cases:
+
+- The agent said something, its background work goes on, and its words did not change for 2 minutes. The exit code is 3.
+- The server did not answer for 60 seconds.
+
+The sender is the session in `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. If both are set, `--from claude` or `--from codex` picks one.
+
+The server keeps 64 tasks at most, in memory only. It forgets an open task after 2 hours, a held one after 30 minutes and a finished one after 1 hour.
 
 ## Remote routes
 
