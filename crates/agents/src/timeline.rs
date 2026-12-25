@@ -4,7 +4,7 @@ use crate::{
     question::{public, read_open},
     tools,
 };
-use rc_troll_core::l1_entities::{question::Open, turns::Turns};
+use rc_troll_core::l1_entities::{envelope::Envelope, question::Open, turns::Turns};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -135,6 +135,10 @@ pub struct Timeline {
     /// The question the agent waits on. Its result, or a new message, closes it.
     pub question: Option<Open>,
     pub turns: Turns,
+    /// The id and the text so far of the reply that the newest records belong to.
+    pub(crate) reply: (String, String),
+    /// The id of the turn that took the newest message, for an agent that names its turns.
+    pub(crate) turn: String,
     /// When the transcript last grew.
     grew: Instant,
     pub(crate) stamp: i64,
@@ -157,6 +161,8 @@ impl Timeline {
             pending_bash: None,
             question: None,
             turns: Turns::default(),
+            reply: Default::default(),
+            turn: String::new(),
             grew: Instant::now(),
             stamp: 0,
         }
@@ -283,6 +289,21 @@ impl Timeline {
         self.messages.push_back(json!({"seq":seq,"role":role,"kind":kind,"text":text,"ts":ts.as_str(),"updatedAt":self.stamp}));
         self.messages.back_mut().expect("just appended")
     }
+    /// Add a message to the agent. One from another agent names its sender beside the text.
+    pub(crate) fn user_text(&mut self, text: &str, ts: &Value) -> &mut Value {
+        let Some((from, text)) = Envelope::open(text) else {
+            return self.emit("user", "text", text, ts);
+        };
+        let message = self.emit("user", "text", text, ts);
+        message["from"] = json!({
+            "title": from.title,
+            "agent": from.agent,
+            "host": from.host,
+            "step": from.step,
+            "task": from.task.as_str(),
+        });
+        message
+    }
     pub(crate) fn tool(&mut self, id: &str, name: &str, input: &Value, ts: &Value) {
         if let Some(open) = read_open(id, name, input) {
             self.question = Some(open);
@@ -402,7 +423,7 @@ impl Timeline {
         }
         // An interrupted question gets no result. The next message shows it is over.
         self.question = None;
-        let msg = self.emit("user", "text", text, ts);
+        let msg = self.user_text(text, ts);
         if !urls.is_empty() {
             msg["images"] = json!(urls);
         }
@@ -450,6 +471,7 @@ mod tests {
         claude::{clean_user_text, unwrap_pasted_content},
         find,
     };
+    use rc_troll_core::l1_entities::envelope::{Envelope, TaskId};
     use serde_json::json;
 
     #[test]
@@ -525,6 +547,72 @@ mod tests {
             assert_eq!(timeline.snapshot(0, 0)["question"]["id"], "q1");
             timeline.feed(format!("{next}\n").as_bytes(), 0);
             assert_eq!(timeline.question.is_some(), open, "after {next}");
+        }
+    }
+
+    fn codex_user(text: &str) -> String {
+        let content = json!([{"type":"input_text","text":text}]);
+        let payload = json!({"type":"message","role":"user","content":content});
+        format!(
+            "{}\n",
+            json!({"type":"response_item","timestamp":"t","payload":payload})
+        )
+    }
+    fn enqueue(text: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"type":"queue-operation","operation":"enqueue","content":text,"timestamp":"t"})
+        )
+    }
+
+    #[test]
+    fn a_message_from_an_agent_names_its_sender_and_never_the_session() {
+        let envelope = Envelope {
+            task: TaskId::from_number(7),
+            step: 2,
+            title: "Fix login".into(),
+            agent: "codex".into(),
+            host: "Local".into(),
+        };
+        let text = envelope.seal("Which port?\n\nThe old one is 80.");
+        let from =
+            json!({"title":"Fix login","agent":"codex","host":"Local","step":2,"task":"00000007"});
+        let image = json!({"type":"attachment","timestamp":"t","attachment":{"type":"queued_command","prompt":[
+            {"type":"text","text":text},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}});
+        for (agent, records) in [
+            ("claude", user(&text)),
+            ("codex", codex_user(&text)),
+            // The page shows a message while it waits, and only once.
+            ("claude", enqueue(&text)),
+            ("claude", enqueue(&text) + &user(&text)),
+            ("claude", format!("{image}\n")),
+        ] {
+            let mut timeline = Timeline::new(find(agent).unwrap(), String::new());
+            timeline.feed(records.as_bytes(), 0);
+            let shown = timeline.snapshot(0, 0);
+            let messages = shown["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 1, "{records}");
+            assert_eq!(messages[0]["text"], "Which port?\n\nThe old one is 80.");
+            assert_eq!(messages[0]["from"], from);
+            assert_eq!(shown["title"], "");
+        }
+    }
+
+    #[test]
+    fn every_other_message_stays_as_it_is() {
+        let quoted = "See this: [rc-troll 00000007, step 1 of 4: from agent session";
+        for text in ["  Hello\n\n there ", quoted, "[rc-troll 00000007] Hello"] {
+            for (agent, record) in [
+                ("claude", user(text)),
+                ("claude", enqueue(text)),
+                ("codex", codex_user(text)),
+            ] {
+                let mut timeline = Timeline::new(find(agent).unwrap(), String::new());
+                timeline.feed(record.as_bytes(), 0);
+                let stamp = timeline.messages[0]["updatedAt"].clone();
+                let message = json!({"seq":1,"role":"user","kind":"text","text":text,"ts":"t","updatedAt":stamp});
+                assert_eq!(timeline.messages[0].to_string(), message.to_string());
+            }
         }
     }
 
