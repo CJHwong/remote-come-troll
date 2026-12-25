@@ -477,13 +477,16 @@ async (page) => {
       const found = {};
       const signs = "─│╭█▌░\u{1fb39}\u{1fb0e}⠋❯●⎿⏺⏵↵⇣✻✔\uf115\uf1c5\ue74e\uf489\ue609\ue0b0\ue0a0\u{f0544}";
       for (const sign of signs) found[sign] = (await measure(sign)) / cell;
-      const wide = (await measure("名稱", '<span class="wide">名稱</span>')) / cell;
+      // A machine without a Chinese typeface draws narrow boxes, which say nothing.
+      const chinese = Math.abs((await measure("名稱")) / parseFloat(getComputedStyle(screen).fontSize) - 2) < 0.05;
+      const wide = chinese ? (await measure("名稱", '<span class="wide">名稱</span>')) / cell : null;
       screen.remove();
       return { wrong: Object.entries(found).filter(([, cells]) => Math.abs(cells - 1) > 0.02), wide };
     });
     expect(!widths.wrong.length, `these signs do not fill one cell: ${JSON.stringify(widths.wrong)}`);
-    expect(Math.abs(widths.wide - 4) < 0.1, `two wide characters take ${widths.wide} cells`);
+    expect(widths.wide === null || Math.abs(widths.wide - 4) < 0.1, `two wide characters take ${widths.wide} cells`);
     await close();
+    return widths.wide;
   }
 
   // The side panel must move for each change, and end with nothing left over.
@@ -597,7 +600,7 @@ async (page) => {
   await checkAnswers();
   await checkKeys();
   await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant()]);
-  await Promise.all([checkGlide(), checkCells()]);
+  const [, wide] = await Promise.all([checkGlide(), checkCells()]);
   const found = [];
   for (const scheme of ["light", "dark"]) {
     found.push(...(await Promise.all([
@@ -607,5 +610,5 @@ async (page) => {
     ])).flat());
   }
   expect(!found.length, `${found.length} layout problems:\n${found.join("\n")}`);
-  return "Console checks passed.";
+  return `Console checks passed.${wide === null ? " Skipped the width of Chinese text: no typeface has it here." : ""}`;
 }
