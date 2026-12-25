@@ -10,6 +10,7 @@ boundaries, the credentials, and the limits the code enforces.
 | --- | --- | --- |
 | Desktop owner | Read and type in every session, start and stop remote access, pair and revoke phones | The owner token in a 0600 file in the private state directory |
 | Enrolled phone | Read and type in every session | A device token issued at pairing, stored in the phone's secure storage |
+| Agent on this Mac | List the sessions, send them messages and read the replies. Only while the owner has messages between agents turned on | The agent token in a 0600 file in the private state directory |
 | Unknown Iroh peer | Nothing | It is not in the pipe allowlist and has no valid pairing code |
 | Unknown local application | Nothing on the HTTP API | It has no cookie and no token |
 | Unrelated website | Nothing | Host, Origin and Fetch Metadata checks, and no CORS response |
@@ -26,6 +27,7 @@ The server creates these files under `~/.local/state/rc-troll/`:
 | File | Mode | Purpose |
 | --- | --- | --- |
 | `owner.token` | 0600 | The desktop owner's 32 byte token |
+| `agent.token` | 0600 | The 32 byte token for messages between agents. It opens `/api/a2a/` and nothing else |
 | `trust.json` | 0600 | One token hash per enrolled device key, and the revoked device keys. Written atomically as one file |
 | `connect-allow.txt` | 0600 | The effective pipe allowlist, derived from `trust.json` and `[connect] allow` |
 
@@ -153,7 +155,9 @@ Enrolled device keys stay enrolled; they need the new ticket.
 ## Request policy
 
 Every `/api/` route except `/api/health` and `POST /api/auth` requires a
-session cookie or a bearer token. The check fails closed.
+session cookie or a bearer token. The check fails closed. The paths under
+`/api/a2a/` have a check of their own. See [Messages between
+agents](#messages-between-agents).
 
 `POST /api/auth/launch` returns a new launch code to a caller with the owner
 token. The desktop app uses it to open the console of a server it did not start,
@@ -196,6 +200,40 @@ the identity, or revoke a device.
 The multipart attachment route also requires the `X-RC-Troll-Attachments: 1`
 header, which a third-party HTML form cannot set. SSE uses the same session
 cookie; EventSource sends it on the same origin.
+
+## Messages between agents
+
+An agent in a terminal can send a message to another session through `/api/a2a/`.
+This is off by default. While `[agent_messages] enabled` is false, each of these
+paths answers 403, and no message goes out. The server reads the switch on each
+request.
+
+Only `agent.token` opens these paths. The owner token, a phone token and a session
+cookie get 401 there. The agent token gets 401 on every other protected route, and
+`POST /api/auth` gives it no session. The clients are commands and not pages, so the server
+refuses each request with an `Origin` header. It also refuses a foreign Host, a
+forwarded header and a duplicate security header.
+
+The server holds a message for the user when the receiver may do more without a
+question than the sender, or when one of the two modes is unknown. Only the owner or
+a paired phone can release or drop it. The first line of each message says that it
+comes from an agent and approves nothing.
+
+The audit log gets one line for each message, release and drop. The line has the two
+sessions, the decision and the code, never the text.
+
+The agent token limits a mistake or a leak of this one file. It is no wall against a
+hostile agent:
+
+- An agent without a sandbox runs as the same user. It can read `owner.token`, type
+  into tmux itself, or change the settings file.
+- The sender names itself. A program with the token can give the id of any live
+  session, and the message then has the name and the rights of that session.
+- Each holder of the token can read the tasks and the replies of all agents.
+- The first line is a text. The receiving model can still follow a bad request.
+
+Tasks live in memory only. A restart of the server forgets them, also the held ones.
+Delete `agent.token` and restart the server to issue a new one.
 
 ## Terminal targets
 

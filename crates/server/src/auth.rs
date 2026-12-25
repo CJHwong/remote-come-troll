@@ -34,7 +34,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
-use crate::web::App;
+use crate::{a2a::sign_in, web::App};
 
 pub(crate) const COOKIE: &str = "rc_troll_session";
 const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
@@ -45,6 +45,8 @@ const SESSIONS_PER_DEVICE: usize = 8;
 const SESSIONS_TOTAL: usize = 256;
 const BOOTSTRAP_WINDOW: Duration = Duration::from_secs(60);
 const BOOTSTRAP_ATTEMPTS: u32 = 20;
+/// The longest time for one request that is not made to wait.
+pub(crate) const REQUEST_LIMIT: Duration = Duration::from_secs(120);
 const AUDIT_LIMIT: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -282,6 +284,8 @@ struct Attempts {
 
 pub struct Trust {
     owner: String,
+    /// Opens only the paths for agents. It names no role, so nothing else accepts it.
+    agent: String,
     /// One-time owner codes the native app puts in the panel fragment. They
     /// expire and are removed on use, so a command line briefly visible in
     /// `ps` is not the long-lived owner token.
@@ -420,37 +424,42 @@ fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Load a token from the state directory, or create it. Only this user can read the file.
+fn private_token(state_dir: &Path, name: &str) -> Result<String, String> {
+    let path = state_dir.join(name);
+    let named = |e: io::Error| format!("{}: {e}", path.display());
+    match private_file(&path).map(|token| token.trim().to_owned()) {
+        Ok(token) if valid_key(&token) => return Ok(token),
+        Ok(_) => return Err(format!("{name} is invalid; remove it to issue a new one")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(named(e)),
+    }
+    let token = random_hex(32);
+    let created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .and_then(|mut file| {
+            file.write_all(token.as_bytes())?;
+            file.write_all(b"\n")?;
+            file.sync_all()
+        });
+    match created {
+        Ok(()) => Ok(token),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Ok(private_file(&path).map_err(named)?.trim().to_owned())
+        }
+        Err(e) => Err(named(e)),
+    }
+}
+
 impl Trust {
-    /// Create or load the owner token, enrolled devices and revocation list.
+    /// Create or load the owner and agent tokens, enrolled devices and revocation list.
     pub fn open(state_dir: &Path) -> Result<Self, String> {
         private_dir(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
-        let owner_path = state_dir.join("owner.token");
-        let owner = match private_file(&owner_path).map(|token| token.trim().to_owned()) {
-            Ok(token) if valid_key(&token) => token,
-            Ok(_) => return Err("owner.token is invalid; remove it to issue a new one".into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let token = random_hex(32);
-                let result = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&owner_path)
-                    .and_then(|mut file| {
-                        file.write_all(token.as_bytes())?;
-                        file.write_all(b"\n")?;
-                        file.sync_all()
-                    });
-                match result {
-                    Ok(()) => token,
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => private_file(&owner_path)
-                        .map_err(|e| format!("{}: {e}", owner_path.display()))?
-                        .trim()
-                        .to_owned(),
-                    Err(e) => return Err(format!("{}: {e}", owner_path.display())),
-                }
-            }
-            Err(e) => return Err(format!("{}: {e}", owner_path.display())),
-        };
+        let owner = private_token(state_dir, "owner.token")?;
+        let agent = private_token(state_dir, "agent.token")?;
         let ledger = Ledger::load(state_dir)?;
         let audit_path = state_dir.join("logs").join("audit.log");
         if let Some(parent) = audit_path.parent() {
@@ -465,6 +474,7 @@ impl Trust {
         let bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
         Ok(Self {
             owner,
+            agent,
             bootstrap: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::channel(0).0,
@@ -489,6 +499,17 @@ impl Trust {
     #[cfg(test)]
     pub fn owner_fragment(&self) -> &str {
         &self.owner
+    }
+
+    /// The agent token, for tests that sign in with it.
+    #[cfg(test)]
+    pub fn agent_token(&self) -> &str {
+        &self.agent
+    }
+
+    /// Whether this is the token for the paths of agents.
+    pub(crate) fn holds_agent(&self, token: &str) -> bool {
+        same(token, &self.agent)
     }
 
     /// A single-use owner code for one panel launch. It expires after a minute
@@ -844,7 +865,7 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         })
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -862,14 +883,8 @@ fn host_is_loopback(headers: &HeaderMap) -> bool {
     matches!(authority.host(), "127.0.0.1" | "localhost" | "[::1]")
 }
 
-/// Reject requests a browser would not make to this service. Authentication
-/// still decides access; this policy only removes cross-origin and rebinding
-/// paths before a credential is considered.
-fn request_policy(
-    headers: &HeaderMap,
-    method: &Method,
-    secure: bool,
-) -> std::result::Result<(), &'static str> {
+/// Reject a request that came through a proxy, or that names another server.
+pub(crate) fn direct_request(headers: &HeaderMap) -> std::result::Result<(), &'static str> {
     for name in [
         "forwarded",
         "x-forwarded-for",
@@ -893,6 +908,18 @@ fn request_policy(
     if !host_is_loopback(headers) {
         return Err("unexpected host");
     }
+    Ok(())
+}
+
+/// Reject requests a browser would not make to this service. Authentication
+/// still decides access; this policy only removes cross-origin and rebinding
+/// paths before a credential is considered.
+fn request_policy(
+    headers: &HeaderMap,
+    method: &Method,
+    secure: bool,
+) -> std::result::Result<(), &'static str> {
+    direct_request(headers)?;
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -1024,6 +1051,9 @@ pub(crate) async fn guard(
     if !path.starts_with("/api/") || public(&path) {
         return next.run(request).await;
     }
+    if sign_in::covers(&path) {
+        return sign_in::guard(&a, request, next).await;
+    }
     let method = request.method().clone();
     let headers = request.headers().clone();
     let secure = matches!(
@@ -1089,7 +1119,7 @@ pub(crate) async fn guard(
     if path == "/api/events" {
         next.run(request).await
     } else {
-        match tokio::time::timeout(Duration::from_secs(120), next.run(request)).await {
+        match tokio::time::timeout(REQUEST_LIMIT, next.run(request)).await {
             Ok(response) => response,
             Err(_) => {
                 crate::error::ApiError::new(504, "timeout", "The request took too long. Try again.")
@@ -1123,6 +1153,27 @@ mod tests {
         assert_eq!(first.owner_fragment().len(), 64);
         let second = Trust::open(dir.path()).unwrap();
         assert_eq!(first.owner_fragment(), second.owner_fragment());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Trust::open(dir.path()).is_err());
+    }
+
+    #[test]
+    fn the_agent_token_is_private_stable_and_not_the_owner_token() {
+        let (dir, first) = trust();
+        let path = dir.path().join("agent.token");
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(first.agent_token().len(), 64);
+        assert_ne!(first.agent_token(), first.owner_fragment());
+        let second = Trust::open(dir.path()).unwrap();
+        assert_eq!(first.agent_token(), second.agent_token());
+        assert!(second.holds_agent(first.agent_token()));
+        for wrong in ["", second.owner_fragment(), &first.agent_token()[1..]] {
+            assert!(!second.holds_agent(wrong));
+        }
+        // No role comes with it.
+        assert!(!second.holds(first.agent_token()));
+        assert!(second.bearer_identity(first.agent_token()).is_none());
+        assert!(second.authenticate(first.agent_token()).is_none());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(Trust::open(dir.path()).is_err());
     }

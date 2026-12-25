@@ -171,6 +171,7 @@ impl Desktop {
             streams: self.streams.clone(),
             ticks,
             usage: self.usage.clone(),
+            tasks: Default::default(),
         });
         let (shutdown, rx) = oneshot::channel();
         let owner = app.clone();
