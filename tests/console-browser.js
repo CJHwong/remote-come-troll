@@ -27,10 +27,13 @@ async (page) => {
   }
   const row = (tab, id) => tab.locator(`.thread[data-session="${id}"]`);
   const title = (tab) => tab.locator(".dock-head span").textContent();
+  // The button knows at once. A list that closes stays visible until its motion ends.
+  async function showList(tab) {
+    const button = tab.locator("#menu-btn");
+    if ((await button.getAttribute("aria-expanded")) === "false") await button.click();
+  }
   async function choose(tab, id) {
-    if (!(await row(tab, id).isVisible())) {
-      await tab.locator("#menu-btn").click();
-    }
+    await showList(tab);
     await row(tab, id).click();
     await tab.locator(".main:not(.is-loading)").waitFor();
     await tab.waitForTimeout(450);
@@ -677,7 +680,7 @@ async (page) => {
       const problems = await tab.evaluate(inspect, touch);
       found.push(...problems.map((problem) => `${viewport.width} ${scheme} ${view}: ${problem}`));
     };
-    if (!(await tab.locator(".sidebar").isVisible())) await tab.locator("#menu-btn").click();
+    await showList(tab);
     await look("list");
     await choose(tab, "needle");
     await look("conversation");
