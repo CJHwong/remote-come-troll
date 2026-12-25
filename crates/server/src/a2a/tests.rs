@@ -83,6 +83,14 @@ impl Entry {
         ];
         self.call(method, uri, &headers, body).await
     }
+    fn switch(&self, enabled: bool) {
+        self.app.runtime.send_modify(|runtime| {
+            let mut config = runtime.config.clone();
+            config.agent_messages.enabled = enabled;
+            let discovery = runtime.discovery.reconfigured(&config);
+            *runtime = Arc::new(crate::web::Runtime { config, discovery });
+        });
+    }
     fn audit(&self) -> String {
         std::fs::read_to_string(self.folder.path().join("logs/audit.log")).unwrap()
     }
@@ -242,12 +250,7 @@ async fn the_switch_closes_every_route_and_counts_at_once() {
     }
     assert!(!entry.audit().contains("agents."), "a use case ran");
 
-    entry.app.runtime.send_modify(|runtime| {
-        let mut config = runtime.config.clone();
-        config.agent_messages.enabled = true;
-        let discovery = runtime.discovery.reconfigured(&config);
-        *runtime = Arc::new(crate::web::Runtime { config, discovery });
-    });
+    entry.switch(true);
     assert_eq!(entry.ask("GET", "/api/a2a/agents", "").await.0, 200);
 }
 
@@ -341,7 +344,7 @@ async fn a_waiting_send_ends_in_time_with_the_newest_known_task() {
         let start = Instant::now();
         let first = task(state);
         let last = follow(&entry.app, first.clone(), &to, start + PATIENCE).await;
-        assert_eq!(last, first);
+        assert_eq!(last.unwrap(), first);
         let time = start.elapsed();
         let expected = if waits { 100..=110 } else { 0..=0 };
         assert!(
@@ -350,6 +353,25 @@ async fn a_waiting_send_ends_in_time_with_the_newest_known_task() {
             first.state
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_send_ends_when_the_owner_turns_the_messages_off() {
+    use crate::terminal::messages::tests::task;
+    let entry = entry(true).await;
+    let to = Place {
+        host: "Local".into(),
+        session: "s-22".into(),
+    };
+    let start = Instant::now();
+    let wait = follow(&entry.app, task(Progress::Sent), &to, start + PATIENCE);
+    let turn_off = async {
+        tokio::time::sleep(PAUSE * 3).await;
+        entry.switch(false);
+    };
+    let (last, ()) = tokio::join!(wait, turn_off);
+    assert_eq!(last.unwrap_err().code, "off");
+    assert!(start.elapsed() <= PAUSE * 4, "{:?}", start.elapsed());
 }
 
 #[tokio::test]

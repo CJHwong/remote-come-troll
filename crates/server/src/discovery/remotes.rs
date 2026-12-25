@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -32,6 +32,21 @@ struct State {
     failures: u32,
     running: bool,
     loaded: bool,
+}
+/// A refresh is under way. A caller can stop to wait for it at any time, and the next one
+/// must not think that it still runs.
+struct Running<'a>(&'a Mutex<State>);
+impl<'a> Running<'a> {
+    fn start(state: &'a Mutex<State>) -> Self {
+        state.lock().unwrap().running = true;
+        Self(state)
+    }
+}
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let state = self.0.lock();
+        state.unwrap_or_else(PoisonError::into_inner).running = false;
+    }
 }
 #[derive(Default)]
 struct Probe {
@@ -112,10 +127,14 @@ impl Remote {
     }
     async fn refresh(&self) {
         let mut probe = self.probe.lock().await;
-        self.state.lock().unwrap().running = true;
+        let running = Running::start(&self.state);
         let result = self.discover(&mut probe).await;
+        self.keep(result);
+        drop(running);
+        self.changes.send_replace(());
+    }
+    fn keep(&self, result: Result<Vec<Session>, String>) {
         let mut state = self.state.lock().unwrap();
-        state.running = false;
         let delay = match result {
             Ok(rows) => {
                 state.rows = rows;
@@ -131,8 +150,6 @@ impl Remote {
             }
         };
         state.next = Some(Instant::now() + delay);
-        drop(state);
-        self.changes.send_replace(());
     }
     pub async fn fresh_events(&self) -> Result<Events, String> {
         // Read from the source on a send. A synchronized cache can lag the selected process.
@@ -315,8 +332,37 @@ done
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::Discovery;
+    use crate::discovery::{Discovery, Lookup, Scope};
     use std::{fs, io::Write};
+
+    #[test]
+    fn a_refresh_that_is_cut_off_does_not_look_as_if_it_still_runs() {
+        let state = Mutex::new(State::default());
+        let running = Running::start(&state);
+        assert!(state.lock().unwrap().running);
+        drop(running);
+        assert!(!state.lock().unwrap().running);
+    }
+
+    /// Two agents on this machine must not wait for a computer that sleeps.
+    #[tokio::test]
+    async fn a_look_at_one_machine_does_not_wait_for_another_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.agents.state_dir = temp.path().into();
+        config.remote.push(RemoteConfig {
+            name: "office".into(),
+            ssh: "unused".into(),
+            ..Default::default()
+        });
+        let discovery = Discovery::new(config);
+        discovery.remotes[0].seed(vec![]);
+        // This look at the other machine never ends.
+        let _asleep = discovery.remotes[0].probe.lock().await;
+        let look = discovery.look_now("x", "Local", Scope::Agents);
+        let found = tokio::time::timeout(Duration::from_secs(30), look).await;
+        assert!(!matches!(found.expect("it waited"), Ok(Lookup::Found(_))));
+    }
 
     #[tokio::test]
     async fn offline_console_keeps_the_last_verified_remote_pane() {
@@ -349,7 +395,8 @@ mod tests {
         assert_eq!(rows[0].pane_id, "%42");
         // The server lookup used by terminal and file routes keeps the same
         // offline marker; cached rows are readable but not live targets.
-        let crate::discovery::Lookup::Found(found) = discovery.lookup("cached", None, false).await
+        let crate::discovery::Lookup::Found(found) =
+            discovery.lookup("cached", None, Scope::Tmux).await
         else {
             panic!("the cached row is not listed");
         };
@@ -417,7 +464,7 @@ mod tests {
         writeln!(log, "{}", record(107, "SessionEnd")).unwrap();
         assert!(view().await.unwrap().is_empty());
         assert!(matches!(
-            discovery.lookup("abc", None, false).await,
+            discovery.lookup("abc", None, Scope::Tmux).await,
             crate::discovery::Lookup::Missing
         ));
         let state = remote.state.lock().unwrap();

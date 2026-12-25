@@ -3,7 +3,7 @@
 use super::{Gateways, safety};
 use crate::{
     auth::Context,
-    discovery::Session,
+    discovery::{Scope, Session},
     web::{App, Runtime},
 };
 use rc_troll_core::{
@@ -49,6 +49,7 @@ fn gateways(runtime: &Runtime) -> Gateways<'_> {
     Gateways {
         config: &runtime.config,
         discovery: &runtime.discovery,
+        scope: Scope::Agents,
     }
 }
 
@@ -114,6 +115,11 @@ pub async fn ask(app: &Arc<App>, question: Question) -> Result<Task, Failure> {
         let Place { host, session } = &question.to;
         let detail = format!("{outcome} from={} to={host}/{session}", question.sender);
         app.trust.audit("agent", "agents.ask", decision, &detail);
+        if decision == "hold"
+            && let Err(error) = runtime.discovery.show(host, session)
+        {
+            tracing::warn!(%error, "could not bring back the row of a held message");
+        }
         result
     })
     .await
@@ -128,13 +134,17 @@ fn record(
     result: &Result<Task, Failure>,
 ) {
     let (decision, outcome) = verdict(result);
-    // A refused task has no id in the outcome.
-    let task = if result.is_err() {
-        format!(" task={}", id.as_str())
-    } else {
-        String::new()
+    // A refused task has no id in the outcome, and nobody may know its sender.
+    let (task, sender) = match result {
+        Ok(task) => (String::new(), Some(task.from.session.clone())),
+        Err(_) => {
+            let known = app.tasks.find(&to.host, &to.session, id);
+            let sender = known.map(|task| task.from.session);
+            (format!(" task={}", id.as_str()), sender)
+        }
     };
-    let detail = format!("{outcome}{task} to={}/{}", to.host, to.session);
+    let from = sender.map_or_else(String::new, |sender| format!(" from={sender}"));
+    let detail = format!("{outcome}{task}{from} to={}/{}", to.host, to.session);
     app.trust.record(who, action, decision, &detail);
 }
 
@@ -217,6 +227,41 @@ pub(crate) mod tests {
         let left = tokio::time::timeout(Duration::from_secs(1), work).await;
         assert!(left.is_err());
         finished.await.expect("the work was cut");
+    }
+
+    /// The log must tell whose message the user let go or threw away.
+    #[tokio::test]
+    async fn a_decision_is_in_the_log_with_its_sender() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.agents.state_dir = folder.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(folder.path()).unwrap());
+        let discovery = crate::Discovery::new(config.clone());
+        let app = crate::web::tests::test_app(&config, discovery, trust);
+        let (to, id) = (
+            Place {
+                host: "Local".into(),
+                session: "s-22".into(),
+            },
+            TaskId::from_number(7),
+        );
+        let owner = Context {
+            role: crate::auth::Role::Owner,
+            request_id: 7,
+            device: None,
+        };
+        let done = Ok(task(State::Sent));
+        record(&app, owner, "agents.release", &to, &id, &done);
+        let unknown = Err(Failure::new(Kind::Missing, "not_found", "secret words"));
+        record(&app, owner, "agents.drop", &to, &id, &unknown);
+        let log = std::fs::read_to_string(folder.path().join("logs/audit.log")).unwrap();
+        for line in [
+            "code=ok task=00000007 from=s-11 to=Local/s-22",
+            "code=not_found task=00000007 to=Local/s-22",
+        ] {
+            assert!(log.contains(line), "{line} is not in {log}");
+        }
+        assert!(!log.contains("secret words"));
     }
 
     #[tokio::test]

@@ -188,6 +188,11 @@ impl Memory {
             positions.insert(key.into(), p.clone());
         }
     }
+
+    pub fn show(&mut self, key: &str) {
+        self.dismissed.remove(key);
+        self.dismissed_positions.remove(key);
+    }
 }
 
 pub enum Action {
@@ -196,6 +201,8 @@ pub enum Action {
     Connection(String, String),
     Ack(String, i64, Option<Position>),
     Dismiss(String, i64, Option<Position>),
+    /// Something waits for the user in this session, so its hidden row comes back.
+    Show(String),
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -229,6 +236,8 @@ pub struct Visible<'a> {
     pub live: Option<&'a LiveRow>,
     pub connection: Option<&'a String>,
     pub ack: bool,
+    /// The user does not want to see it now.
+    pub hidden: bool,
 }
 
 impl Store {
@@ -325,10 +334,18 @@ impl Store {
             }
             Action::Ack(key, at, pos) => self.memory.mark(&key, at, pos.as_ref(), false),
             Action::Dismiss(key, at, pos) => self.memory.mark(&key, at, pos.as_ref(), true),
+            Action::Show(key) => self.memory.show(&key),
         }
     }
 
     pub fn visible(&self, now: i64) -> Vec<Visible<'_>> {
+        let mut rows = self.known(now);
+        rows.retain(|row| !row.hidden);
+        rows
+    }
+
+    /// The visible rows and the ones that the user hid.
+    pub fn known(&self, now: i64) -> Vec<Visible<'_>> {
         let mut rows = Vec::new();
         for (key, session) in &self.sessions {
             let Some((host, id)) = key.split_once('/') else {
@@ -358,9 +375,6 @@ impl Store {
                 }
                 self.memory.covered(key, session, dismiss)
             };
-            if covered(true) {
-                continue;
-            }
             rows.push(Visible {
                 host,
                 id,
@@ -368,6 +382,7 @@ impl Store {
                 live,
                 connection: self.connections.get(host),
                 ack: covered(false),
+                hidden: covered(true),
             });
         }
         rows

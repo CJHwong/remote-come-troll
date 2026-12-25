@@ -1,12 +1,13 @@
 //! The messages between agents that nobody forgot yet. They live in memory only, so a restart
 //! forgets them.
+use super::boundaries::Session;
 use crate::l1_entities::{
     envelope::TaskId,
     failure::{Failure, Kind},
-    task::{Address, State, Task},
+    task::{Address, Party, State, Task},
 };
 use std::{
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -18,17 +19,23 @@ const OPEN: Duration = Duration::from_secs(2 * 60 * 60);
 /// A sender that was interrupted can still fetch its answer in this time.
 const FINISHED: Duration = Duration::from_secs(60 * 60);
 
-struct Entry {
+struct Entry<Row> {
     task: Task,
     /// Chosen by the sender. The same id again means the same message.
     request: String,
+    /// The receiver as somebody saw it last. Its transcript outlives the session.
+    receiver: Option<Arc<Session<Row>>>,
 }
 
-/// Newest last.
-#[derive(Default)]
-pub struct Tasks(Mutex<Vec<Entry>>);
+/// Newest last. `Row` is what the server knows about a session.
+pub struct Tasks<Row>(Mutex<Vec<Entry<Row>>>);
+impl<Row> Default for Tasks<Row> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
 
-impl Tasks {
+impl<Row> Tasks<Row> {
     /// Every task of one receiver, the newest first. It does not look at the terminal.
     pub fn of(&self, host: &str, session: &str) -> Vec<Task> {
         let to = Address { host, session };
@@ -57,7 +64,7 @@ impl Tasks {
         request: &str,
     ) -> Option<Task> {
         let entries = self.entries();
-        let same = |entry: &&Entry| {
+        let same = |entry: &&Entry<Row>| {
             entry.request == request && entry.task.from.address() == from && entry.is_for(to)
         };
         entries.iter().find(same).map(|entry| entry.task.clone())
@@ -73,7 +80,32 @@ impl Tasks {
         entries.push(Entry {
             task: task.clone(),
             request: request.to_owned(),
+            receiver: None,
         });
+        Ok(())
+    }
+    pub(super) fn saw(&self, to: Address<'_>, id: &TaskId, receiver: &Arc<Session<Row>>) {
+        if let Some(entry) = find(&mut self.entries(), to, id) {
+            entry.receiver = Some(receiver.clone());
+        }
+    }
+    pub(super) fn last_seen(&self, to: Address<'_>, id: &TaskId) -> Option<Arc<Session<Row>>> {
+        find(&mut self.entries(), to, id)?.receiver.clone()
+    }
+    /// The receiver has other rights than the user saw, so the user must decide again.
+    pub(super) fn hold_again(
+        &self,
+        id: &TaskId,
+        to: Party,
+        reason: &'static str,
+    ) -> Result<(), Failure> {
+        let mut entries = self.entries();
+        let entry = find(&mut entries, to.address(), id).ok_or_else(unknown_task)?;
+        if !entry.is_held() {
+            return Err(not_held());
+        }
+        entry.task.to = to;
+        entry.task.state = State::Held(reason);
         Ok(())
     }
     /// Take a held message for one delivery. If two people release it at the same time, only
@@ -123,10 +155,10 @@ impl Tasks {
     }
 
     /// Every look first ends what is too old, and forgets what nobody needs any more.
-    fn entries(&self) -> MutexGuard<'_, Vec<Entry>> {
+    fn entries(&self) -> MutexGuard<'_, Vec<Entry<Row>>> {
         self.entries_at(Instant::now())
     }
-    fn entries_at(&self, now: Instant) -> MutexGuard<'_, Vec<Entry>> {
+    fn entries_at(&self, now: Instant) -> MutexGuard<'_, Vec<Entry<Row>>> {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         entries.iter_mut().for_each(|entry| entry.grow_old(now));
         entries.retain(|entry| {
@@ -137,7 +169,7 @@ impl Tasks {
     }
 }
 
-impl Entry {
+impl<Row> Entry<Row> {
     fn is_for(&self, to: Address<'_>) -> bool {
         self.task.to.address() == to
     }
@@ -174,15 +206,19 @@ impl Entry {
     }
 }
 
-fn find<'a>(entries: &'a mut [Entry], to: Address<'_>, id: &TaskId) -> Option<&'a mut Entry> {
+fn find<'a, Row>(
+    entries: &'a mut [Entry<Row>],
+    to: Address<'_>,
+    id: &TaskId,
+) -> Option<&'a mut Entry<Row>> {
     entries
         .iter_mut()
         .find(|entry| entry.task.id == *id && entry.is_for(to))
 }
 
 /// A second message would join the turn of the first one, and one answer would go to both.
-fn free(entries: &[Entry], to: Address<'_>) -> Result<(), Failure> {
-    let owes = |entry: &Entry| entry.is_for(to) && entry.task.state.owes_an_answer();
+fn free<Row>(entries: &[Entry<Row>], to: Address<'_>) -> Result<(), Failure> {
+    let owes = |entry: &Entry<Row>| entry.is_for(to) && entry.task.state.owes_an_answer();
     if entries.iter().any(owes) {
         return Err(Failure::new(
             Kind::Conflict,
@@ -193,7 +229,7 @@ fn free(entries: &[Entry], to: Address<'_>) -> Result<(), Failure> {
     Ok(())
 }
 
-fn make_room(entries: &mut Vec<Entry>) -> Result<(), Failure> {
+fn make_room<Row>(entries: &mut Vec<Entry<Row>>) -> Result<(), Failure> {
     if entries.len() < CAPACITY {
         return Ok(());
     }

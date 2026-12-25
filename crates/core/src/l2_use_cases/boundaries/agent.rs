@@ -16,6 +16,8 @@ pub trait AgentGateway: Send + Sync {
     fn refuses(&self, text: &str) -> Option<Failure>;
     /// The same for text that arrives as one paste beside a message.
     fn refuses_paste(&self, text: &str) -> Option<Failure>;
+    /// Whether the client opens a file that this text names, before its agent can ask for it.
+    fn opens_files(&self, text: &str) -> bool;
     fn readiness(&self) -> Readiness;
     /// Whether a person left text in the input box.
     fn draft(&self, view: &View) -> Draft;

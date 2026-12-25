@@ -42,12 +42,14 @@ const fn turns_the_text(c: char) -> bool {
 }
 
 /// One short line without the characters that separate the parts of the first line. A name
-/// can then not end the line early and add words of its own.
+/// can then not end the line early and add words of its own. A client opens the file that a
+/// word such as `@notes.txt` names, so no word keeps its `@`.
 fn plain(name: &str) -> String {
     let name: String = name.chars().filter(|c| !turns_the_text(*c)).collect();
     let separates = |c: char| c.is_control() || matches!(c, '"' | '(' | ')' | '[' | ']');
     let words = name.split(|c: char| c.is_whitespace() || separates(c));
     let line = words
+        .map(|word| word.trim_start_matches('@'))
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
@@ -133,6 +135,7 @@ mod tests {
             ("  two\n\tlines ", "two lines"),
             ("[]()\"", "no name"),
             ("Fix\u{202e} log\u{2066}in\u{200f}", "Fix login"),
+            ("@@notes.txt and (@a) @ me@home", "notes.txt and a me@home"),
             ("", "no name"),
             (&"台".repeat(80), &"台".repeat(60)),
         ] {

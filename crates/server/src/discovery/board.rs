@@ -249,11 +249,15 @@ impl Board {
                 batches.remove(host).unwrap_or_default(),
             ));
         }
+        let known = match scope {
+            Scope::Agents => store.known(now),
+            Scope::All | Scope::Tmux => store.visible(now),
+        };
         let mut rows = Vec::new();
-        for row in store.visible(now) {
+        for row in known {
             // Only the process scan establishes tmux ownership. An old hook may
             // still name a pane. Offline hosts retain their last verified scan.
-            if scope == Scope::Tmux
+            if scope != Scope::All
                 && row
                     .live
                     .is_none_or(|s| s.pane_id.is_empty() || s.agent_pid <= 0)

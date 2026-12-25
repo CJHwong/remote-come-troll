@@ -94,18 +94,21 @@ fn settled(task: &Task) -> bool {
 }
 
 /// Work the task out again until it settles. The message is in the pane already, so a
-/// failed look is no failure of the send: the client gets the newest known task.
-async fn follow(app: &App, mut task: Task, to: &Place, until: Instant) -> Task {
+/// failed look is no failure of the send: the client gets the newest known task. The owner
+/// can turn the messages off at any time, and from then on no reply goes out.
+async fn follow(app: &App, mut task: Task, to: &Place, until: Instant) -> Result<Task, ApiError> {
     let mut stop = app.stop.clone();
     while !settled(&task) && Instant::now() + PAUSE < until {
         tokio::select! { _ = stop.changed() => break, () = tokio::time::sleep(PAUSE) => {} }
-        match timeout_at(until, messages::read(app, to, &task.id)).await {
+        let newer = timeout_at(until, messages::read(app, to, &task.id)).await;
+        app.agent_messages()?;
+        match newer {
             Ok(Ok(newer)) => task = newer,
             Ok(Err(failure)) => tracing::debug!(code = failure.code, "could not read a task"),
             Err(_) => break,
         }
     }
-    task
+    Ok(task)
 }
 
 async fn send(app: &Shared, to: Place, headers: &HeaderMap, body: &[u8]) -> Answer {
@@ -115,7 +118,7 @@ async fn send(app: &Shared, to: Place, headers: &HeaderMap, body: &[u8]) -> Answ
     let (question, waits) = wire::question(body, to.clone())?;
     let mut task = messages::ask(app, question).await?;
     if waits {
-        task = follow(app, task, &to, until).await;
+        task = follow(app, task, &to, until).await?;
     }
     Ok(json!({"task":wire::task(&task, Moment::now())}))
 }

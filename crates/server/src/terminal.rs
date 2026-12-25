@@ -1,7 +1,7 @@
 //! Terminal actions always resolve their destination on the server.
 use crate::{
     config::Config,
-    discovery::{Discovery, Lookup, Session},
+    discovery::{Discovery, Lookup, Scope, Session},
     error::ApiError,
     images::{self, Attachment},
     transcripts::Store,
@@ -518,7 +518,7 @@ pub async fn send(
     discovery: &Discovery,
     message: Message<'_, Attachment>,
 ) -> Result<Value, ApiError> {
-    let gateways = Gateways { config, discovery };
+    let gateways = Gateways::console(config, discovery);
     send_message(&gateways, &safety(config), &REQUESTS, message).await?;
     Ok(json!({"ok":true}))
 }
@@ -529,7 +529,7 @@ pub async fn answer(
     store: &Store,
     reply: Reply<'_>,
 ) -> Result<Value, ApiError> {
-    let gateways = Gateways { config, discovery };
+    let gateways = Gateways::console(config, discovery);
     answer_question(&gateways, store, &REQUESTS, reply).await?;
     Ok(json!({"ok":true}))
 }
@@ -541,7 +541,7 @@ pub async fn screen(
     host: Option<&str>,
     pane: Option<&str>,
 ) -> Result<Value, ApiError> {
-    let gateways = Gateways { config, discovery };
+    let gateways = Gateways::console(config, discovery);
     let screen = read_screen(&gateways, &safety(config), id, host, pane).await?;
     let session = &screen.session;
     Ok(
@@ -610,7 +610,7 @@ pub async fn keys(
         PROMPT_KEYS.contains(&key).then_some(key)
     }
     .ok_or_else(|| ApiError::new(400, "key", "unknown key"))?;
-    let gateways = Gateways { config, discovery };
+    let gateways = Gateways::console(config, discovery);
     let held = open_terminal(&gateways, id, target).await?;
     let terminal = &held.terminal;
     // A key without a terminal target exists only to answer an open prompt, so it
@@ -656,7 +656,7 @@ pub async fn input(
     // Finish before the browser's 15 second limit. Once the write starts, a timeout
     // means the keys may have arrived.
     let written = std::sync::atomic::AtomicBool::new(false);
-    let gateways = Gateways { config, discovery };
+    let gateways = Gateways::console(config, discovery);
     let delivery = async {
         let held = open_terminal(&gateways, id, Some(target)).await?;
         written.store(true, Ordering::Relaxed);

@@ -36,7 +36,7 @@ fn words(text: &str) -> Reply {
     }
 }
 fn state_after(state: State, minutes: u64) -> Option<State> {
-    let tasks = Tasks::default();
+    let tasks = Tasks::<()>::default();
     tasks.add(&task(1, "s1", state), "r1").unwrap();
     let later = Instant::now() + Duration::from_secs(minutes * 60);
     let entries = tasks.entries_at(later);
@@ -65,7 +65,7 @@ fn a_message_that_nobody_answers_ends_by_itself() {
 
 #[test]
 fn an_answer_stays_for_an_hour_after_its_end() {
-    let tasks = Tasks::default();
+    let tasks = Tasks::<()>::default();
     tasks.add(&task(1, "s1", State::Sent), "r1").unwrap();
     let done = State::Done(words("Port 80."));
     let id = TaskId::from_number(1);
@@ -81,7 +81,7 @@ fn an_answer_stays_for_an_hour_after_its_end() {
 
 #[test]
 fn a_receiver_that_owes_an_answer_gets_no_second_message() {
-    let tasks = Tasks::default();
+    let tasks = Tasks::<()>::default();
     tasks.add(&task(1, "s1", State::Sent), "r1").unwrap();
     let error = tasks
         .add(&task(2, "s1", State::Sent), "r2")
@@ -103,7 +103,7 @@ fn a_receiver_that_owes_an_answer_gets_no_second_message() {
 
 #[test]
 fn a_task_belongs_to_one_receiver() {
-    let tasks = Tasks::default();
+    let tasks = Tasks::<()>::default();
     let held = task(1, "s1", State::Held("reason"));
     tasks.add(&held, "r1").unwrap();
     tasks.add(&task(2, "s1", State::Sent), "r2").unwrap();
@@ -132,7 +132,7 @@ fn a_task_belongs_to_one_receiver() {
 
 #[test]
 fn a_full_memory_forgets_an_ended_message_and_never_an_open_one() {
-    let tasks = Tasks::default();
+    let tasks = Tasks::<()>::default();
     for number in 0..CAPACITY as u32 {
         let open = task(number, &format!("s{number}"), State::Sent);
         tasks.add(&open, "r").unwrap();

@@ -172,7 +172,8 @@ const agentMark = (name) => {
 /** The same rules as plain() in envelope.rs, so a listed name equals the name in a message. */
 const nameInMessage = (title) => {
   const readable = String(title || "").replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
-  return [...readable.replace(/[\p{Cc}\s"()[\]]+/gu, " ").trim()].slice(0, 60).join("").trimEnd() || "no name";
+  const words = readable.split(/[\p{Cc}\s"()[\]]+/u).map((word) => word.replace(/^@+/, "")).filter(Boolean);
+  return [...words.join(" ")].slice(0, 60).join("").trimEnd() || "no name";
 };
 
 /** The session that wrote the message. The message has no id of it, so only one clear match counts. */
@@ -1783,12 +1784,15 @@ const HELD_PROBLEMS = {
   busy: "This session works on something else. Try again when it is done.",
   waiting: "This session waits for your answer first.",
   draft: "This session has text in its input box, or it shows a menu. Look at its terminal first.",
+  scan: "The server could not look at this session. Try again.",
 };
 
 const held = heldPanel($("#held"), {
   agentName: (session) => runtimeLabel(session.runtime),
   offline: () => terminalOffline,
   report: (message) => toast(message, "negative"),
+  // The turn of the sender ended when its message had to wait, and nothing wakes it up.
+  sent: (sender) => toast(`Sent. Now tell ${sender} to read the answer.`),
   room: makeRoom,
   agentMark,
   clock,

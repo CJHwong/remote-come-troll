@@ -38,13 +38,14 @@ pub trait SessionGateway: Sync {
         id: &str,
         host: Option<&str>,
     ) -> impl Future<Output = Result<Session<Self::Row>, Failure>> + Send;
-    /// Like `find`, but it looks at the machine now. The row that `find` returns can be some
-    /// seconds old.
+    /// Look at this one machine now. The row that `find` returns can be some seconds old.
+    /// Nothing means that the look worked and the session is not there. After an error,
+    /// nobody knows.
     fn find_now(
         &self,
         id: &str,
         host: &str,
-    ) -> impl Future<Output = Result<Session<Self::Row>, Failure>> + Send;
+    ) -> impl Future<Output = Result<Option<Session<Self::Row>>, Failure>> + Send;
     /// Every session in a terminal, on every machine.
     fn list(&self) -> impl Future<Output = Vec<Session<Self::Row>>> + Send;
     /// Whether the events of this session belong to the thread in its pane now.

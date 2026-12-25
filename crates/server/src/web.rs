@@ -3,7 +3,7 @@ use crate::{
     auth::{self, Context, Role},
     config::Config,
     connect::Connect,
-    discovery::{Discovery, Lookup, Session, select_row},
+    discovery::{Discovery, Lookup, Scope, Session, select_row},
     error::{ApiError, Result},
     files, held, images, terminal,
     transcripts::Store,
@@ -80,7 +80,7 @@ pub struct App {
     /// The last plan usage reading per machine.
     pub usage: Arc<crate::usage::Usage>,
     /// The messages between agents. A restart forgets them.
-    pub tasks: Tasks,
+    pub tasks: Tasks<Session>,
 }
 /// The most live SSE streams at once.
 pub const STREAMS: usize = 32;
@@ -263,7 +263,7 @@ impl App {
 }
 impl Runtime {
     async fn find(&self, id: &str, host: Option<&str>, status: u16) -> Result<Session> {
-        match self.discovery.lookup(id, host, false).await {
+        match self.discovery.lookup(id, host, Scope::Tmux).await {
             Lookup::Found(session) => Ok(*session),
             Lookup::Ambiguous => Err(ApiError::new(
                 409,

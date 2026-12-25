@@ -20,6 +20,18 @@ const DIALOGS: [&str; 4] = [
 pub(super) struct Gateways<'a> {
     pub config: &'a Config,
     pub discovery: &'a Discovery,
+    /// Which sessions the caller may reach.
+    pub scope: Scope,
+}
+impl<'a> Gateways<'a> {
+    /// For a person, who can act only on a row that the console shows.
+    pub fn console(config: &'a Config, discovery: &'a Discovery) -> Self {
+        Self {
+            config,
+            discovery,
+            scope: Scope::Tmux,
+        }
+    }
 }
 
 pub(super) struct Terminal<'a> {
@@ -72,15 +84,15 @@ fn live(row: Session) -> Live<Session> {
     }
 }
 
-fn found(lookup: Lookup) -> Result<Live<Session>, Failure> {
+fn found(lookup: Lookup) -> Result<Option<Live<Session>>, Failure> {
     match lookup {
-        Lookup::Found(session) => Ok(live(*session)),
+        Lookup::Found(session) => Ok(Some(live(*session))),
         Lookup::Ambiguous => Err(Failure::new(
             Kind::Conflict,
             "host",
             "Two machines have this session. Open it from the session list again.",
         )),
-        Lookup::Missing => Err(Failure::stale("this session is no longer live")),
+        Lookup::Missing => Ok(None),
     }
 }
 
@@ -88,15 +100,20 @@ impl SessionGateway for Gateways<'_> {
     type Row = Session;
 
     async fn find(&self, id: &str, host: Option<&str>) -> Result<Live<Session>, Failure> {
-        found(self.discovery.lookup(id, host, false).await)
+        let session = found(self.discovery.lookup(id, host, self.scope).await)?;
+        session.ok_or_else(|| Failure::stale("this session is no longer live"))
     }
 
-    async fn find_now(&self, id: &str, host: &str) -> Result<Live<Session>, Failure> {
-        found(self.discovery.lookup(id, Some(host), true).await)
+    async fn find_now(&self, id: &str, host: &str) -> Result<Option<Live<Session>>, Failure> {
+        let lookup = self.discovery.look_now(id, host, self.scope).await;
+        found(lookup.map_err(|error| {
+            let message = format!("The sessions on {host} could not be read. Try again.");
+            Failure::new(Kind::Broken, "scan", message).with_detail(error)
+        })?)
     }
 
     async fn list(&self) -> Vec<Live<Session>> {
-        let rows = self.discovery.console_view().await;
+        let rows = self.discovery.agents_view().await;
         rows.into_iter().map(live).collect()
     }
 

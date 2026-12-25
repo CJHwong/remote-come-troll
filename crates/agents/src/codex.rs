@@ -120,6 +120,10 @@ impl AgentGateway for Codex {
             )
         })
     }
+    /// The client only completes a file name. Its agent opens the file with a tool.
+    fn opens_files(&self, _text: &str) -> bool {
+        false
+    }
     fn readiness(&self) -> Readiness {
         Readiness::ConfirmedThread
     }

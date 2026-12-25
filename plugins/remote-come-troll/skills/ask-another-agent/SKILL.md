@@ -14,8 +14,8 @@ Do not ask for what you can find in files, and do not start a chain for its own 
 1. Run `rc-troll agents`. Each line has five columns with tabs between them: address, state,
    agent, title, folder. Pick an `idle` session. If two could be right, ask the user.
 2. Run `rc-troll ask 'HOST/SESSION' 'TEXT'` with the address from column 1. Ask one thing. The
-   other agent does not see this conversation, so give it full paths, the facts, and the form
-   of the answer.
+   other agent does not see this conversation, so give it full paths (never with an `@` in
+   front), the facts, and the form of the answer.
 3. Line 2 of the output is the next command: `rc-troll task 'HOST/SESSION/TASK' --wait`. It prints
    once, when the reply is there, after 9 minutes at most. In Claude Code, set the time limit of
    the Bash tool to 600000. In Codex, keep waiting for the same running command.
@@ -36,7 +36,7 @@ Do not ask for what you can find in files, and do not start a chain for its own 
 | 1 | error, `failed` or `rejected` | Read the text. For `busy`, try later or go on without it. For `off`, tell the user. |
 | 2 | wrong usage | Correct the command. |
 | 3 | not finished | Without words: run the same `task` command again. With words: the agent said this, and its background work goes on, maybe forever. Decide if the words are enough. |
-| 4 | a person must act | `held`: tell the user which session to open in Remote Come Troll and that a message waits there. `waiting`: that session waits for its user. |
+| 4 | a person must act | `held`: tell the user which session to open in Remote Come Troll and that a message waits there. When the user says that it is sent, run the command from line 2. `waiting`: that session waits for its user. |
 
 After `unconfirmed`, or if the outcome is unknown, do not send the message again. It may have
 arrived. Tell the user to look at that session.

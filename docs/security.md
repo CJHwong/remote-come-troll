@@ -206,7 +206,8 @@ cookie; EventSource sends it on the same origin.
 An agent in a terminal can send a message to another session through `/api/a2a/`.
 This is off by default. While `[agent_messages] enabled` is false, each of these
 paths answers 403, and no message goes out. The server reads the switch on each
-request.
+request, and again before each reply of a request that waits. A message that is on its
+way into a pane when the switch goes off can still arrive.
 
 Only `agent.token` opens these paths. The owner token, a phone token and a session
 cookie get 401 there. The agent token gets 401 on every other protected route, and
@@ -214,10 +215,12 @@ cookie get 401 there. The agent token gets 401 on every other protected route, a
 refuses each request with an `Origin` header. It also refuses a foreign Host, a
 forwarded header and a duplicate security header.
 
-The server holds a message for the user when the receiver may do more without a
-question than the sender, or when one of the two modes is unknown. Only the owner or
-a paired phone can release or drop it. The first line of each message says that it
-comes from an agent and approves nothing.
+A message goes at once only if the sender has full access, or if both sessions run the
+same program in the same mode. In the second case, the text must name no file with `@`,
+because Claude Code opens such a file without a question. The server holds every other
+message for the user, also when one of the two modes is unknown. Only the owner or a
+paired phone can release or drop it. The first line of each message says that it comes
+from an agent and approves nothing.
 
 The audit log gets one line for each message, release and drop. The line has the two
 sessions, the decision and the code, never the text.
@@ -231,6 +234,8 @@ hostile agent:
   session, and the message then has the name and the rights of that session.
 - Each holder of the token can read the tasks and the replies of all agents.
 - The first line is a text. The receiving model can still follow a bad request.
+- The receiving client gets the text as if the user typed it. A word that the client
+  itself acts on can work in a message too.
 
 Tasks live in memory only. A restart of the server forgets them, also the held ones.
 Delete `agent.token` and restart the server to issue a new one.
