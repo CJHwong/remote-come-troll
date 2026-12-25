@@ -1,6 +1,7 @@
 // The session list, the question panel and the page layout in Playwright.
 // console-probe.py fills ORIGIN and TOKEN. The answers here are stand-ins:
-// question-probe.py answers the real clients.
+// question-probe.py answers the real clients. It also fills PART, because each
+// part has its own time limit and one part does not fit in it on a slow machine.
 async (page) => {
   const expect = (condition, message) => {
     if (!condition) throw new Error(message);
@@ -63,7 +64,8 @@ async (page) => {
       values.every((value) => value !== null && Math.abs(value - values[0]) <= 0.6),
       `${name} do not line up: ${values}`,
     );
-    for (const [viewport, touch] of [[DESKTOP, false], [{ width: 884, height: 1000 }, true], [FOLDABLE, true], [PHONE, true]]) {
+    const sizes = [[DESKTOP, false], [{ width: 884, height: 1000 }, true], [FOLDABLE, true], [PHONE, true]];
+    await Promise.all(sizes.map(async ([viewport, touch]) => {
       const { tab, close } = await open(viewport, touch);
       const at = `${viewport.width} px:`;
       const phone = viewport === PHONE;
@@ -96,7 +98,7 @@ async (page) => {
       same(`${at} the title and the tabs`, await edge("left", ["#file-title", "#tab-tasks"]));
       same(`${at} the close button and the tabs`, await edge("right", ["#file-close svg", "#tab-terminal"]));
       await close();
-    }
+    }));
   }
 
   async function fillAnswers(tab) {
@@ -395,7 +397,10 @@ async (page) => {
         await tab.mouse.move(box.x + box.width * part, box.y + box.height / 2);
         await tab.mouse.down();
         const held = await locator.elementHandle();
-        await tab.waitForTimeout(260);
+        // A busy machine starts the movement late, so a fixed wait reads it too early.
+        await tab.waitForTimeout(100);
+        await held.evaluate((node) => Promise.allSettled(node.getAnimations({ subtree: true })
+          .filter((one) => one instanceof CSSTransition).map((one) => one.finished)));
         expect(await held.evaluate((node) => node.isConnected), `the page replaced ${name} during the press`);
         const seen = await locator.evaluate((node) => ({
           // Below zero, the right side is the far one.
@@ -595,20 +600,31 @@ async (page) => {
     return found;
   }
 
-  await checkLines();
-  await checkList();
-  await checkAnswers();
-  await checkKeys();
-  await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant()]);
-  const [, wide] = await Promise.all([checkGlide(), checkCells()]);
-  const found = [];
-  for (const scheme of ["light", "dark"]) {
-    found.push(...(await Promise.all([
-      checkLayout(PHONE, true, scheme),
-      checkLayout(FOLDABLE, true, scheme),
-      checkLayout(DESKTOP, false, scheme),
-    ])).flat());
+  async function checkBehaviour() {
+    await checkList();
+    await checkAnswers();
+    await checkKeys();
+    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant()]);
+    return "";
   }
-  expect(!found.length, `${found.length} layout problems:\n${found.join("\n")}`);
-  return `Console checks passed.${wide === null ? " Skipped the width of Chinese text: no typeface has it here." : ""}`;
+
+  async function checkLooks() {
+    await checkLines();
+    const [, wide] = await Promise.all([checkGlide(), checkCells()]);
+    const found = [];
+    for (const scheme of ["light", "dark"]) {
+      found.push(...(await Promise.all([
+        checkLayout(PHONE, true, scheme),
+        checkLayout(FOLDABLE, true, scheme),
+        checkLayout(DESKTOP, false, scheme),
+      ])).flat());
+    }
+    expect(!found.length, `${found.length} layout problems:\n${found.join("\n")}`);
+    return wide === null ? " Skipped the width of Chinese text: no typeface has it here." : "";
+  }
+
+  const parts = { behaviour: checkBehaviour, looks: checkLooks };
+  const note = await parts["PART"]();
+  // The tool repeats this script in its output, so the script must not hold the whole sentence.
+  return ["Console checks passed:", "PART."].join(" ") + note;
 }

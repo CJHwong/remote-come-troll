@@ -146,16 +146,20 @@ def start(tmux, home, log):
             stream.write(json.dumps(line) + "\n")
 
 
-def drive(root, origin, token):
-    session = f"rct-console-{os.getpid()}"
-    script = root / "console.js"
+def drive(root, origin, token, part):
+    session = f"rct-console-{part}-{os.getpid()}"
+    script = root / f"console-{part}.js"
     source = (HERE / "console-browser.js").read_text()
-    script.write_text(source.replace("ORIGIN", origin).replace("TOKEN", token))
+    for name, value in (("ORIGIN", origin), ("TOKEN", token), ("PART", part)):
+        source = source.replace(name, value)
+    script.write_text(source)
     try:
+        started = time.monotonic()
         shared.browser(root, session, "open")
         result = shared.browser(root, session, "run-code", f"--filename={script}")
-        assert "Console checks passed." in result, result
-        print("Console checks passed.")
+        passed = f"Console checks passed: {part}."
+        assert passed in result, result
+        print(f"{passed} {time.monotonic() - started:.0f} seconds.")
     finally:
         subprocess.run(
             ["playwright-cli", f"-s:{session}", "close"], cwd=root, capture_output=True
@@ -188,7 +192,8 @@ def check(binary, root):
         )
         token = shared.wait_for_token(home)
         shared.wait_for_listener(port)
-        drive(root, f"http://127.0.0.1:{port}", token)
+        for part in ("behaviour", "looks"):
+            drive(root, f"http://127.0.0.1:{port}", token, part)
     finally:
         if server:
             server.terminate()
