@@ -1,6 +1,7 @@
 import { releasePreview } from "./image-viewer.js";
 import { attachmentDrafts } from "./attachments.js";
 import { ansiHtml } from "./terminal-colors.js";
+import { agentClass, agentIcon, agentKind, agentMark, agentName, renameCommand } from "./agents.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
 import { startUsage } from "./usage.js";
 import { connection } from "./connection.js";
@@ -153,21 +154,8 @@ const el = (tag, className = "", text = null) => {
 const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ESCAPES[char]);
 
-const runtimeLabel = (runtime) => (runtime === "codex" ? "Codex" : "Claude");
-
-const runtimeIcon = (runtime) =>
-  runtime === "codex"
-    ? '<svg aria-hidden="true"><use href="#i-openai"/></svg>'
-    : '<svg aria-hidden="true"><use href="#i-claude"/></svg>';
-
-/* Messages from other agents. Each program can write any name into one, so only the two
-   known names get a logo, and all of its words are shown as text. */
-const PROMPT_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6l4 4-4 4M10.5 14H16"/></svg>';
-const agentKind = (name) => ["claude", "codex"].find((kind) => kind === String(name).toLowerCase()) || "";
-const agentMark = (name) => {
-  const kind = agentKind(name);
-  return `<span class="mark ${kind}" aria-hidden="true">${kind ? runtimeIcon(kind) : PROMPT_ICON}</span>`;
-};
+/* Messages from other agents. Each program can write any name into one, so all of its words
+   are shown as text. */
 
 /** The same rules as plain() in envelope.rs, so a listed name equals the name in a message. */
 const nameInMessage = (title) => {
@@ -179,7 +167,7 @@ const nameInMessage = (title) => {
 /** The session that wrote the message. The message has no id of it, so only one clear match counts. */
 function senderOf({ title, agent, host }) {
   const matches = state.sessions.filter((session) => !sameSelection(session) && groupOf(session) === host
-    && (session.runtime || "claude") === agentKind(agent) && nameInMessage(session.title) === title);
+    && session.runtime === agent.toLowerCase() && nameInMessage(session.title) === title);
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -800,7 +788,7 @@ function itemsHtml(messages) {
 }
 
 function assistantArticleHtml(runtime, firstSeq, time, body) {
-  return `<article class="turn assistant" data-runtime="${runtime}" data-seq="${firstSeq}"><div class="assistant-body"><div class="who"><span class="sr-only">${runtimeLabel(runtime)}</span><time>${time}</time></div>${body}</div></article>`;
+  return `<article class="turn assistant" data-runtime="${agentKind(runtime)}" data-seq="${firstSeq}"><div class="assistant-body"><div class="who"><span class="sr-only">${escapeHtml(agentName(runtime))}</span><time>${time}</time></div>${body}</div></article>`;
 }
 
 function renderTurn(turn, runtime) {
@@ -1078,7 +1066,7 @@ function renderChat() {
   }
   ui.chatStructure = structure;
   ui.chatToolState = toolStates;
-  const runtime = session.runtime || "claude";
+  const runtime = session.runtime;
   const openKeys = sameSession
     ? new Set([...chatInner.querySelectorAll("details[open][data-key]")].map((el) => el.dataset.key))
     : new Set();
@@ -1506,9 +1494,9 @@ function threadLine(session, offline) {
 }
 
 function threadMark(session, offline) {
-  const mark = el("span", `mark ${session.runtime || "claude"}`);
+  const mark = el("span", agentClass(session.runtime));
   mark.setAttribute("aria-hidden", "true");
-  mark.innerHTML = runtimeIcon(session.runtime);
+  mark.innerHTML = agentIcon(session.runtime);
   const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
   if (dot.classList.contains("attention")) dot.title = "Clear the unread status";
   mark.append(dot);
@@ -1537,7 +1525,7 @@ function threadRow(session, offline) {
   button.classList.toggle("asks", asksYou(session));
   button.classList.toggle("holds", Boolean(session.held));
   button.title = [title, description, offline ? "" : session.statusDetail].filter(Boolean).join(". ");
-  button.setAttribute("aria-label", `${title}. ${runtimeLabel(session.runtime)}. ${description}.`);
+  button.setAttribute("aria-label", `${title}. ${agentName(session.runtime)}. ${description}.`);
   button.setAttribute("aria-current", String(sameSelection(session)));
   const { mark, dot } = threadMark(session, offline);
   // The row is one button, so the dot is a pointer shortcut inside it. A keyboard
@@ -1691,13 +1679,13 @@ function renderHeader() {
   }
 
   titleEl.textContent = session.title || "(untitled)";
-  const runtime = session.runtime || "claude";
+  const runtime = session.runtime;
   const place = placeOf(session);
   const profile = session.profile && session.profile !== place ? `, ${session.profile}` : "";
   const machine = groupOf(session) === "Local" ? "" : `, on ${session.host}`;
-  metaEl.textContent = `${runtimeLabel(runtime)} in ${place}${profile}${machine}`;
-  headMark.className = `mark ${runtime}`;
-  if (headMark.dataset.runtime !== runtime) headMark.innerHTML = runtimeIcon(runtime);
+  metaEl.textContent = `${agentName(runtime)} in ${place}${profile}${machine}`;
+  headMark.className = agentClass(runtime);
+  if (headMark.dataset.runtime !== runtime) headMark.innerHTML = agentIcon(runtime);
   headMark.dataset.runtime = runtime;
 
   const dot = dotState(session);
@@ -1729,7 +1717,8 @@ const names = sessionName({
   session: () => state.sessions.find(sameSelection),
   keyOf: (session) => sessionKey(session.id, session.host),
   // With an open prompt, the text would answer that prompt.
-  canRename: (session) => Boolean(session) && !terminalOffline && !hostOffline(session) && !needsTerminalInput(session),
+  canRename: (session) => Boolean(renameCommand(session?.runtime)) && !terminalOffline && !hostOffline(session) && !needsTerminalInput(session),
+  command: (session) => renameCommand(session.runtime),
   report: (message) => toast(message, "negative"),
   show(session, title) {
     const same = (row) => row && sessionKey(row.id, row.host) === sessionKey(session.id, session.host);
@@ -1748,7 +1737,7 @@ const names = sessionName({
 });
 
 const question = questionPanel($("#question"), {
-  agentName: (session) => runtimeLabel(session.runtime),
+  agentName: (session) => agentName(session.runtime),
   offline: () => terminalOffline,
   newId: () => newRequestId(),
   openTerminal: () => showPanel({ view: "terminal" }, $("#screen-btn")),
@@ -1789,7 +1778,7 @@ const HELD_PROBLEMS = {
 };
 
 const held = heldPanel($("#held"), {
-  agentName: (session) => runtimeLabel(session.runtime),
+  agentName: (session) => agentName(session.runtime),
   offline: () => terminalOffline,
   report: (message) => toast(message, "negative"),
   // The turn of the sender ended when its message had to wait, and nothing wakes it up.
@@ -1881,8 +1870,8 @@ function renderComposer() {
   composerEl.disabled = !selected || unavailable || prompt;
   if (unavailable) composerEl.placeholder = `${session.host} is offline. This session is read-only.`;
   else if (!session) composerEl.placeholder = "Choose a session to write.";
-  else if (prompt) composerEl.placeholder = `${runtimeLabel(session.runtime)} needs you`;
-  else composerEl.placeholder = `Tell ${runtimeLabel(session.runtime)} what to do`;
+  else if (prompt) composerEl.placeholder = `${agentName(session.runtime)} needs you`;
+  else composerEl.placeholder = `Tell ${agentName(session.runtime)} what to do`;
   // Opening the tray on a short phone screen shouldn't hide the last caption.
   const follow = attachmentTray.hidden && attachments.count() && nearBottom();
   attachments.render();

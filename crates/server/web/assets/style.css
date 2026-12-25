@@ -897,7 +897,7 @@ body::-webkit-scrollbar,
 
 /* Who it is and how it is, in one sign. The state has a shape, so its color is
    never the only sign. */
-.thread .mark:is(.claude, .codex) {
+.thread .mark.mark {
   position: relative;
   width: 28px;
   height: 28px;
@@ -1957,11 +1957,6 @@ body::-webkit-scrollbar,
   height: 100%;
 }
 
-/* Any other agent. It has no color of its own. */
-:is(.sender, .held-sides) .mark:not(.claude, .codex) {
-  color: var(--muted);
-}
-
 .sender:disabled {
   cursor: default;
 }
@@ -2016,6 +2011,12 @@ body::-webkit-scrollbar,
 .mark.codex {
   background: var(--codex-soft);
   color: var(--codex);
+}
+
+/* An agent that this page does not know. */
+.mark.other {
+  background: var(--surface-2);
+  color: var(--muted);
 }
 
 .mark svg {

@@ -1,11 +1,11 @@
 // Rename the open session at the top of the page. The agent keeps the name, so the page
-// sends /rename and shows the new name at once. The old one comes back if nothing confirms it.
+// sends the command for it and shows the new name at once. The old one comes back if nothing confirms it.
 const CONFIRM_WITHIN = 15000;
 const MAX_NAME = 80;
 
 const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 
-/** `api` holds session (its row in the list), keyOf, canRename, send, show and report. */
+/** `api` holds session (its row in the list), keyOf, canRename, command, send, show and report. */
 export function sessionName(api) {
   const shown = document.querySelector("#title");
   const heading = document.querySelector("#title-heading");
@@ -50,7 +50,7 @@ export function sessionName(api) {
     const rename = { name, before: saved, saved, timer: null };
     renames.set(key, rename);
     api.show(session, name);
-    const problem = await api.send(session, `/rename ${name}`);
+    const problem = await api.send(session, `${api.command(session)} ${name}`);
     if (problem) {
       restore(session, rename, problem);
       return;

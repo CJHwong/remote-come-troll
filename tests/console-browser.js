@@ -235,6 +235,28 @@ async (page) => {
     await close();
   }
 
+  // The server can list an agent that this page does not know. Its name is only text.
+  async function checkOtherAgent() {
+    const { tab, close } = await open(PHONE, true);
+    const server = await withAgents(tab);
+    const name = "<b>Helper</b>";
+    await server.tell("needle", { runtime: name });
+    await choose(tab, "needle");
+    await tab.locator("#meta").getByText(`${name} in`).waitFor();
+    const shown = await tab.evaluate(() => ({
+      field: document.querySelector("#composer").placeholder,
+      author: document.querySelector(".turn.assistant .sr-only").textContent,
+      marks: [...document.querySelectorAll('#head-mark, .thread[data-session="needle"] .mark')].map((mark) => mark.className).join(),
+      logos: document.querySelectorAll('#head-mark use, .thread[data-session="needle"] use').length,
+      rename: document.querySelector("#title-edit").disabled,
+    }));
+    const wanted = { field: `Tell ${name} what to do`, author: name, marks: "mark other,mark other", logos: 0, rename: true };
+    for (const [part, value] of Object.entries(wanted)) {
+      expect(shown[part] === value, `an unknown agent has the wrong ${part}: ${shown[part]}`);
+    }
+    await close();
+  }
+
   async function enterApp(tab) {
     await tab.goto("ORIGIN/?view=phone");
     await tab.locator('.thread[aria-current="true"]').waitFor({ state: "attached" });
@@ -1484,7 +1506,7 @@ async (page) => {
   async function checkBehaviour() {
     await checkList();
     await checkAnswers();
-    await checkKeys();
+    await Promise.all([checkKeys(), checkOtherAgent()]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await checkLargeScreen();
     return "";
