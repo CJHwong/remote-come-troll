@@ -4,9 +4,7 @@ use crate::{
     connect::Connect,
     discovery::{Discovery, Lookup, Session, select_row},
     error::{ApiError, Result},
-    files, images,
-    question::read_answer,
-    terminal,
+    files, images, terminal,
     transcripts::Store,
 };
 use axum::{
@@ -22,6 +20,7 @@ use axum::{
     routing::{get, post},
 };
 use qrcode::{QrCode, render::svg};
+use rc_troll_agents::question::read_answer;
 use rust_embed::RustEmbed;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

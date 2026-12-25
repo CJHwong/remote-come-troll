@@ -1,7 +1,8 @@
 //! Answer an open question with the keys its client expects. Every key follows a look
 //! at the screen, so a client that draws something unexpected gets no more keys.
 use super::*;
-use crate::{question::Dialog, transcripts::Store};
+use crate::transcripts::Store;
+use rc_troll_agents::question::Dialog;
 use rc_troll_core::l1_entities::question::{Answer, Open, Question};
 use std::{sync::atomic::AtomicBool, time::Duration};
 use tokio::time::Instant;

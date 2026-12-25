@@ -1,13 +1,13 @@
 //! One independently locked, append-only timeline per session.
-mod parser;
-mod tools;
-
 use crate::{
     discovery::Session,
     error::ApiError,
     transport::{Host, remote_path_expr},
 };
-use parser::{Boundary, Timeline};
+use rc_troll_agents::{
+    Agent, find,
+    timeline::{self, Boundary, Timeline},
+};
 use rc_troll_core::l1_entities::question::Open;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -56,7 +56,7 @@ const PAGE_ATTEMPTS: u32 = 4;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Source {
-    codex: bool,
+    agent: &'static dyn Agent,
     path: String,
     host: String,
     ssh: String,
@@ -194,7 +194,7 @@ struct Tailer {
 impl Tailer {
     fn new(source: Source, title: &str) -> Self {
         Self {
-            timeline: Timeline::new(source.codex, title.into()),
+            timeline: Timeline::new(source.agent, title.into()),
             source,
             offset: 0,
             inode: None,
@@ -206,7 +206,7 @@ impl Tailer {
         }
     }
     fn reset(&mut self) {
-        self.timeline = Timeline::new(self.source.codex, self.timeline.title.clone());
+        self.timeline = Timeline::new(self.source.agent, self.timeline.title.clone());
         self.older.clear();
         self.older_keys.clear();
         self.offset = 0;
@@ -320,7 +320,7 @@ fi"#,
         let mut stop = Some(boundary);
         for _ in 0..PAGE_ATTEMPTS {
             let bytes = self.source.range(start, end).await.ok()?;
-            let mut parser = Timeline::new(self.source.codex, String::new());
+            let mut parser = Timeline::new(self.source.agent, String::new());
             // A window that starts past zero starts inside a record.
             parser.skipping = start > 0;
             parser.feed_until(&bytes, start, stop);
@@ -342,7 +342,7 @@ fi"#,
             // began. When that is one oversized record, end at `start`, so the
             // window never grows past one chunk.
             let first_line = bytes.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
-            end = if first_line > parser::MAX_RECORD {
+            end = if first_line > timeline::MAX_RECORD {
                 start
             } else {
                 start + first_line as u64
@@ -421,7 +421,7 @@ impl Store {
         }
         let source = Source {
             path: s.transcript_path.clone(),
-            codex: s.runtime == "codex",
+            agent: find(&s.runtime)?,
             host: s.host.clone(),
             ssh: s.ssh.clone(),
         };
@@ -606,7 +606,7 @@ mod tests {
 
     #[test]
     fn codex_removes_only_image_wrappers_and_preserves_caption_references() {
-        let mut timeline = Timeline::new(true, String::new());
+        let mut timeline = Timeline::new(find("codex").unwrap(), String::new());
         let caption = "[Image #1] compare with [Image #2]\n<image name=example></image>";
         let record = json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
             {"type":"input_text","text":"<image name=[Image #1] path=\"/tmp/private.png\">"},
@@ -630,7 +630,10 @@ mod tests {
     #[test]
     fn image_only_turns_survive_but_empty_and_injected_turns_do_not() {
         for codex in [false, true] {
-            let mut timeline = Timeline::new(codex, String::new());
+            let mut timeline = Timeline::new(
+                find(if codex { "codex" } else { "claude" }).unwrap(),
+                String::new(),
+            );
             let empty = if codex {
                 json!({"type":"response_item","payload":{"type":"message","role":"user","content":[]}})
             } else {
@@ -676,6 +679,7 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         let mut session = Session {
             session_id: "saved".into(),
+            runtime: "claude".into(),
             host: "Local".into(),
             transcript_path: file.path().to_str().unwrap().into(),
             ..Session::default()
@@ -779,6 +783,7 @@ mod tests {
         write!(file, "{record}").unwrap();
         let session = Session {
             session_id: "history".into(),
+            runtime: "claude".into(),
             host: "Local".into(),
             transcript_path: path.to_str().unwrap().into(),
             ..Session::default()

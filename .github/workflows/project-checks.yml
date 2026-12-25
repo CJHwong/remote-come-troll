@@ -88,7 +88,7 @@ jobs:
       - name: Build the CLI and test the server
         run: |
           cargo build --locked --bin rc-troll
-          cargo test --locked -p rc-troll -p rc-troll-server -p rc-troll-core --lib --bins
+          cargo test --locked -p rc-troll -p rc-troll-server -p rc-troll-core -p rc-troll-agents --lib --bins
       - name: Verify Ctrl+V through an upgrade with a disposable clipboard
         if: matrix.arch == 'x64'
         run: python3 -m unittest discover -s tests -p test_image_paste.py -k live_upgrade
