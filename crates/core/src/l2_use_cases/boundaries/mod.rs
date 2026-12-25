@@ -11,4 +11,4 @@ pub use clock::ClockGateway;
 pub use conversation::{ConversationGateway, Seen, Standing};
 pub use question::QuestionGateway;
 pub use session::{Activity, Session, SessionGateway};
-pub use terminal::TerminalGateway;
+pub use terminal::{Look, TerminalGateway};

@@ -1,6 +1,14 @@
 use super::{Session, SessionGateway};
 use crate::l1_entities::{failure::Failure, input_box::View, message::Input};
 
+/// One look at a pane.
+pub struct Look {
+    /// The plain text, with some older rows above the visible ones.
+    pub text: String,
+    /// What the client draws now.
+    pub view: View,
+}
+
 pub trait TerminalGateway: SessionGateway {
     /// One pane on one machine, and the agent that must own it.
     type Terminal: Send + Sync;
@@ -26,12 +34,12 @@ pub trait TerminalGateway: SessionGateway {
         &self,
         terminal: &Self::Terminal,
     ) -> impl Future<Output = Result<String, Failure>> + Send;
-    /// `verify_owner` and `look` in one step, so a remote machine can do both in one
+    /// `verify_owner`, `look` and `view` in one step, so a remote machine can do them in one
     /// round trip. A failed owner check wins over a failed look.
     fn verified_look(
         &self,
         terminal: &Self::Terminal,
-    ) -> impl Future<Output = Result<String, Failure>> + Send;
+    ) -> impl Future<Output = Result<Look, Failure>> + Send;
     /// The rows with their color codes and the cursor, all from one moment. It checks no
     /// owner.
     fn view(&self, terminal: &Self::Terminal)

@@ -3,7 +3,7 @@ use super::*;
 use rc_troll_core::{
     l1_entities::{envelope::TaskId, input_box::View, question::Open, turns::Turns},
     l2_use_cases::boundaries::{
-        Activity, AgentGateway, ClockGateway, ConversationGateway, QuestionGateway, Seen,
+        Activity, AgentGateway, ClockGateway, ConversationGateway, Look, QuestionGateway, Seen,
         Session as Live, SessionGateway, Standing,
     },
 };
@@ -144,10 +144,11 @@ impl<'a> TerminalGateway for Gateways<'a> {
     async fn look_in_color(&self, terminal: &Terminal<'a>) -> Result<String, Failure> {
         capture(&terminal.host, terminal.binary, terminal.pane(), true).await
     }
-    async fn verified_look(&self, terminal: &Terminal<'a>) -> Result<String, Failure> {
-        let (owner, screen) = tokio::join!(self.verify_owner(terminal), self.look(terminal));
+    async fn verified_look(&self, terminal: &Terminal<'a>) -> Result<Look, Failure> {
+        let look = look(&terminal.host, terminal.binary, terminal.pane());
+        let (owner, look) = tokio::join!(self.verify_owner(terminal), look);
         owner?;
-        screen
+        look
     }
     async fn view(&self, terminal: &Terminal<'a>) -> Result<View, Failure> {
         view(&terminal.host, terminal.binary, terminal.pane()).await

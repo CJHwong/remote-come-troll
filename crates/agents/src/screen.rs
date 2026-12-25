@@ -112,6 +112,17 @@ impl Screen {
             cursor: view.cursor,
         })
     }
+    pub fn rows(&self) -> &[Vec<Cell>] {
+        &self.rows
+    }
+    /// The column and the row.
+    pub fn cursor(&self) -> (usize, usize) {
+        self.cursor
+    }
+    /// The row of the cursor. It is empty when the cursor stands outside of the picture.
+    pub fn cursor_row(&self) -> &[Cell] {
+        self.rows.get(self.cursor.1).map_or(&[], Vec::as_slice)
+    }
     fn is_border(&self, row: usize) -> bool {
         self.rows.get(row).is_some_and(|cells| {
             cells.len() >= BORDER && cells[..BORDER].iter().all(|cell| cell.letter == '─')

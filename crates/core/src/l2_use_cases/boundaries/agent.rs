@@ -21,6 +21,9 @@ pub trait AgentGateway: Send + Sync {
     fn readiness(&self) -> Readiness;
     /// Whether a person left text in the input box.
     fn draft(&self, view: &View) -> Draft;
+    /// Whether a menu or a dialog of the client is open for sure, so that an Enter would
+    /// choose something.
+    fn shows_menu(&self, view: &View) -> bool;
     /// What the client lets its agent do, if the screen names it. A transcript can be older
     /// than the screen, because a person may change the mode without a message.
     fn shown_rights(&self, view: &View) -> Option<Rights>;

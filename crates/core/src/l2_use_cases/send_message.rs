@@ -144,14 +144,23 @@ pub(super) struct Delivery<'a, Gateways: TerminalGateway> {
     pub text: &'a str,
 }
 impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
-    /// The client is free, the pane is still its own, and no prompt is on the screen.
+    /// The client is free, the pane is still its own, and no prompt or menu is on the screen.
     pub async fn check(&self) -> Result<(), Failure> {
         self.check_client().await?;
         if !self.safety.refuse_on_prompt {
             return self.gateways.verify_owner(self.terminal).await;
         }
-        let screen = self.gateways.verified_look(self.terminal).await?;
-        let Some(marker) = self.safety.open_prompt(&screen) else {
+        let look = self.gateways.verified_look(self.terminal).await?;
+        let agent = known_agent(self.session)?;
+        if agent.shows_menu(&look.view) {
+            let name = agent.name();
+            return Err(Failure::new(
+                Kind::Conflict,
+                "permission_prompt",
+                format!("{name} has an open menu. Review the terminal before sending."),
+            ));
+        }
+        let Some(marker) = self.safety.open_prompt(&look.text) else {
             return Ok(());
         };
         Err(Failure::new(

@@ -2,7 +2,9 @@
 mod turns;
 
 use crate::{
-    Agent, file_name,
+    Agent,
+    commands::{gives_name, is_slash_command},
+    file_name,
     question::Form,
     screen::{Screen, letters},
     timeline::{Timeline, blocks, join, str_at},
@@ -31,8 +33,6 @@ const CODEX_INJECTED: &[&str] = &[
 
 static PLACE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Question (\d+)/(\d+) \(").expect("static regex"));
-static SLASH_COMMAND: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^/[\w-]+(?:\s|$)").expect("static regex"));
 
 fn place(text: &str) -> Option<(usize, usize)> {
     let found = PLACE.captures(text)?;
@@ -45,16 +45,6 @@ const FORM: Form = Form {
     submit: None,
     place,
 };
-
-fn is_slash_command(text: &str) -> bool {
-    SLASH_COMMAND.is_match(text.trim_start())
-}
-/// `/rename` with a name on one line. It keeps the thread, unlike a command such as `/new`,
-/// and with a name it opens no dialog, so the message path may send it to Codex.
-fn is_rename(text: &str) -> bool {
-    text.strip_prefix("/rename ")
-        .is_some_and(|name| !name.trim().is_empty() && !name.contains(['\n', '\r']))
-}
 
 pub(crate) struct Codex;
 impl Agent for Codex {
@@ -103,7 +93,7 @@ impl AgentGateway for Codex {
                 "Codex messages cannot contain a null character.",
             ));
         }
-        (is_slash_command(text) && !is_rename(text)).then(|| {
+        (is_slash_command(text) && !gives_name(text, "/rename")).then(|| {
             Failure::new(
                 Kind::Conflict,
                 "terminal_command",
@@ -146,6 +136,10 @@ impl AgentGateway for Codex {
         } else {
             Draft::Unreadable
         }
+    }
+    /// The user has not decided yet whether a menu of Codex may stop a message.
+    fn shows_menu(&self, _view: &View) -> bool {
+        false
     }
     fn shown_rights(&self, _view: &View) -> Option<Rights> {
         None
@@ -315,26 +309,6 @@ mod tests {
             scrolled: false,
         };
         assert_eq!(Codex.shown_rights(&view), None);
-    }
-
-    #[test]
-    fn slash_commands_are_not_file_paths() {
-        assert!(is_slash_command("  /status\n"));
-        assert!(is_slash_command("/test-plugin arg"));
-        assert!(!is_slash_command("/status.html"));
-        assert!(!is_slash_command("/ slash"));
-        // Codex may get a rename with a name, and no other command behind it.
-        assert!(is_rename("/rename Fix the /new page"));
-        for text in [
-            "/rename",
-            "/rename  ",
-            "/renamed x",
-            "/new",
-            "/rename a\n/new",
-            " /rename a",
-        ] {
-            assert!(!is_rename(text), "{text:?}");
-        }
     }
 
     /// A command could move the message to another thread, and a digit would send "None of

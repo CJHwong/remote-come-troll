@@ -1,6 +1,6 @@
 //! A console with one session on a scripted terminal, and a log of what was done to it.
 use super::boundaries::{
-    Activity, AgentGateway, Answering, ClockGateway, ConversationGateway, QuestionGateway,
+    Activity, AgentGateway, Answering, ClockGateway, ConversationGateway, Look, QuestionGateway,
     Readiness, Seen, Session, SessionGateway, Standing, TerminalGateway,
 };
 use crate::l1_entities::{
@@ -97,6 +97,9 @@ impl AgentGateway for Robot {
             Some(_) => Draft::Text,
             None => Draft::Unreadable,
         }
+    }
+    fn shows_menu(&self, view: &View) -> bool {
+        view.rows.iter().any(|row| row == "menu")
     }
     fn shown_rights(&self, view: &View) -> Option<Rights> {
         let mode = view.rows.iter().find_map(|row| row.strip_prefix("mode "))?;
@@ -271,6 +274,13 @@ impl Console {
         steps
     }
 }
+fn shown(screen: &str) -> View {
+    View {
+        rows: screen.lines().map(String::from).collect(),
+        cursor: (0, 0),
+        scrolled: false,
+    }
+}
 fn gone() -> Failure {
     Failure::new(Kind::Broken, "tmux", "the pane is gone")
 }
@@ -334,18 +344,17 @@ impl TerminalGateway for Console {
     async fn look_in_color(&self, terminal: &&'static str) -> Result<String, Failure> {
         self.look(terminal).await
     }
-    async fn verified_look(&self, terminal: &&'static str) -> Result<String, Failure> {
+    async fn verified_look(&self, terminal: &&'static str) -> Result<Look, Failure> {
         self.verify_owner(terminal).await?;
-        self.look(terminal).await
+        let text = self.look(terminal).await?;
+        Ok(Look {
+            view: shown(&text),
+            text,
+        })
     }
     async fn view(&self, terminal: &&'static str) -> Result<View, Failure> {
         self.step(format!("view {terminal}")).await?;
-        let screen = self.screen(terminal)?;
-        Ok(View {
-            rows: screen.lines().map(String::from).collect(),
-            cursor: (0, 0),
-            scrolled: false,
-        })
+        Ok(shown(&self.screen(terminal)?))
     }
     async fn write(
         &self,
