@@ -201,6 +201,12 @@ class Agent:
         }
         return self.rig.call(f"/api/sessions/{self.session}/held", body)
 
+    def write(self, text):
+        """The user of the page sends a message to this agent."""
+        path = f"/api/sessions/{self.session}/messages"
+        status, reply = self.rig.call(path, {"text": text, "expectedHost": "Local"})
+        assert status == 200, reply
+
 
 class Rig:
     """One private home, tmux server and console server for all agents."""
@@ -449,12 +455,15 @@ def a_file_behind_a_mark_waits_for_the_user(rig):
     asker, helper = rig.pair("mention", "claude", "claude", LIMITED, LIMITED)
     private = rig.work / "private.txt"
     private.write_text("Only the user reads this.")
-    result = asker.ask(helper, f"{QUESTION} It is in @{private} for you.")
-    assert result.returncode == 4 and " held\n" in result.stdout, result
-    card = helper.held()[0]
-    assert "file with @" in card["reason"], card
+    # The client takes out what nobody sees, and then it finds the word.
+    for hidden in ("", "\u200b", "\ufe0f", "\u180e"):
+        text = f"{QUESTION} It is in {hidden}@{private} for you."
+        result = asker.ask(helper, text)
+        assert result.returncode == 4 and " held\n" in result.stdout, result
+        card = helper.held()[0]
+        assert "file with @" in card["reason"], card
+        assert helper.decide(card, "drop")[0] == 200
     assert not any(QUESTION in turn.said for turn in helper.model.turns), "it arrived"
-    assert helper.decide(card, "drop")[0] == 200
     # The same mode on both sides, and no such word: nobody has to decide.
     sent(asker.ask(helper))
 
@@ -485,8 +494,22 @@ def a_mode_that_nobody_can_read_is_unknown(rig):
     assert helper.held()[0]["receiverMode"] == "unknown", helper.held()
 
 
+def a_low_pane_hides_the_mode(rig):
+    """Claude Code has no row for its mode then, and it writes no record of a change."""
+    asker, helper = rig.pair("low", "claude", "claude", LIMITED, LIMITED)
+    for agent in (asker, helper):
+        rig.tmux("resize-window", "-t", agent.pane, "-x", "130", "-y", "9")
+        until("the low pane", lambda: "manual mode on" not in agent.screen())
+    helper.key("BTab")
+    assert " held\n" in asker.ask(helper).stdout, helper.screen()
+    card = helper.held()[0]
+    assert card["senderMode"] == card["receiverMode"] == "unknown", card
+    assert helper.decide(card, "release")[0] == 200
+    helper.got(QUESTION)
+
+
 def a_last_word_with_a_mark_goes_out(kind, *words):
-    """The client opens a list for such a word, and an Enter would only pick from it."""
+    """An Enter would only pick from the list for such a word, or start a new line."""
 
     def check(rig):
         asker, helper = rig.pair(f"mark {kind}", "claude", kind)
@@ -499,14 +522,24 @@ def a_last_word_with_a_mark_goes_out(kind, *words):
     return check
 
 
+def characters_that_nobody_sees_keep_no_message_back(rig):
+    """Claude Code takes no Enter after a paste with a mark that turns the text."""
+    asker, helper = rig.pair("signs", "claude", "claude")
+    sent(asker.ask(helper, f"{QUESTION} \u202aNow\u202c \u200bplease"))
+    helper.got(f"{QUESTION} Now please")
+    until("the end of the turn", helper.is_free)
+    helper.write("Call \u202a+1 555\u202c")
+    helper.got("Call +1 555")
+
+
 def words_of_an_open_question_are_refused(rig):
     """The check after the paste would take them for a dialog, and keep the Enter back."""
-    asker, helper = rig.pair("prompt")
-    result = asker.ask(
-        helper, "It prints: Do you want to proceed? Which flag skips it?"
-    )
-    assert "error prompt_words:" in result.stderr, result
-    assert "proceed" not in helper.screen(), helper.screen()
+    asker, helper = rig.pair("prompt", "claude", "claude")
+    for hidden in ("", "\u200b"):
+        text = f"It prints: Do you want to pro{hidden}ceed? Which flag skips it?"
+        result = asker.ask(helper, text)
+        assert "error prompt_words:" in result.stderr, result
+    assert "flag" not in helper.screen(), helper.screen()
 
 
 def a_busy_agent_is_left_alone(kind):
@@ -748,9 +781,13 @@ CASES = {
     "mention": a_file_behind_a_mark_waits_for_the_user,
     "mode": another_mode_needs_another_decision,
     "narrow": a_mode_that_nobody_can_read_is_unknown,
-    "mark-claude": a_last_word_with_a_mark_goes_out("claude", "@/etc/hosts", "@notes"),
+    "low": a_low_pane_hides_the_mode,
+    "signs": characters_that_nobody_sees_keep_no_message_back,
+    "mark-claude": a_last_word_with_a_mark_goes_out(
+        "claude", "@/etc/hosts", "@notes", "C:\\temp\\", ":up"
+    ),
     "mark-codex": a_last_word_with_a_mark_goes_out(
-        "codex", "$ask-another-agent", "@notes"
+        "codex", "$ask-another-agent", "@notes", "C:\\temp\\"
     ),
     "prompt": words_of_an_open_question_are_refused,
     "busy-claude": a_busy_agent_is_left_alone("claude"),

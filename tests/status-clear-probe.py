@@ -62,7 +62,8 @@ def browser(root, session, *args):
         cwd=root,
         text=True,
         capture_output=True,
-        timeout=60,
+        # Only a run that hangs may reach this. One part takes 40 seconds, or 90 on a busy machine.
+        timeout=180,
     )
     if result.returncode or "### Error" in result.stdout:
         raise AssertionError(result.stdout + result.stderr)
