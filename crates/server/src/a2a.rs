@@ -16,6 +16,7 @@ use axum::{
 };
 use rc_troll_core::l1_entities::{
     envelope::TaskId,
+    failure::Kind,
     task::{State as Progress, Task},
 };
 use serde_json::{Value, json};
@@ -120,7 +121,12 @@ async fn send(app: &Shared, to: Place, headers: &HeaderMap, body: &[u8]) -> Answ
 }
 
 async fn read(app: &App, to: &Place, id: &TaskId) -> Answer {
-    let task = messages::read(app, to, id).await?;
+    // Only the task itself can be missing here. A receiver that is gone ends its task.
+    let task = messages::read(app, to, id).await;
+    let task = task.map_err(|failure| match failure.kind {
+        Kind::Missing => Refusal::no_task(),
+        _ => failure.into(),
+    })?;
     Ok(wire::task(&task, Moment::now()))
 }
 

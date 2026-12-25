@@ -421,3 +421,18 @@ async fn a_refused_ask_reaches_the_client_and_the_log_without_its_text() {
         "{log}"
     );
 }
+
+/// A client library turns this reason into an error of its own. Our name would tell it nothing.
+#[tokio::test]
+async fn an_unknown_task_has_the_reason_that_the_standard_names() {
+    let entry = entry(true).await;
+    for (method, end) in [("GET", ""), ("POST", ":cancel")] {
+        let path = format!("/api/a2a/Local/s-22/tasks/3f9a1c20{end}");
+        let (status, body) = entry.ask(method, &path, "").await;
+        assert_eq!((status, reason(&body)), (404, "TASK_NOT_FOUND"), "{path}");
+        assert_eq!(
+            body["error"]["details"][0]["domain"], "a2a-protocol.org",
+            "{path}"
+        );
+    }
+}
