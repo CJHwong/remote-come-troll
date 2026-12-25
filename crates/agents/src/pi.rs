@@ -1,5 +1,6 @@
 //! Pi: how it writes a conversation to its session file.
 mod screen;
+mod turns;
 
 use crate::{
     Agent,
@@ -39,11 +40,15 @@ impl Agent for Pi {
     fn takes_id(&self, id: &str) -> bool {
         !id.is_empty()
     }
+    fn first_rights(&self) -> Rights {
+        PERMISSIONS
+    }
     fn is_activity(&self, record: &Value) -> bool {
         let roles = ["user", "assistant", "toolResult", "bashExecution"];
         record["type"] == "message" && roles.contains(&str_at(&record["message"], "role"))
     }
     fn record(&self, timeline: &mut Timeline, record: &Value, stop: i64) {
+        turns::follow(timeline, record);
         self::record(timeline, record, stop);
     }
 }
@@ -88,9 +93,8 @@ impl AgentGateway for Pi {
     fn shows_menu(&self, view: &View) -> bool {
         Screen::read(view).is_some_and(|screen| screen::shows_menu(&screen))
     }
-    /// Pi asks for no permission.
     fn shown_rights(&self, _view: &View) -> Option<Rights> {
-        Some(Rights::Full)
+        Some(PERMISSIONS)
     }
 }
 /// When two extensions have the same command, Pi names them `/review:1` and `/review:2`. The
@@ -101,6 +105,8 @@ fn is_command(text: &str) -> bool {
     is_slash_command(text)
         || numbered.is_some_and(|name| name != "/skill" && is_slash_command(name))
 }
+/// Pi asks for no permission.
+const PERMISSIONS: Rights = Rights::Full;
 
 /// The rows come in the order of the file. A branch that a person left stays visible.
 fn record(timeline: &mut Timeline, record: &Value, stop: i64) {

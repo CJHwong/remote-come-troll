@@ -17,7 +17,7 @@ mod screen;
 pub mod timeline;
 mod tools;
 
-use rc_troll_core::l2_use_cases::boundaries::AgentGateway;
+use rc_troll_core::{l1_entities::rights::Rights, l2_use_cases::boundaries::AgentGateway};
 use serde_json::Value;
 use timeline::Timeline;
 
@@ -34,6 +34,10 @@ pub trait Agent: AgentGateway {
     /// Whether a session of this agent can have `id`. An event can carry any text.
     fn takes_id(&self, id: &str) -> bool {
         is_uuid(id)
+    }
+    /// What the client lets its agent do before a record says it.
+    fn first_rights(&self) -> Rights {
+        Rights::Unknown
     }
     /// Whether a transcript record is a turn or a tool call. A title or a snapshot is not.
     fn is_activity(&self, record: &Value) -> bool;

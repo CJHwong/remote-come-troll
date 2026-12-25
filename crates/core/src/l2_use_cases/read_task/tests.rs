@@ -32,7 +32,7 @@ fn code(state: &State) -> &'static str {
 #[test]
 fn the_phase_and_the_client_give_the_state_together() {
     use Activity::{Busy, Idle, Unknown, Waiting};
-    use Phase::{Closed, Ended, Failed, Queued, Resting, Running, Stopped};
+    use Phase::{Closed, Ended, Failed, Faltered, Queued, Resting, Running, Stopped};
     let said = || words("Port 80.");
     let (now, later) = (Duration::ZERO, SETTLED);
     for (phase, words, activity, quiet, expected) in [
@@ -58,6 +58,10 @@ fn the_phase_and_the_client_give_the_state_together() {
         (Closed, None, Idle, now, "no_answer"),
         (Stopped, said(), Idle, now, "interrupted"),
         (Failed, None, Idle, now, "api"),
+        (Faltered, None, Idle, later, "api"),
+        (Faltered, None, Idle, now, "working"),
+        (Faltered, None, Busy, later, "working"),
+        (Faltered, None, Unknown, later, "working"),
     ] {
         let line = format!("{phase:?} {activity:?} {words:?} {quiet:?}");
         let course = Course {
@@ -71,6 +75,22 @@ fn the_phase_and_the_client_give_the_state_together() {
             expected,
             "{line}"
         );
+    }
+}
+
+/// Nothing can try again in a session that is gone.
+#[test]
+fn a_session_that_ended_with_an_error_failed() {
+    let course = |phase| {
+        Some(Course {
+            task: TaskId::from_number(1),
+            phase,
+            words: None,
+            mixed: false,
+        })
+    };
+    for (phase, expected) in [(Phase::Faltered, "api"), (Phase::Running, "closed")] {
+        assert_eq!(code(&closed(&State::Sent, course(phase))), expected);
     }
 }
 

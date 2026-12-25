@@ -146,7 +146,8 @@ pub struct Timeline {
     pub turns: Turns,
     /// The id and the text so far of the reply that the newest records belong to.
     pub(crate) reply: (String, String),
-    /// The id of the turn that took the newest message, for an agent that names its turns.
+    /// The id of the turn that took the newest message, or of the newest reply, as the agent
+    /// needs it.
     pub(crate) turn: String,
     /// When the transcript last grew.
     grew: Instant,
@@ -154,6 +155,8 @@ pub struct Timeline {
 }
 impl Timeline {
     pub fn new(agent: &'static dyn Agent, title: String) -> Self {
+        let mut turns = Turns::default();
+        turns.rights = agent.first_rights();
         Self {
             agent,
             title,
@@ -169,7 +172,7 @@ impl Timeline {
             queued_total: 0,
             pending_bash: None,
             question: None,
-            turns: Turns::default(),
+            turns,
             reply: Default::default(),
             turn: String::new(),
             grew: Instant::now(),

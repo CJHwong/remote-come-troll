@@ -108,7 +108,10 @@ async fn last_words<Row>(
 /// Nothing can come after the words that the session said.
 fn closed(state: &State, course: Option<Course>) -> State {
     if let Some(course) = &course
-        && matches!(course.phase, Phase::Stopped | Phase::Failed)
+        && matches!(
+            course.phase,
+            Phase::Stopped | Phase::Faltered | Phase::Failed
+        )
     {
         return followed(course, Activity::Idle, SETTLED);
     }
@@ -142,21 +145,28 @@ fn followed(course: &Course, activity: Activity, quiet: Duration) -> State {
     match course.phase {
         Phase::Queued => State::Sent,
         Phase::Stopped => State::Failed(interrupted()),
-        Phase::Failed => State::Failed(Failure::new(
-            Kind::Broken,
-            "api",
-            "The other agent got an error from its model and stopped.",
-        )),
+        Phase::Failed => State::Failed(model_error()),
         Phase::Closed => finished(words),
         _ if activity == Activity::Waiting => State::Waiting(words),
         Phase::Ended if activity != Activity::Busy => finished(words),
+        // A client that tries again stays busy until its last try. Its first event can come
+        // after the first error, so the transcript must be quiet too.
+        Phase::Faltered if settled => State::Failed(model_error()),
         // Some clients leave no record when a person stops a turn before its first word.
         Phase::Running if settled => match words {
             Some(words) => State::Done(words),
             None => State::Failed(interrupted()),
         },
-        Phase::Running | Phase::Resting | Phase::Ended => State::Working(words),
+        Phase::Running | Phase::Resting | Phase::Ended | Phase::Faltered => State::Working(words),
     }
+}
+
+fn model_error() -> Failure {
+    Failure::new(
+        Kind::Broken,
+        "api",
+        "The other agent got an error from its model and stopped.",
+    )
 }
 
 fn interrupted() -> Failure {
