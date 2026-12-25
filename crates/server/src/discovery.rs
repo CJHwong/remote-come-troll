@@ -15,6 +15,7 @@ use crate::{
     transport::Host,
 };
 use events::{Event, Reader};
+use rc_troll_agents::CODEX;
 use remotes::Remote;
 use scan::Origin;
 pub(crate) use scan::Rollouts;
@@ -424,7 +425,7 @@ impl Discovery {
             config: &home,
             profile: "codex",
         };
-        let mut codex = scan::codex_rows(&origin, panes, procs, events);
+        let mut codex = scan::event_rows(CODEX, &origin, panes, procs, events);
         let hints = profiles::session_homes("codex", events, panes, procs);
         let homes = profiles::local_homes(
             "codex",
@@ -486,7 +487,7 @@ impl Discovery {
                     .fallback(&origin, &codex, panes, procs, events),
             );
         }
-        scan::complete_codex_titles(&mut codex);
+        scan::complete_titles(&mut codex);
         rows.extend(codex);
         rows
     }
