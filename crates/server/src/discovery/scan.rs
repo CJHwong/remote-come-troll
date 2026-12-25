@@ -1,10 +1,10 @@
-use super::events::Events;
+use super::events::{Event, Events};
 use super::{Session, children, integer, string, valid_id};
 use crate::{
     terminal::{Pane, Proc, is_descendant},
     transport::{Host, local_program, remote_path_expr, remote_program},
 };
-use rc_troll_agents::{CLAUDE, CODEX};
+use rc_troll_agents::{Agent, CLAUDE, CODEX};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -318,16 +318,27 @@ fn claude_transcript(profile: &Path, cwd: &str, id: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn codex_rows(
+/// The sessions that `agent` reported and that have not ended. An event of another agent, or
+/// of one that nobody knows, never counts.
+pub(super) fn live_threads<'a>(
+    agent: &'static dyn Agent,
+    events: &'a Events,
+) -> impl Iterator<Item = &'a Event> {
+    events
+        .latest
+        .values()
+        .filter(move |e| e.agent == agent.runtime() && !e.ended())
+}
+
+/// The rows of an agent whose sessions come from its events.
+pub(super) fn event_rows(
+    agent: &'static dyn Agent,
     origin: &Origin,
     panes: &Panes,
     procs: &Processes,
     events: &Events,
 ) -> Vec<Session> {
-    events
-        .latest
-        .values()
-        .filter(|e| e.agent == CODEX.runtime() && !e.ended())
+    live_threads(agent, events)
         .filter_map(|e| {
             let pane = pane_for(e.pid, panes, procs, &e.tmux, &e.cwd)?;
             let local = origin.host == "Local";
@@ -344,8 +355,8 @@ pub(super) fn codex_rows(
             };
             Some(Session {
                 session_id: e.id.clone(),
-                runtime: CODEX.runtime().into(),
-                profile: "codex".into(),
+                runtime: agent.runtime().into(),
+                profile: origin.profile.into(),
                 title: if title.is_empty() {
                     clean_title(&pane.title, origin.hostname).to_owned()
                 } else {
@@ -372,13 +383,13 @@ pub(super) fn codex_rows(
                 config_dir: origin.config.into(),
                 host: origin.host.into(),
                 ssh: origin.ssh.into(),
-                thread_verified: CODEX.runs_as(&procs[&e.pid].comm),
+                thread_verified: agent.runs_as(&procs[&e.pid].comm),
                 ..Default::default()
             })
         })
         .collect()
 }
-pub(super) fn complete_codex_titles(rows: &mut [Session]) {
+pub(super) fn complete_titles(rows: &mut [Session]) {
     for s in rows.iter_mut().filter(|s| s.title.is_empty()) {
         s.title = s.session_id.chars().take(12).collect();
     }
@@ -574,6 +585,52 @@ impl Rollouts {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_the_named_agent_gets_rows_from_its_events() {
+        let mut events = Events::default();
+        for (agent, id, end) in [("codex", "a", 100), ("pi", "b", 200), ("helper", "c", 300)] {
+            let record = json!({"ts":10,"agent":agent,"session":id,"event":"SessionStart",
+                "agent_pid":11,"cwd":"/work","title":"Fix the tests"});
+            events.ingest_at(record.to_string().as_bytes(), "day", end);
+        }
+        let origin = Origin {
+            host: "Local",
+            hostname: "desk",
+            ssh: "",
+            config: "/config",
+            profile: "codex",
+        };
+        let pane = Pane {
+            pane_id: "%1".into(),
+            pane_pid: 10,
+            ..Default::default()
+        };
+        let process = Proc {
+            pid: 11,
+            ppid: 10,
+            comm: "/opt/bin/codex".into(),
+            ..Default::default()
+        };
+        let panes = Panes::from([("%1".into(), pane)]);
+        let processes = Processes::from([(11, process)]);
+        let rows = event_rows(CODEX, &origin, &panes, &processes, &events);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(
+            (row.session_id.as_str(), row.runtime.as_str()),
+            ("a", "codex")
+        );
+        assert_eq!(
+            (row.profile.as_str(), row.title.as_str()),
+            ("codex", "Fix the tests")
+        );
+        assert_eq!(
+            (row.config_dir.as_str(), row.pane_id.as_str()),
+            ("/config", "%1")
+        );
+        assert!(row.thread_verified && !row.named && !row.status_official);
+    }
 
     #[test]
     fn directory_fallback_does_not_claim_a_live_or_ended_thread() {

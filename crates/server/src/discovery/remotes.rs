@@ -9,6 +9,7 @@ use crate::{
     terminal::{list_panes, process_table},
     transport::{Host, quote, remote_path_expr},
 };
+use rc_troll_agents::CODEX;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -208,7 +209,7 @@ impl Remote {
             profile: "codex",
             config: &config.codex_home,
         };
-        let mut codex = scan::codex_rows(&origin, &panes, &procs, events);
+        let mut codex = scan::event_rows(CODEX, &origin, &panes, &procs, events);
         for row in &mut codex {
             let title = events.title(&row.session_id);
             if !title.is_empty() {
@@ -233,7 +234,7 @@ impl Remote {
                 row.named = true;
             }
         }
-        scan::complete_codex_titles(&mut codex);
+        scan::complete_titles(&mut codex);
         homes
             .codex_paths(
                 &self.host,
