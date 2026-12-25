@@ -24,6 +24,16 @@ Use the debug build in an emulator only. On a real phone, install the [release b
 3. Confirm the phone and web console show the same tmux sessions. Standalone terminal tabs stay in the Mac menu. Background and reopen the app, change networks and verify the saved token reconnects. A disconnected SSH machine should leave local sessions usable.
 4. To revoke one device, press **Revoke** on its row in **Connect**. Press **Revoke all devices** to clear the list. A revoked device loses its session immediately and must scan a fresh code to return. **Rotate address** replaces the host identity and ticket; enrolled devices need the new QR ticket, but keep their saved token.
 
+## Notifications
+
+The app asks for two permissions on the first connection: to show notifications, and to run in the background without a battery limit. The second one is optional, but alerts come late without it.
+
+- The app keeps its private connection open while it is behind other apps. It uses no push service, so nothing about a session passes through Google.
+- Alerts come from the connected computer and the machines it watches.
+- A notification holds the session name and its state. The lock screen never shows message text.
+- Swipe the app away to stop the connection and the alerts.
+- The app writes when each alert came, how old it was, and the battery level to `Android/data/com.hoss.remote_come_troll_phone/files/alerts.log`. The log holds no names and no text.
+
 ## Release build
 
 Create a private, untracked `android/key.properties` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Use an absolute path to the release keystore outside the checkout. Preserve the signing key and increment the build number for updates.
