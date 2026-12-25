@@ -411,6 +411,9 @@ body::-webkit-scrollbar,
   min-height: 0;
   border-right: 1px solid var(--line);
   background: var(--side);
+  /* A long press on a row is a press, not a selection of its text. */
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .sidebar-inner {
@@ -2872,7 +2875,8 @@ a:active {
 .composer textarea {
   flex: 1;
   min-width: 0;
-  min-height: 34px;
+  /* No fixed minimum: Android scales the line with the text size of the phone, and the
+     text of a box that is higher than its line stands at the top. */
   max-height: 160px;
   border: 0;
   outline: none;
@@ -3037,8 +3041,8 @@ a:active {
 
   .brand {
     align-items: flex-end;
-    height: calc(118px + env(safe-area-inset-top, 0px));
-    padding: 0 18px 14px;
+    height: calc(100px + env(safe-area-inset-top, 0px));
+    padding: 0 18px 16px;
     border-bottom: 2px solid var(--outline);
   }
 
@@ -3049,11 +3053,15 @@ a:active {
 
   .brand-name {
     flex: none;
-    width: 150px;
-    font-size: 27px;
+    /* One line beside the troll, also on the cover of a foldable. */
+    font-size: clamp(17px, 5.7vw, 25px);
     padding-top: 0;
-    line-height: 27px;
-    white-space: normal;
+  }
+
+  .brand .peek {
+    right: 14px;
+    width: 122px;
+    height: 64px;
   }
 
   .side-foot {

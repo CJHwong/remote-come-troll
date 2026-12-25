@@ -2311,8 +2311,17 @@ function editUnsent(id) {
 
 function resizeComposer() {
   composerEl.style.height = "auto";
+  // A hidden box has no lines to count. The observer below comes back when it shows.
+  if (!composerEl.offsetWidth) return;
   composerEl.style.height = `${Math.min(composerEl.scrollHeight, 160)}px`;
 }
+
+let composerWidth = 0;
+new ResizeObserver(() => {
+  if (composerEl.offsetWidth === composerWidth) return;
+  composerWidth = composerEl.offsetWidth;
+  resizeComposer();
+}).observe(composerEl);
 
 function showSendError(message) {
   sendError.textContent = message;
