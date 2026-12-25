@@ -4,6 +4,7 @@ pub(crate) mod retention;
 use board::Board;
 pub use retention::checkpoint;
 mod events;
+mod pi;
 mod profiles;
 mod remote_profiles;
 mod remotes;
@@ -104,13 +105,19 @@ impl From<bool> for Fresh<'_> {
 }
 
 type RolloutCache = HashMap<PathBuf, (Instant, Rollouts)>;
+/// What the last scans read from the files of the agents.
+#[derive(Default)]
+struct ScanCache {
+    rollouts: RolloutCache,
+    pi: pi::Headers,
+}
 #[derive(Default)]
 struct Local {
     reader: Reader,
     scanned: Option<Instant>,
     rows: Vec<Session>,
     error: String,
-    rollouts: Arc<Mutex<RolloutCache>>,
+    rollouts: Arc<Mutex<ScanCache>>,
 }
 pub(crate) fn now_secs() -> f64 {
     std::time::SystemTime::now()
@@ -350,7 +357,7 @@ impl Discovery {
         }
         local.rows.clone()
     }
-    async fn refresh_local(&self, cache: &mut RolloutCache) {
+    async fn refresh_local(&self, cache: &mut ScanCache) {
         let host = Host::local();
         let (panes, procs) = tokio::join!(list_panes(&host, "tmux"), process_table(&host));
         let (rows, error) = match (panes, procs) {
@@ -371,7 +378,7 @@ impl Discovery {
     }
     async fn local_scan(
         &self,
-        rollouts: &mut RolloutCache,
+        cache: &mut ScanCache,
         events: &events::Events,
         panes: &scan::Panes,
         procs: &scan::Processes,
@@ -379,6 +386,7 @@ impl Discovery {
         if panes.is_empty() || procs.is_empty() {
             return vec![];
         }
+        let ScanCache { rollouts, pi } = cache;
         let config = &self.config.agents;
         let claude_hints = profiles::session_homes("claude", events, panes, procs);
         let homes = profiles::local_homes(
@@ -489,6 +497,7 @@ impl Discovery {
         }
         scan::complete_titles(&mut codex);
         rows.extend(codex);
+        rows.extend(pi::local_rows(&self.hostname, pi, events, panes, procs));
         rows
     }
     pub async fn diagnostics(&self) -> Value {
@@ -554,14 +563,12 @@ impl Discovery {
         let Ok(start) = PrimitiveDateTime::parse(&text, &format) else {
             return false;
         };
-        let threads: HashSet<_> = events
-            .latest
-            .values()
+        let Some(agent) = rc_troll_agents::find(&s.runtime) else {
+            return false;
+        };
+        let threads: HashSet<_> = scan::live_threads(agent, &events)
             .filter(|e| {
-                e.agent == s.runtime
-                    && e.pid == s.agent_pid
-                    && !e.ended()
-                    && e.pid_ts >= start.assume_utc().unix_timestamp() as f64
+                e.pid == s.agent_pid && e.pid_ts >= start.assume_utc().unix_timestamp() as f64
             })
             .map(|e| &e.id)
             .collect();
@@ -701,11 +708,10 @@ fn overlay(s: &mut Session, e: &Event, now: f64) {
     }
     .into();
 }
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+/// Whether a session ID can stand in a path. `pi --session-id` also takes a dot inside it.
+pub(crate) fn valid_id(id: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    !id.is_empty() && !id.starts_with('.') && id.bytes().all(plain)
 }
 fn string<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -741,6 +747,16 @@ mod tests {
     use crate::terminal::{Pane, Proc};
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn a_session_id_can_stand_in_a_path() {
+        for id in ["1f0c-22", "made_up", "release-1.2", "a..b"] {
+            assert!(valid_id(id), "{id}");
+        }
+        for id in ["", ".", "..", ".git", "a/b", "a b", "a%2e", "名"] {
+            assert!(!valid_id(id), "{id}");
+        }
+    }
 
     #[test]
     fn stale_registry_targets_cannot_escape_the_agent_process_tree() {
@@ -1011,6 +1027,43 @@ mod freshness_tests {
         d.local.lock().await.rows.clear();
         assert!(d.console_view().await.is_empty());
         assert_eq!(d.view(false).await.len(), 3);
+    }
+
+    /// `kill` and a full queue can lose the end of a session, and the pane of Pi still has one.
+    #[tokio::test]
+    async fn a_pane_is_confirmed_for_the_newest_session_of_pi_but_not_for_one_of_two_threads() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("hosts");
+        fs::create_dir(&dir).unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = root.path().into();
+        let d = Discovery::new(config);
+        let mut log =
+            fs::File::create(dir.join(format!("{}-2099-02-03.jsonl", d.hostname))).unwrap();
+        let pid = std::process::id() as i32;
+        let mut start = |agent: &str, id: &str| {
+            let record = json!({"agent":agent,"event":"SessionStart","session":id,"agent_pid":pid,
+                "ts":now_secs() as i64 + 1});
+            writeln!(log, "{record}").unwrap();
+        };
+        let row = |runtime: &str, id: &str| Session {
+            host: "Local".into(),
+            session_id: id.into(),
+            runtime: runtime.into(),
+            agent_pid: pid,
+            thread_verified: true,
+            ..Default::default()
+        };
+        start("pi", "p-1");
+        start("codex", "c-1");
+        assert!(d.confirms_thread(&row("pi", "p-1")).await);
+        assert!(d.confirms_thread(&row("codex", "c-1")).await);
+        start("pi", "p-2");
+        start("codex", "c-2");
+        assert!(d.confirms_thread(&row("pi", "p-2")).await);
+        assert!(!d.confirms_thread(&row("pi", "p-1")).await);
+        assert!(!d.confirms_thread(&row("codex", "c-2")).await);
+        assert!(!d.confirms_thread(&row("helper", "p-2")).await);
     }
 
     /// To hide a row is about the list of the user. The session still runs, so a task that

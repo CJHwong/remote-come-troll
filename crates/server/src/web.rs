@@ -3,7 +3,7 @@ use crate::{
     auth::{self, Context, Role},
     config::Config,
     connect::Connect,
-    discovery::{Discovery, Lookup, Scope, Session, select_row},
+    discovery::{Discovery, Lookup, Scope, Session, select_row, valid_id},
     error::{ApiError, Result},
     files, held, images, terminal,
     transcripts::Store,
@@ -133,12 +133,7 @@ fn scoped(s: &Session, host: Option<&str>) -> Result<()> {
     Ok(())
 }
 pub(crate) fn validate_id(id: &str) -> Result<()> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
+    if id.len() > 128 || !valid_id(id) {
         Err(ApiError::new(404, "", "unknown session"))
     } else {
         Ok(())

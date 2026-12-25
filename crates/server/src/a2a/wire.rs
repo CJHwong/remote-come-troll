@@ -1,7 +1,7 @@
 //! The words of A2A 1.0 (HTTP+JSON binding): from core types to JSON, and from JSON to a
 //! request. Only pure functions, so a test can compare a whole answer.
 use crate::{
-    discovery::Session,
+    discovery::{Session, valid_id},
     error::ApiError,
     terminal::messages::{Place, Question},
 };
@@ -221,12 +221,9 @@ pub fn check_media_type(stated: Option<&str>) -> Result<(), Refusal> {
 }
 
 fn sender(message: &Value) -> Result<String, Refusal> {
-    let is_id = |id: &&str| {
-        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
-        (1..=128).contains(&id.len()) && id.bytes().all(plain)
-    };
     let id = message["metadata"][SENDER]["session"].as_str();
-    let id = id.filter(is_id).ok_or_else(|| {
+    let id = id.filter(|id| id.len() <= 128 && valid_id(id));
+    let id = id.ok_or_else(|| {
         ApiError::new(
             400,
             "no_sender",
