@@ -72,7 +72,20 @@ async fn deliver_in_time<Gateways: TerminalGateway + ClockGateway>(
     message: Message<'_, Gateways::Image>,
 ) -> Result<(), Failure> {
     let written = AtomicBool::new(false);
-    let delivery = deliver(gateways, safety, message, &written);
+    in_time(
+        gateways,
+        &written,
+        deliver(gateways, safety, message, &written),
+    )
+    .await
+}
+
+/// Stop a delivery that takes too long. `written` tells whether the text may be in the pane.
+pub(super) async fn in_time<Gateways: ClockGateway, Value: Send>(
+    gateways: &Gateways,
+    written: &AtomicBool,
+    delivery: impl Future<Output = Result<Value, Failure>> + Send,
+) -> Result<Value, Failure> {
     match gateways.within(SEND_BUDGET, delivery).await {
         Some(result) => result,
         None if written.load(Ordering::Relaxed) => {
@@ -114,29 +127,25 @@ async fn deliver<Gateways: TerminalGateway>(
     };
     delivery.check().await?;
     if message.parts.is_empty() {
-        written.store(true, Ordering::Relaxed);
-        gateways
-            .write(&terminal, message.text, Input::Message)
-            .await?;
-    } else {
-        let pastes = delivery.prepare(message.parts).await?;
-        written.store(true, Ordering::Relaxed);
-        delivery.paste(&pastes).await?;
+        return delivery.send(written).await;
     }
+    let pastes = delivery.prepare(message.parts).await?;
+    written.store(true, Ordering::Relaxed);
+    delivery.paste(&pastes).await?;
     delivery.submit().await
 }
 
 /// One message on its way to one locked pane.
-struct Delivery<'a, Gateways: TerminalGateway> {
-    gateways: &'a Gateways,
-    safety: &'a Safety<'a>,
-    session: &'a Session<Gateways::Row>,
-    terminal: &'a Gateways::Terminal,
-    text: &'a str,
+pub(super) struct Delivery<'a, Gateways: TerminalGateway> {
+    pub gateways: &'a Gateways,
+    pub safety: &'a Safety<'a>,
+    pub session: &'a Session<Gateways::Row>,
+    pub terminal: &'a Gateways::Terminal,
+    pub text: &'a str,
 }
 impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
     /// The client is free, the pane is still its own, and no prompt is on the screen.
-    async fn check(&self) -> Result<(), Failure> {
+    pub async fn check(&self) -> Result<(), Failure> {
         self.check_client().await?;
         if !self.safety.refuse_on_prompt {
             return self.gateways.verify_owner(self.terminal).await;
@@ -151,6 +160,15 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
             "a prompt is open in the terminal; review it before sending",
         )
         .with_detail(marker))
+    }
+
+    /// Paste the text and press Enter.
+    pub async fn send(&self, written: &AtomicBool) -> Result<(), Failure> {
+        written.store(true, Ordering::Relaxed);
+        self.gateways
+            .write(self.terminal, self.text, Input::Message)
+            .await?;
+        self.submit().await
     }
 
     async fn check_client(&self) -> Result<(), Failure> {

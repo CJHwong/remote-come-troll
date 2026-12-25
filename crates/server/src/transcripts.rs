@@ -414,8 +414,12 @@ pub struct Store {
     sessions: Mutex<HashMap<Key, Entry>>,
     clock: AtomicU64,
 }
-fn unread(message: &str) -> Failure {
-    Failure::new(Kind::Broken, "transcript", message)
+fn unreadable(_: io::Error) -> Failure {
+    Failure::new(
+        Kind::Broken,
+        "transcript",
+        "Could not read the session's transcript.",
+    )
 }
 impl Store {
     fn key(s: &Session) -> Key {
@@ -504,32 +508,34 @@ impl Store {
     }
     /// The open question as the transcript has it now, never from the cache.
     pub async fn question(&self, s: &Session) -> Result<Option<Open>, Failure> {
-        let question = self.read(s, |timeline| timeline.question.clone()).await?;
-        Ok(question.flatten())
+        let question = self.read(s, |timeline| timeline.question.clone()).await;
+        Ok(question.map_err(unreadable)?.flatten())
     }
-    /// The turns as the transcript has them now, and how long it has not grown.
+    /// The turns as the transcript has them now, and how long it has not grown. Nothing when
+    /// the session has no transcript.
     pub async fn turns<Answer>(
         &self,
         s: &Session,
         look: impl FnOnce(&Turns, Duration) -> Answer + Send,
-    ) -> Result<Answer, Failure> {
-        let answer = self
-            .read(s, |timeline| look(&timeline.turns, timeline.quiet()))
-            .await?;
-        answer.ok_or_else(|| unread("This session has no transcript yet."))
+    ) -> Result<Option<Answer>, Failure> {
+        let look = |timeline: &Timeline| look(&timeline.turns, timeline.quiet());
+        match self.read(s, look).await {
+            // A new session writes its transcript with its first message.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            read => read.map_err(unreadable),
+        }
     }
     /// Read what is new, then look. Nothing when the session has no transcript.
     async fn read<Answer>(
         &self,
         s: &Session,
         look: impl FnOnce(&Timeline) -> Answer + Send,
-    ) -> Result<Option<Answer>, Failure> {
+    ) -> io::Result<Option<Answer>> {
         let Some((entry, usage)) = self.tailer(s) else {
             return Ok(None);
         };
         let mut tailer = entry.lock().await;
-        let read = tailer.refresh().await;
-        read.map_err(|_| unread("Could not read the session's transcript."))?;
+        tailer.refresh().await?;
         self.account(s, &usage, tailer.timeline.bytes());
         Ok(Some(look(&tailer.timeline)))
     }
@@ -623,6 +629,28 @@ mod tests {
         assert!(first >= REMOTE_SEQ_BASE);
     }
     use std::io::Write;
+
+    /// A message to a new session is on its way before the client writes the first record.
+    #[tokio::test]
+    async fn a_session_without_a_transcript_has_no_turns_and_no_error() {
+        let path = std::env::temp_dir().join(format!("rct-turns-{:016x}", rand::random::<u64>()));
+        let row = Session {
+            runtime: "claude".into(),
+            transcript_path: path.display().to_string(),
+            host: "Local".into(),
+            ..Session::default()
+        };
+        let store = Store::default();
+        let step = || store.turns(&row, |turns, _| turns.step());
+        assert_eq!(step().await.unwrap(), None);
+        assert_eq!(store.question(&row).await.unwrap_err().code, "transcript");
+        std::fs::write(&path, "{}\n").unwrap();
+        assert_eq!(step().await.unwrap(), Some(0));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(step().await.unwrap_err().code, "transcript");
+        std::fs::remove_dir(&path).unwrap();
+    }
 
     #[test]
     fn codex_removes_only_image_wrappers_and_preserves_caption_references() {

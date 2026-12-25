@@ -1,16 +1,18 @@
 //! A console with one session on a scripted terminal, and a log of what was done to it.
 use super::boundaries::{
-    Activity, AgentGateway, Answering, ClockGateway, QuestionGateway, Readiness, Session,
-    SessionGateway, TerminalGateway,
+    Activity, AgentGateway, Answering, ClockGateway, ConversationGateway, QuestionGateway,
+    Readiness, Seen, Session, SessionGateway, Standing, TerminalGateway,
 };
 use crate::l1_entities::{
     dialog::{Dialog, Row},
+    envelope::TaskId,
     failure::{Failure, Kind},
     input_box::{Draft, View},
     message::Input,
     question::{Choice, Open, Question},
     rights::Rights,
     safety::Safety,
+    turns::Turns,
 };
 use std::{
     pin::{Pin, pin},
@@ -141,7 +143,17 @@ impl Drop for Held {
     }
 }
 
+/// The session that sends a message to another one.
+pub const ASKER: &str = "a1";
+const ASKER_PANE: &str = "%9";
+
 pub struct Console {
+    /// What the list says about a session, and what a look at the machine says.
+    pub activity: Activity,
+    pub activity_now: Option<Activity>,
+    /// Sessions that no list has any more.
+    pub gone: Vec<&'static str>,
+    pub asker_screen: &'static str,
     pub agent: Option<&'static Robot>,
     /// The events belong to the thread in the pane.
     pub confirmed: bool,
@@ -154,9 +166,11 @@ pub struct Console {
     /// What the pane shows: the first now, and one more after each write or key. The last
     /// one stays. A look at `gone` fails.
     pub screens: Vec<&'static str>,
-    /// The step that never ends, such as `look` or `press 2`.
+    /// What somebody else did while this one waited for the pane.
+    pub meanwhile: Option<Box<dyn Fn() + Send + Sync>>,
+    /// How the step begins that never ends, such as `look` or `press 2`.
     pub stuck: &'static str,
-    /// The step that fails.
+    /// How the step begins that fails.
     pub broken: &'static str,
     /// What the agent asks, under the id `q1`.
     pub questions: Vec<Question>,
@@ -168,6 +182,10 @@ pub struct Console {
 impl Default for Console {
     fn default() -> Self {
         Self {
+            activity: Activity::Idle,
+            activity_now: None,
+            gone: vec![],
+            asker_screen: "mode full\n> ",
             agent: Some(&ROBOT),
             confirmed: true,
             needs_input: false,
@@ -176,6 +194,7 @@ impl Default for Console {
             host: "Local",
             pane: "%1",
             screens: vec!["ready"],
+            meanwhile: None,
             stuck: "",
             broken: "",
             questions: vec![question("Which one?", false, &["Red", "Blue"])],
@@ -192,7 +211,8 @@ impl Console {
     /// Note a step on the terminal, which may be the one that hangs or fails.
     async fn step(&self, step: impl Into<String> + Send) -> Result<(), Failure> {
         let step = step.into();
-        let (stuck, broken) = (step == self.stuck, step == self.broken);
+        let begins = |name: &str| !name.is_empty() && step.starts_with(name);
+        let (stuck, broken) = (begins(self.stuck), begins(self.broken));
         self.note(step);
         if stuck {
             std::future::pending::<()>().await;
@@ -201,6 +221,35 @@ impl Console {
     }
     pub fn steps(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
+    }
+    /// `ASKER` is the session that sends messages to the others. It has a pane of its own.
+    fn session(&self, id: &str, activity: Activity) -> Result<Session<()>, Failure> {
+        let asks = id == ASKER;
+        if self.gone.contains(&id) {
+            return Err(Failure::stale("this session is no longer live"));
+        }
+        Ok(Session {
+            id: id.into(),
+            title: if asks { "Plan" } else { "Fix login" }.into(),
+            folder: "/work".into(),
+            activity: if asks { Activity::Busy } else { activity },
+            host: self.host.into(),
+            pane: if asks { ASKER_PANE } else { self.pane }.into(),
+            offline: self.offline && !asks,
+            needs_input: self.needs_input,
+            agent: self.agent.map(|agent| agent as &dyn AgentGateway),
+            row: (),
+        })
+    }
+    fn screen(&self, pane: &str) -> Result<String, Failure> {
+        if pane == ASKER_PANE {
+            return Ok(self.asker_screen.into());
+        }
+        let shown = self.writes().len().min(self.screens.len() - 1);
+        match self.screens[shown] {
+            "gone" => Err(gone()),
+            screen => Ok(screen.into()),
+        }
     }
     /// The steps that change the terminal.
     pub fn writes(&self) -> Vec<String> {
@@ -218,21 +267,11 @@ impl SessionGateway for Console {
     type Row = ();
     async fn find(&self, id: &str, _host: Option<&str>) -> Result<Session<()>, Failure> {
         self.note("find");
-        Ok(Session {
-            id: id.into(),
-            title: "Fix login".into(),
-            folder: "/work".into(),
-            activity: Activity::Idle,
-            host: self.host.into(),
-            pane: self.pane.into(),
-            offline: self.offline,
-            needs_input: self.needs_input,
-            agent: self.agent.map(|agent| agent as &dyn AgentGateway),
-            row: (),
-        })
+        self.session(id, self.activity)
     }
-    async fn find_now(&self, id: &str, host: &str) -> Result<Session<()>, Failure> {
-        self.find(id, Some(host)).await
+    async fn find_now(&self, id: &str, _host: &str) -> Result<Session<()>, Failure> {
+        self.note("find now");
+        self.session(id, self.activity_now.unwrap_or(self.activity))
     }
     async fn list(&self) -> Vec<Session<()>> {
         self.find("s1", None).await.into_iter().collect()
@@ -248,44 +287,53 @@ impl SessionGateway for Console {
     }
 }
 impl TerminalGateway for Console {
-    type Terminal = ();
+    /// The name of the pane.
+    type Terminal = &'static str;
     type Guard = Held;
     type Image = ();
-    fn terminal(&self, _session: &Session<()>) -> Result<(), Failure> {
-        Ok(())
+    fn terminal(&self, session: &Session<()>) -> Result<&'static str, Failure> {
+        Ok(match session.id.as_str() {
+            ASKER => ASKER_PANE,
+            _ => self.pane,
+        })
     }
     async fn lock(&self, _session: &Session<()>) -> Held {
         self.note("lock");
+        if let Some(meanwhile) = &self.meanwhile {
+            meanwhile();
+        }
         Held(self.log.clone())
     }
-    async fn verify_owner(&self, _terminal: &()) -> Result<(), Failure> {
+    async fn verify_owner(&self, _terminal: &&'static str) -> Result<(), Failure> {
         let owned = self.step("owner").await;
         owned.map_err(|_| Failure::stale("another program has the pane"))
     }
-    async fn look(&self, _terminal: &()) -> Result<String, Failure> {
+    async fn look(&self, terminal: &&'static str) -> Result<String, Failure> {
         self.step("look").await?;
-        let shown = self.writes().len().min(self.screens.len() - 1);
-        match self.screens[shown] {
-            "gone" => Err(gone()),
-            screen => Ok(screen.into()),
-        }
+        self.screen(terminal)
     }
-    async fn look_in_color(&self, terminal: &()) -> Result<String, Failure> {
+    async fn look_in_color(&self, terminal: &&'static str) -> Result<String, Failure> {
         self.look(terminal).await
     }
-    async fn verified_look(&self, terminal: &()) -> Result<String, Failure> {
+    async fn verified_look(&self, terminal: &&'static str) -> Result<String, Failure> {
         self.verify_owner(terminal).await?;
         self.look(terminal).await
     }
-    async fn view(&self, terminal: &()) -> Result<View, Failure> {
-        let screen = self.look(terminal).await?;
+    async fn view(&self, terminal: &&'static str) -> Result<View, Failure> {
+        self.step(format!("view {terminal}")).await?;
+        let screen = self.screen(terminal)?;
         Ok(View {
             rows: screen.lines().map(String::from).collect(),
             cursor: (0, 0),
             scrolled: false,
         })
     }
-    async fn write(&self, _terminal: &(), text: &str, input: Input) -> Result<(), Failure> {
+    async fn write(
+        &self,
+        _terminal: &&'static str,
+        text: &str,
+        input: Input,
+    ) -> Result<(), Failure> {
         let kind = match input {
             Input::Message => "write",
             Input::Typed => "type",
@@ -293,11 +341,11 @@ impl TerminalGateway for Console {
         };
         self.step(format!("{kind} {text}")).await
     }
-    async fn press(&self, _terminal: &(), key: &str) -> Result<(), String> {
+    async fn press(&self, _terminal: &&'static str, key: &str) -> Result<(), String> {
         let pressed = self.step(format!("press {key}")).await;
         pressed.map_err(|error| error.message)
     }
-    async fn store_image(&self, _terminal: &(), _image: ()) -> Result<String, Failure> {
+    async fn store_image(&self, _terminal: &&'static str, _image: ()) -> Result<String, Failure> {
         self.note("store");
         Ok("/image.png".into())
     }
@@ -328,5 +376,56 @@ impl QuestionGateway<()> for Console {
             id: "q1".into(),
             questions: self.questions.clone(),
         }))
+    }
+}
+
+/// What the transcripts of the two sessions hold.
+pub struct Transcripts {
+    pub asker: Standing,
+    pub turns: Mutex<Turns>,
+    /// How long the transcript of the receiver has not grown.
+    pub quiet: Duration,
+    /// The session with a transcript that nobody can read.
+    pub unreadable: &'static str,
+}
+impl Default for Transcripts {
+    fn default() -> Self {
+        Self {
+            asker: Standing {
+                step: 0,
+                rights: Rights::Full,
+            },
+            turns: Mutex::default(),
+            quiet: Duration::ZERO,
+            unreadable: "",
+        }
+    }
+}
+impl Transcripts {
+    fn readable(&self, session: &Session<()>) -> Result<(), Failure> {
+        if session.id == self.unreadable {
+            return Err(Failure::new(Kind::Broken, "transcript", "no transcript"));
+        }
+        Ok(())
+    }
+}
+impl ConversationGateway<()> for Transcripts {
+    async fn standing(&self, session: &Session<()>) -> Result<Standing, Failure> {
+        self.readable(session)?;
+        if session.id == ASKER {
+            return Ok(self.asker.clone());
+        }
+        let turns = self.turns.lock().unwrap();
+        Ok(Standing {
+            step: turns.step(),
+            rights: turns.rights.clone(),
+        })
+    }
+    async fn seen(&self, session: &Session<()>, task: &TaskId) -> Result<Seen, Failure> {
+        self.readable(session)?;
+        Ok(Seen {
+            course: self.turns.lock().unwrap().find(task).cloned(),
+            quiet: self.quiet,
+        })
     }
 }

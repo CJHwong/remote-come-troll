@@ -15,7 +15,10 @@ pub(super) async fn live_session<Gateways: SessionGateway>(
     id: &str,
     host: Option<&str>,
 ) -> Result<Session<Gateways::Row>, Failure> {
-    let session = gateways.find(id, host).await?;
+    online(gateways.find(id, host).await?)
+}
+
+pub(super) fn online<Row>(session: Session<Row>) -> Result<Session<Row>, Failure> {
     if session.offline {
         return Err(Failure::new(
             Kind::Conflict,

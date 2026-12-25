@@ -2,6 +2,13 @@
 use super::{envelope::TaskId, failure::Failure, rights::Rights, turns::Reply};
 use std::time::Instant;
 
+/// A session on a machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Address<'a> {
+    pub host: &'a str,
+    pub session: &'a str,
+}
+
 /// One side of a task, as it was when the message came in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Party {
@@ -10,6 +17,14 @@ pub struct Party {
     pub title: String,
     pub agent: String,
     pub rights: Rights,
+}
+impl Party {
+    pub fn address(&self) -> Address<'_> {
+        Address {
+            host: &self.host,
+            session: &self.session,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +43,10 @@ pub enum State {
     Rejected(Failure),
 }
 impl State {
+    /// The receiver has the message, and it said nothing yet.
+    pub fn owes_an_answer(&self) -> bool {
+        matches!(self, Self::Sent | Self::Working(None) | Self::Waiting(None))
+    }
     /// Nothing changes any more.
     pub fn is_final(&self) -> bool {
         matches!(self, Self::Done(_) | Self::Failed(_) | Self::Rejected(_))
