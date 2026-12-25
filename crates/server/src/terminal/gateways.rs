@@ -45,17 +45,6 @@ impl Terminal<'_> {
     }
 }
 
-fn is_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if [8, 13, 18, 23].contains(&i) {
-                b == b'-'
-            } else {
-                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
-            }
-        })
-}
-
 fn activity(row: &Session) -> Activity {
     // An open question that the user saw already has the status "idle".
     if row.needs_input {
@@ -118,7 +107,10 @@ impl SessionGateway for Gateways<'_> {
     }
 
     async fn confirms_thread(&self, session: &Live<Session>) -> bool {
-        is_uuid(&session.row.session_id) && self.discovery.confirms_thread(&session.row).await
+        let row = &session.row;
+        let agent = rc_troll_agents::find(&row.runtime);
+        agent.is_some_and(|agent| agent.takes_id(&row.session_id))
+            && self.discovery.confirms_thread(row).await
     }
 
     async fn open_dialog(&self, session: &Live<Session>) -> Result<Option<String>, String> {
