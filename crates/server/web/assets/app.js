@@ -447,6 +447,7 @@ const app = $("#app");
 const mainEl = $(".main");
 const threadsEl = $("#threads");
 const threadsScroll = $("#threads-scroll");
+const focusGlide = $("#focus-glide");
 const lightAbove = $("#light-above");
 const lightBelow = $("#light-below");
 const brandEl = $("#brand");
@@ -1472,6 +1473,24 @@ function machineGroup(group, sessions, expanded) {
   return loading ? [el("div", "group-label", group), loadingRow()] : [];
 }
 
+let glideKey = "";
+let glidePlace = "";
+
+/** Puts the highlight behind the open session. It glides only when you open another one. */
+function placeFocusGlide() {
+  const row = threadsEl.querySelector('.thread[aria-current="true"]');
+  focusGlide.classList.toggle("shown", Boolean(row));
+  if (!row) return;
+  const place = `translateY(${threadsEl.offsetTop + row.offsetTop}px) scaleY(${row.offsetHeight / 100})`;
+  if (place === glidePlace) return;
+  // An opened session can change its place at once, so a glide on its way keeps going.
+  const travels = Boolean(glideKey) && (glideKey !== selectionKey() || focusGlide.getAnimations().length > 0);
+  focusGlide.classList.toggle("moves", travels);
+  glideKey = selectionKey();
+  glidePlace = place;
+  focusGlide.style.transform = place;
+}
+
 function showSelectedThread() {
   if (ui.selectedThreadId === selectionKey()) return;
   for (const button of threadsEl.querySelectorAll(".thread[data-session]")) {
@@ -1479,6 +1498,7 @@ function showSelectedThread() {
     button.setAttribute("aria-current", String(rowKey === selectionKey()));
   }
   ui.selectedThreadId = selectionKey();
+  placeFocusGlide();
   followFocusedRow();
 }
 
@@ -1530,6 +1550,7 @@ function renderThreads() {
     ...["Local", ...remote].flatMap((group) => machineGroup(group, rest, expanded)),
   ];
   threadsEl.replaceChildren(...(rows.length ? rows : [el("p", "threads-empty", "No tmux sessions.")]));
+  placeFocusGlide();
   followFocusedRow();
   updateThreadScroll();
 }
@@ -2208,7 +2229,9 @@ function selectSession(id, host = "") {
   startEvents();
   // The drawer starts to close first. Its slide then runs beside this work.
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (ui.selectedId === id && ui.selectedHost === host) render();
+    if (ui.selectedId !== id || ui.selectedHost !== host) return;
+    render();
+    chatInner.classList.add("arrives");
   }));
 }
 
@@ -2601,9 +2624,18 @@ function ansiIndex(hex) {
   return best;
 }
 
+const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6]+/g;
+
+/** The text in cells: a character that takes two of them gets the width of two. */
+function cellsHtml(text) {
+  return escapeHtml(text)
+    .replace(WIDE, '<span class="wide">$&</span>')
+    .replace(/\p{Emoji_Presentation}/gu, '<span class="emoji">$&</span>');
+}
+
 function ansiHtml(text) {
   const source = String(text ?? "");
-  if (!source.includes("\x1b[")) return escapeHtml(source);
+  if (!source.includes("\x1b[")) return cellsHtml(source);
   const parts = source.split(/\x1b\[([0-9;]*)m/);
   let html = "";
   let fgClass = "";
@@ -2620,7 +2652,7 @@ function ansiHtml(text) {
     if (fgClass) classes.push(fgClass);
     if (bgClass) classes.push(bgClass);
     const attr = classes.length ? ` class="${classes.join(" ")}"` : "";
-    html += `<span${attr}>${escapeHtml(clean)}</span>`;
+    html += `<span${attr}>${cellsHtml(clean)}</span>`;
   };
 
   for (let index = 0; index < parts.length; index += 1) {
@@ -3890,6 +3922,10 @@ function renderSettings() {
   }
 }
 
+chatInner.addEventListener("animationend", (event) => {
+  if (event.animationName === "session-arrives") chatInner.classList.remove("arrives");
+});
+
 function bindSettings() {
   for (const button of document.querySelectorAll(".settings-btn")) {
     button.addEventListener("click", () => {
@@ -3961,6 +3997,7 @@ function bind() {
     threadsScroll.addEventListener(name, () => { listMovedAt = performance.now(); }, { passive: true });
   }
   new ResizeObserver(scheduleThreadScroll).observe(threadsScroll);
+  new ResizeObserver(placeFocusGlide).observe(threadsEl);
   phoneLayout.addEventListener("change", placeUsage);
   placeUsage();
   followQuestion();

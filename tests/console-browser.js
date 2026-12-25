@@ -424,6 +424,68 @@ async (page) => {
     await close();
   }
 
+  // One highlight travels to the open session, and a pressed row leaves no gap beside it.
+  async function checkGlide() {
+    const { tab, close } = await open(DESKTOP, false);
+    const off = (id) => tab.evaluate((name) => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const [glide, line] = [box("#focus-glide"), box(`.thread[data-session="${name}"]`)];
+      return ["top", "bottom", "left", "right"].map((side) => Math.abs(glide[side] - line[side])).reduce((a, b) => Math.max(a, b));
+    }, id);
+    await choose(tab, "asks");
+    expect((await off("asks")) < 1, `the highlight is ${await off("asks")} px off`);
+    const start = await tab.evaluate(() => document.querySelector("#focus-glide").getBoundingClientRect().top);
+    const between = await tab.evaluate(async () => {
+      document.querySelector('.thread[data-session="done-2"]').click();
+      const tops = [];
+      for (let frame = 0; frame < 40; frame += 1) {
+        await new Promise(requestAnimationFrame);
+        tops.push(document.querySelector("#focus-glide").getBoundingClientRect().top);
+      }
+      return tops;
+    });
+    await tab.waitForTimeout(400);
+    const end = await tab.evaluate(() => document.querySelector("#focus-glide").getBoundingClientRect().top);
+    expect(between.some((top) => top > Math.min(start, end) + 5 && top < Math.max(start, end) - 5), "the highlight jumped");
+    expect((await off("done-2")) < 1, `the highlight stopped ${await off("done-2")} px off`);
+    await row(tab, "needle").click({ trial: true });
+    const line = await row(tab, "needle").boundingBox();
+    await tab.mouse.move(line.x + 30, line.y + line.height / 2);
+    await tab.mouse.down();
+    await tab.waitForTimeout(300);
+    const dent = await row(tab, "needle").locator(".hollow").boundingBox();
+    expect(dent.x <= line.x && dent.x + dent.width >= line.x + line.width, "the dent is narrower than its row");
+    await tab.mouse.move(700, 5);
+    await tab.mouse.up();
+    await close();
+  }
+
+  // Each character of a terminal takes one or two whole cells.
+  async function checkCells() {
+    const { tab, close } = await open(PHONE, true);
+    const widths = await tab.evaluate(async () => {
+      const screen = document.createElement("pre");
+      screen.className = "screen";
+      document.body.append(screen);
+      const measure = async (text, inner = text) => {
+        screen.innerHTML = `<span>${inner}</span>`;
+        await document.fonts.load("12px 'Terminal Symbols'", text);
+        await document.fonts.ready;
+        return screen.firstChild.getBoundingClientRect().width;
+      };
+      const cell = (await measure("abcdefghij")) / 10;
+      const found = {};
+      const signs = "─│╭█▌░\u{1fb39}\u{1fb0e}⠋❯●⎿⏺⏵↵⇣✻✔\uf115\uf1c5\ue74e\uf489\ue609\ue0b0\ue0a0\u{f0544}";
+      for (const sign of signs) found[sign] = (await measure(sign)) / cell;
+      const wide = (await measure("名稱", '<span class="wide">名稱</span>')) / cell;
+      screen.remove();
+      return { wrong: Object.entries(found).filter(([, cells]) => Math.abs(cells - 1) > 0.02), wide };
+    });
+    expect(!widths.wrong.length, `these signs do not fill one cell: ${JSON.stringify(widths.wrong)}`);
+    expect(Math.abs(widths.wide - 4) < 0.1, `two wide characters take ${widths.wide} cells`);
+    await close();
+  }
+
   // The side panel must move for each change, and end with nothing left over.
   async function checkPanelMotion() {
     const { tab, close } = await open(DESKTOP, false);
@@ -535,6 +597,7 @@ async (page) => {
   await checkAnswers();
   await checkKeys();
   await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant()]);
+  await Promise.all([checkGlide(), checkCells()]);
   const found = [];
   for (const scheme of ["light", "dark"]) {
     found.push(...(await Promise.all([
