@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
 ### Added
 
 - The Android app shows notifications while it is behind other apps. A permanent one lists the
