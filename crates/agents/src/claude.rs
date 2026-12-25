@@ -100,7 +100,8 @@ impl AgentGateway for Claude {
         }
     }
     fn shown_rights(&self, view: &View) -> Option<Rights> {
-        let footer = Screen::read(view)?.footer(FOOTER);
+        let screen = Screen::read(view)?;
+        let footer = screen.footer(FOOTER);
         let mut shown = MODES
             .iter()
             .filter(|(words, _)| footer.iter().any(|row| row.contains(words)));
@@ -108,6 +109,8 @@ impl AgentGateway for Claude {
             (Some((_, mode)), None) => Some(rights(mode)),
             // A narrow pane cuts the name, and a new mode has a name that nobody knows here.
             (None, _) if footer.iter().any(|row| names_a_mode(row)) => Some(Rights::Unknown),
+            // A low pane has no row for the mode, and the transcript can have an old one.
+            (None, _) if screen.ends_with_a_border() => Some(Rights::Unknown),
             _ => None,
         }
     }
@@ -503,6 +506,10 @@ mod tests {
         let mut early = view("❯\u{a0}", 2, "plan mode on");
         early.rows.resize(40, "  ".into());
         assert_eq!(Claude.shown_rights(&early), limited("plan"));
+        // A pane with few rows ends with the border of the box.
+        let mut low = view("❯\u{a0}", 2, "");
+        low.rows.truncate(5);
+        assert_eq!(Claude.shown_rights(&low), Some(Rights::Unknown));
         // Words of the conversation above the box do not count.
         assert_eq!(shown("  ? for shortcuts"), None);
         assert_eq!(shown("plan mode on, auto mode on"), None);
