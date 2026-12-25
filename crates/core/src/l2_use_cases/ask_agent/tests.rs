@@ -74,7 +74,14 @@ impl Pair {
             ask,
         ))
     }
+    /// The card of this user shows the newest rights that the server knows.
     fn release(&self, number: u32) -> Result<Task, Failure> {
+        let known = self.tasks.find("Local", "s1", &TaskId::from_number(number));
+        let rights = known.map_or(Rights::Unknown, |task| task.to.rights);
+        self.release_after(rights.name(), number)
+    }
+    /// The card shows these rights of the receiver.
+    fn release_after(&self, seen: &str, number: u32) -> Result<Task, Failure> {
         run(release_task(
             &self.console,
             &self.transcripts,
@@ -82,6 +89,7 @@ impl Pair {
             &self.tasks,
             TO,
             &TaskId::from_number(number),
+            seen,
         ))
     }
     fn read(&self, number: u32) -> Task {
@@ -396,6 +404,25 @@ fn a_held_message_goes_once_when_the_user_lets_it() {
     assert_eq!(pair.console.writes().len(), 2);
     pair.answers("Port 80.");
     assert!(matches!(pair.read(1).state, State::Done(_)));
+}
+
+/// The first device learned the new mode. The second one still shows the old card.
+#[test]
+fn a_card_that_is_out_of_date_releases_nothing() {
+    let mut pair = held(Console {
+        screens: vec!["mode plan\n> "],
+        ..Console::default()
+    });
+    pair.console.screens = vec![FREE];
+    for device in ["first", "second"] {
+        let error = pair.release_after("plan", 1).unwrap_err();
+        assert_eq!(error.code, "mode_changed", "{device}");
+    }
+    assert!(pair.console.writes().is_empty());
+    // The receiver plans again, as the old card says.
+    pair.console.screens = vec!["mode plan\n> "];
+    let task = pair.release_after("plan", 1).unwrap();
+    assert_eq!(task.state, State::Sent);
 }
 
 /// The user let a message go to a session that only plans. It may do everything now.

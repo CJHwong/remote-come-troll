@@ -988,7 +988,8 @@ async (page) => {
     }, [id, change]);
     server.hold = (id, list) => {
       lists[id] = list;
-      return server.tell(id, { held: list.length || undefined });
+      const held = list.map(({ task, receiverMode }) => ({ task, receiverMode }));
+      return server.tell(id, { held: list.length ? held : undefined });
     };
     await tab.route("**/sessions/*/held*", async (route) => {
       const id = route.request().url().split("/sessions/")[1].split("/")[0];
@@ -1007,7 +1008,8 @@ async (page) => {
   });
   const PORT = waiting("aaaaaaaa", `Which port do the tests use? ${"Read the setup of the tests first. ".repeat(12)}`, 1, { step: 2 });
   const NAME = waiting("bbbbbbbb", "Which name\u202e does the table have? \u{1f468}\u200d\u{1f33e}", 2);
-  const BUSY = () => ({ status: 409, json: { error: "The agent works on something.", code: "busy" } });
+  const refuse = (code) => () => ({ status: 409, json: { error: "Words for an agent.", code } });
+  const BUSY = refuse("busy");
 
   // A message from another agent waits. One card at a time, the oldest first, and only a press sends it.
   async function checkHeld() {
@@ -1054,6 +1056,10 @@ async (page) => {
     expect((await card.locator(".held-place").innerText()) === "", "one message still has a count");
     const shown = await card.locator(".held-text").innerText();
     expect(shown.includes("name[U+202E] does") && shown.includes("\u{1f468}\u200d\u{1f33e}"), `the card hides a character: ${shown}`);
+    // Another device learned of a new mode. The number of messages is still the same.
+    await server.hold("needle", [{ ...NAME, receiverMode: "acceptEdits" }]);
+    await card.getByText("accept edits").waitFor();
+    await tab.waitForTimeout(650);
     // The receiver has another mode than the card says, so the user must decide again.
     server.reply = async () => {
       await server.hold("needle", [{ ...NAME, receiverMode: "plan" }]);
@@ -1063,19 +1069,24 @@ async (page) => {
     await card.getByText("plan mode").waitFor();
     await tab.locator("#toast").getByText("another permission mode").waitFor();
     await tab.waitForTimeout(650);
-    server.reply = BUSY;
-    await press("Drop it");
-    await card.getByText("This session works on something else.").waitFor();
+    for (const [code, problem] of [["busy", "This session works on something else."], ["scan", "The server could not look at this session."]]) {
+      server.reply = refuse(code);
+      await press("Drop it");
+      await card.getByText(problem).waitFor();
+    }
     expect(await card.getByText("Which name").isVisible(), "an error took the message away");
     server.reply = null;
     await press("Drop it");
     await card.waitFor({ state: "hidden" });
-    const wanted = [["aaaaaaaa", "release"], ["bbbbbbbb", "release"], ["bbbbbbbb", "drop"], ["bbbbbbbb", "drop"]]
-      .map(([task, action]) => ({ id: "needle", task, action, expectedHost: "Local" }));
+    const last = await tab.locator("#toast").innerText();
+    expect(!last.includes("Sent"), `after a drop the page says: ${last}`);
+    const dropped = ["bbbbbbbb", "plan", "drop"];
+    const wanted = [["aaaaaaaa", "default", "release"], ["bbbbbbbb", "acceptEdits", "release"], dropped, dropped, dropped]
+      .map(([task, receiverMode, action]) => ({ id: "needle", task, receiverMode, action, expectedHost: "Local" }));
     expect(JSON.stringify(server.asked) === JSON.stringify(wanted), `the page asked for ${JSON.stringify(server.asked)}`);
     expect(!(await row(tab, "needle").locator(".thread-held").count()), "the mark stayed");
-    // The row said one, but another device was faster. The next message makes it one again.
-    await server.tell("needle", { held: 1 });
+    // The row still names a message, but another device was faster.
+    await server.tell("needle", { held: [{ task: "bbbbbbbb", receiverMode: "plan" }] });
     await tab.waitForTimeout(200);
     await server.hold("needle", [NAME]);
     await card.getByText("Which name").waitFor();

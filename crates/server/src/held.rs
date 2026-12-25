@@ -14,24 +14,29 @@ use axum::{
 use rc_troll_core::l1_entities::{
     envelope::TaskId,
     failure::Failure,
-    task::{State as Progress, Task},
+    task::{Party, State as Progress, Task},
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 
-/// Write the number of held messages into the rows of their receivers.
-pub fn count(app: &App, rows: &mut [Value]) {
+/// Name the held messages in the rows of their receivers.
+pub fn mark(app: &App, rows: &mut [Value]) {
     if app.agent_messages().is_ok() {
-        mark(&app.tasks.held(), rows);
+        add(&app.tasks.held(), rows);
     }
 }
 
-fn mark(held: &[(String, String)], rows: &mut [Value]) {
+/// The page reads the messages again when this list changes, so it has the mode too.
+fn add(held: &[(TaskId, Party)], rows: &mut [Value]) {
     for row in rows {
-        let here = |place: &&(String, String)| row["host"] == place.0 && row["id"] == place.1;
-        let number = held.iter().filter(here).count();
-        if number > 0 {
-            row["held"] = json!(number);
+        let here = |(_, to): &&(TaskId, Party)| row["host"] == to.host && row["id"] == to.session;
+        let messages: Vec<_> = held
+            .iter()
+            .filter(here)
+            .map(|(task, to)| json!({"task":task.as_str(),"receiverMode":to.rights.name()}))
+            .collect();
+        if !messages.is_empty() {
+            row["held"] = messages.into();
         }
     }
 }
@@ -94,7 +99,12 @@ pub async fn decide(
         .and_then(TaskId::read)
         .ok_or_else(|| ApiError::new(400, "task", "task is required"))?;
     match request["action"].as_str() {
-        Some("release") => arrived(messages::release(&app, context, to, task).await?)?,
+        Some("release") => {
+            let seen = request["receiverMode"]
+                .as_str()
+                .ok_or_else(|| ApiError::new(400, "receiverMode", "receiverMode is required"))?;
+            arrived(messages::release(&app, context, to, task, seen.into()).await?)?
+        }
         Some("drop") => {
             messages::discard(&app, context, &to, &task)?;
         }

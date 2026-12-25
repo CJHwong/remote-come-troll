@@ -148,13 +148,21 @@ fn record(
     app.trust.record(who, action, decision, &detail);
 }
 
-pub async fn release(app: &Arc<App>, who: Context, to: Place, id: TaskId) -> Result<Task, Failure> {
+/// `seen` names the rights of the receiver on the card that the user read.
+pub async fn release(
+    app: &Arc<App>,
+    who: Context,
+    to: Place,
+    id: TaskId,
+    seen: String,
+) -> Result<Task, Failure> {
     let app = app.clone();
     to_the_end(async move {
         let runtime = app.runtime.borrow().clone();
         let (gateways, safety) = (gateways(&runtime), safety(&runtime.config));
         let (store, tasks) = (&app.transcripts, &app.tasks);
-        let result = release_task(&gateways, store, &safety, tasks, to.address(), &id).await;
+        let at = to.address();
+        let result = release_task(&gateways, store, &safety, tasks, at, &id, &seen).await;
         record(&app, who, "agents.release", &to, &id, &result);
         result
     })

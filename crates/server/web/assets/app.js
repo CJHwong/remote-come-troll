@@ -1530,7 +1530,7 @@ function threadRow(session, offline) {
   button.dataset.session = session.id;
   button.dataset.host = session.host || "";
   const title = session.title || "(untitled)";
-  const description = [offline ? "Saved session. Machine offline" : stateLabel(session), session.held && heldWords(session.held)]
+  const description = [offline ? "Saved session. Machine offline" : stateLabel(session), session.held && heldWords(session.held.length)]
     .filter(Boolean).join(". ");
   button.classList.toggle("cached", offline);
   button.classList.toggle("asks", asksYou(session));
@@ -1549,7 +1549,7 @@ function threadRow(session, offline) {
   const main = el("span", "thread-main");
   main.append(el("span", "thread-title", title), el("span", "thread-meta", threadLine(session, offline)));
   button.append(mark, main, el("span", "thread-time", relativeTime(session.updatedAt)));
-  if (session.held) button.append(heldMark(session.held));
+  if (session.held) button.append(heldMark(session.held.length));
   return button;
 }
 
@@ -1803,10 +1803,10 @@ const held = heldPanel($("#held"), {
     if (!response.ok || !Array.isArray(data.held)) throw new Error(data.error || "Could not read the message that waits.");
     return data.held;
   },
-  async act({ id, host }, task, action) {
+  async act({ id, host }, { task, receiverMode }, action) {
     const lost = "The server did not answer. Look at the conversation before you try again.";
     try {
-      const { response, reply } = await sessionRequest({ id, host }, "held", { task, action }, 45000);
+      const { response, reply } = await sessionRequest({ id, host }, "held", { task, receiverMode, action }, 45000);
       return response.ok ? "" : HELD_PROBLEMS[reply?.code] || reply?.error || lost;
     } catch {
       return lost;

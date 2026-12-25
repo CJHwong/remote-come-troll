@@ -20,7 +20,10 @@ const visible = (text) =>
   text.replace(HIDDEN, (sign) => `[U+${sign.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`);
 
 /** What the user decides on. In another mode the same message needs a new look. */
-const decision = ({ task, receiverMode, reason }) => [task, receiverMode, reason].join("\n");
+const decision = ({ task, receiverMode }) => `${task} ${receiverMode}`;
+
+/** Everything that waits. The row of a session and the full list give the same words. */
+const summary = (list) => list.map(decision).sort().join("\n");
 
 const senderName = ({ title, host }, unnamed) => `${visible(title) || unnamed}${host === "Local" ? "" : ` on ${host}`}`;
 
@@ -29,7 +32,7 @@ export function heldPanel(root, api) {
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   let session = null;
   let row;
-  let count = 0;
+  let known = "";
   let reads = 0;
   let messages = [];
   let shown = "";
@@ -52,7 +55,7 @@ export function heldPanel(root, api) {
   function start() {
     session = row || null;
     reads += 1;
-    count = 0;
+    known = "";
     messages = [];
     busy = false;
     remove();
@@ -60,9 +63,9 @@ export function heldPanel(root, api) {
   }
 
   function compare() {
-    const waiting = row?.held || 0;
-    if (busy || waiting === count) return;
-    count = waiting;
+    const waiting = summary(row?.held || []);
+    if (busy || waiting === known) return;
+    known = waiting;
     if (waiting) {
       void read();
       return;
@@ -77,12 +80,12 @@ export function heldPanel(root, api) {
       const found = await api.load(session);
       if (mine !== reads) return;
       // The list can be newer than the row. The next news then differs, and reads again.
-      count = found.length;
+      known = summary(found);
       show(found.sort((one, other) => one.time - other.time));
     } catch (error) {
       if (mine !== reads) return;
       // The next news from the server tries again.
-      count = -1;
+      known = null;
       api.report(error.message);
     }
   }
@@ -218,13 +221,13 @@ export function heldPanel(root, api) {
     if (busy || leaving || api.offline() || performance.now() - shownAt < READ_FIRST) return;
     const asked = session;
     const seen = row;
-    const { task, sender } = messages[0];
+    const message = messages[0];
     const before = shown;
     const label = pressed.lastChild.data;
     busy = true;
     root.classList.add("busy");
     pressed.lastChild.data = doing;
-    const problem = await api.act(asked, task, action);
+    const problem = await api.act(asked, message, action);
     if (asked !== session) {
       if (problem) api.report(`${asked.title || "A session"}: ${problem}`);
       return;
@@ -238,9 +241,10 @@ export function heldPanel(root, api) {
       else api.report(problem);
       return;
     }
-    if (action === "release") api.sent(senderName(sender, "that agent"));
-    count -= 1;
-    show(messages.filter((message) => message.task !== task));
+    if (action === "release") api.sent(senderName(message.sender, "that agent"));
+    const rest = messages.filter((one) => one.task !== message.task);
+    known = summary(rest);
+    show(rest);
     // The list may have changed for another reason while the request ran.
     if (row !== seen) compare();
   }

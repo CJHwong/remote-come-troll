@@ -396,9 +396,14 @@ async fn a_paired_phone_may_decide_and_a_wrong_decision_has_its_code() {
     let task = "3f9a1c20";
     for (body, status, code) in [
         (
-            json!({"task":task,"action":"release","expectedHost":"Local"}),
+            json!({"task":task,"action":"release","receiverMode":"plan","expectedHost":"Local"}),
             404,
             "not_found",
+        ),
+        (
+            json!({"task":task,"action":"release","expectedHost":"Local"}),
+            400,
+            "receiverMode",
         ),
         (
             json!({"task":task,"action":"drop","expectedHost":"Local"}),

@@ -51,13 +51,22 @@ fn a_released_message_that_did_not_arrive_is_an_error_for_the_page() {
 }
 
 #[test]
-fn only_a_row_with_held_messages_gets_their_number() {
-    let place = |host: &str, id: &str| (host.to_owned(), id.to_owned());
+fn a_row_names_its_held_messages_and_the_mode_that_counts_for_each() {
+    let message = |number: u32, host: &str, session: &str, rights: Rights| {
+        let to = Party {
+            host: host.into(),
+            session: session.into(),
+            rights,
+            ..task(Progress::Sent).to
+        };
+        (TaskId::from_number(number), to)
+    };
+    let planning = Rights::Limited("plan".into());
     let held = [
-        place("Local", "s-22"),
-        place("lab", "s-22"),
-        place("Local", "s-22"),
-        place("Local", "gone"),
+        message(1, "Local", "s-22", planning),
+        message(2, "lab", "s-22", Rights::Unknown),
+        message(3, "Local", "s-22", Rights::Full),
+        message(4, "Local", "gone", Rights::Full),
     ];
     let row = |host: &str, id: &str| json!({"host":host,"id":id});
     let mut rows = [
@@ -65,7 +74,10 @@ fn only_a_row_with_held_messages_gets_their_number() {
         row("lab", "s-22"),
         row("Local", "s-11"),
     ];
-    mark(&held, &mut rows);
-    let numbers = rows.each_ref().map(|row| row.get("held").cloned());
-    assert_eq!(numbers, [Some(json!(2)), Some(json!(1)), None]);
+    add(&held, &mut rows);
+    let named = |task: &str, mode: &str| json!({"task":task,"receiverMode":mode});
+    let here = json!([named("00000001", "plan"), named("00000003", "full access")]);
+    let there = json!([named("00000002", "unknown")]);
+    let found = rows.each_ref().map(|row| row.get("held").cloned());
+    assert_eq!(found, [Some(here), Some(there), None]);
 }
