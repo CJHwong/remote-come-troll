@@ -88,7 +88,7 @@ pub fn run(config_path: Option<&Path>, port: Option<u16>) -> Result<(), String> 
         ),
     }
 
-    for tool in ["tmux", "claude", "codex"] {
+    for tool in std::iter::once("tmux").chain(rc_troll_agents::all().map(|agent| agent.program())) {
         match transport::local_program(tool) {
             Some(path) => report!(true, tool, path.display().to_string()),
             None => warn!(tool, "not found on PATH"),

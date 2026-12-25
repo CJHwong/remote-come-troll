@@ -4,6 +4,7 @@ use crate::{
     terminal::{Pane, Proc, is_descendant},
     transport::{Host, local_program, remote_path_expr, remote_program},
 };
+use rc_troll_agents::{CLAUDE, CODEX};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -133,18 +134,11 @@ pub(super) fn missing_claude(
     let reported: HashSet<_> = events
         .latest
         .values()
-        .filter(|e| e.agent == "claude" && !e.ended())
+        .filter(|e| e.agent == CLAUDE.runtime() && !e.ended())
         .map(|e| e.pid)
         .collect();
     procs.iter().any(|(&pid, p)| {
-        let name = p.comm.to_lowercase();
-        let exe = Path::new(&name)
-            .file_name()
-            .and_then(|v| v.to_str())
-            .unwrap_or("");
-        let looks_claude =
-            exe == "claude" || name.contains("/claude/versions/") || name.contains("/claude-code/");
-        (looks_claude || reported.contains(&pid))
+        (CLAUDE.runs_as(&p.comm) || reported.contains(&pid))
             && !known.contains(&pid)
             && pane_for(pid, panes, procs, "", "").is_some()
     })
@@ -251,7 +245,7 @@ pub(super) fn claude_rows(
             integer(meta, "updatedAt").or_else(|| if local { mtime(&transcript) } else { start });
         sessions.push(Session {
             session_id: id.into(),
-            runtime: "claude".into(),
+            runtime: CLAUDE.runtime().into(),
             profile: origin.profile.into(),
             title: title.into(),
             named,
@@ -333,7 +327,7 @@ pub(super) fn codex_rows(
     events
         .latest
         .values()
-        .filter(|e| e.agent == "codex" && !e.ended())
+        .filter(|e| e.agent == CODEX.runtime() && !e.ended())
         .filter_map(|e| {
             let pane = pane_for(e.pid, panes, procs, &e.tmux, &e.cwd)?;
             let local = origin.host == "Local";
@@ -350,7 +344,7 @@ pub(super) fn codex_rows(
             };
             Some(Session {
                 session_id: e.id.clone(),
-                runtime: "codex".into(),
+                runtime: CODEX.runtime().into(),
                 profile: "codex".into(),
                 title: if title.is_empty() {
                     clean_title(&pane.title, origin.hostname).to_owned()
@@ -378,9 +372,7 @@ pub(super) fn codex_rows(
                 config_dir: origin.config.into(),
                 host: origin.host.into(),
                 ssh: origin.ssh.into(),
-                codex_thread_verified: Path::new(&procs[&e.pid].comm)
-                    .file_name()
-                    .is_some_and(|f| f == "codex"),
+                codex_thread_verified: CODEX.runs_as(&procs[&e.pid].comm),
                 ..Default::default()
             })
         })
@@ -487,9 +479,7 @@ impl Rollouts {
             let pid = procs
                 .values()
                 .filter(|proc| {
-                    Path::new(&proc.comm)
-                        .file_name()
-                        .is_some_and(|x| x == "codex")
+                    CODEX.runs_as(&proc.comm)
                         && !proc.stat.starts_with('Z')
                         && proc.pid != p.pane_pid
                         && is_descendant(procs, proc.pid, p.pane_pid)
@@ -557,7 +547,7 @@ impl Rollouts {
                 let title = self.titles.get(id).map(String::as_str).unwrap_or("");
                 rows.push(Session {
                     session_id: id.into(),
-                    runtime: "codex".into(),
+                    runtime: CODEX.runtime().into(),
                     profile: "codex".into(),
                     title: first([title, clean_title(&pane.title, origin.hostname)]).into(),
                     status: "unknown".into(),

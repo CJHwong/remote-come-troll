@@ -90,7 +90,7 @@ pub fn local_program(name: &str) -> Option<PathBuf> {
             .unwrap_or_else(|| PathBuf::from(name));
         return file(&path).then_some(path);
     }
-    let dirs: Vec<PathBuf> = if matches!(name, "tmux" | "claude" | "codex") {
+    let dirs: Vec<PathBuf> = if is_tool(name) {
         env::split_paths(&local_path()).collect()
     } else {
         env::var_os("PATH")
@@ -100,8 +100,13 @@ pub fn local_program(name: &str) -> Option<PathBuf> {
     dirs.into_iter().map(|p| p.join(Path::new(name))).find(file)
 }
 
+/// A tool that may live outside the plain search path of an app or an ssh command.
+fn is_tool(name: &str) -> bool {
+    name == "tmux" || rc_troll_agents::all().any(|agent| agent.program() == name)
+}
+
 pub fn remote_program(name: &str) -> String {
-    if matches!(name, "tmux" | "claude" | "codex") {
+    if is_tool(name) {
         format!(
             "env PATH=\"$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin\" LANG=\"${{LANG:-en_US.UTF-8}}\" {}",
             quote(name)
