@@ -17,7 +17,7 @@ use std::{
 };
 
 // Resolve the parent directory without following a file symlink outside the approved data directory.
-const SAFE_FILE: &str = r#"safe_file() {
+pub(super) const SAFE_FILE: &str = r#"safe_file() {
   [ -f "$2" ] && [ -O "$2" ] || return 1
   base=$(CDPATH= cd -P "$1" && pwd -P) || return 1
   if [ -L "$2" ]; then actual=$(realpath "$2") || return 1

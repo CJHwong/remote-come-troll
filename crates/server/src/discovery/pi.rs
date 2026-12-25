@@ -4,9 +4,13 @@ use super::{
     Session,
     events::{Event, Events},
     profiles::owned_file,
+    remote_profiles::SAFE_FILE,
+    remotes::script,
     scan::{self, Origin, Panes, Processes},
 };
+use crate::transport::{Host, quote, remote_path_expr};
 use rc_troll_agents::PI;
+use rc_troll_session::Position;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -18,6 +22,7 @@ use std::{
 };
 
 const HOME: &str = ".pi/agent";
+pub(super) const REMOTE_HOME: &str = "~/.pi/agent";
 /// The first line holds an id, a time and two paths.
 const HEADER_LIMIT: u64 = 65536;
 
@@ -97,7 +102,12 @@ pub(super) fn local_rows(
 }
 
 /// The rows without their session file. `config_dir` is the home that the event names.
-fn rows(origin: &Origin, events: &Events, panes: &Panes, procs: &Processes) -> Vec<Session> {
+pub(super) fn rows(
+    origin: &Origin,
+    events: &Events,
+    panes: &Panes,
+    procs: &Processes,
+) -> Vec<Session> {
     let mut rows = scan::event_rows(PI, origin, panes, procs, events);
     for row in &mut rows {
         let Some(event) = reported(events, row) else {
@@ -116,6 +126,106 @@ fn rows(origin: &Origin, events: &Events, panes: &Panes, procs: &Processes) -> V
     }
     scan::complete_titles(&mut rows);
     rows
+}
+
+/// The session files on another machine that this server already asked for.
+#[derive(Default)]
+pub(super) struct Files(HashMap<(String, i32), Asked>);
+struct Asked {
+    home: String,
+    hint: String,
+    /// The last event before the question. After a refusal, only a newer event asks again.
+    position: Option<Position>,
+    found: Option<Found>,
+}
+struct Found {
+    home: String,
+    path: String,
+}
+impl Asked {
+    fn answers(&self, event: &Event) -> bool {
+        self.home == event.agent_home
+            && self.hint == event.transcript_path
+            && (self.found.is_some() || self.position == event.position)
+    }
+}
+/// The other machine checks its own file and sends back only the names. `JSON.stringify` writes
+/// the header, so a quote inside a value has a backslash and cannot look like the id.
+const PI_FILE: &str = r#"pi_file() {
+ file=$(safe_file "$2/sessions" "$3") || return 0
+ first=$(head -c 65536 "$file" | head -n 1) || return 0
+ case "$first" in '{"type":"session",'*"\"id\":\"$1\""*) printf '%s\0%s\0%s\0' "$1" "$2" "$file";; esac
+}
+"#;
+impl Files {
+    /// Fill in the session files of `rows` with one request, or with none if no row is new.
+    pub async fn find(
+        &mut self,
+        host: &Host,
+        events: &Events,
+        rows: &mut [Session],
+    ) -> Result<(), String> {
+        self.0.retain(|(id, pid), _| {
+            rows.iter()
+                .any(|row| row.session_id == *id && row.agent_pid == *pid)
+        });
+        let mut asked = HashMap::new();
+        let mut body = [SAFE_FILE, PI_FILE].concat();
+        for row in rows.iter() {
+            let Some(event) = reported(events, row).filter(|e| !e.transcript_path.is_empty())
+            else {
+                continue;
+            };
+            let key = (row.session_id.clone(), row.agent_pid);
+            if self.0.get(&key).is_some_and(|known| known.answers(event)) {
+                continue;
+            }
+            body.push_str(&format!(
+                "pi_file {} {} {}\n",
+                quote(&row.session_id),
+                remote_path_expr(&row.config_dir),
+                quote(&event.transcript_path)
+            ));
+            let question = Asked {
+                home: event.agent_home.clone(),
+                hint: event.transcript_path.clone(),
+                position: event.position.clone(),
+                found: None,
+            };
+            asked.insert(row.session_id.clone(), (row.agent_pid, question));
+        }
+        if !asked.is_empty() {
+            let answer = script(host, &body, 10).await?;
+            let mut found = answers(&answer)?;
+            for (id, (pid, mut question)) in asked {
+                question.found = found.remove(&id);
+                self.0.insert((id, pid), question);
+            }
+        }
+        for row in rows {
+            let known = self.0.get(&(row.session_id.clone(), row.agent_pid));
+            if let Some(found) = known.and_then(|asked| asked.found.as_ref()) {
+                row.config_dir.clone_from(&found.home);
+                row.transcript_path.clone_from(&found.path);
+            }
+        }
+        Ok(())
+    }
+}
+fn answers(bytes: &[u8]) -> Result<HashMap<String, Found>, String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut fields = text.split('\0');
+    let mut found = HashMap::new();
+    while let Some(id) = fields.next().filter(|id| !id.is_empty()) {
+        let home = fields.next().ok_or("missing the home of a Pi session")?;
+        let path = fields.next().ok_or("missing the file of a Pi session")?;
+        let file = Found {
+            home: home.into(),
+            path: path.into(),
+        };
+        found.insert(id.into(), file);
+    }
+    Ok(found)
 }
 fn reported<'a>(events: &'a Events, row: &Session) -> Option<&'a Event> {
     let event = events.latest.get(&row.session_id)?;
@@ -218,6 +328,62 @@ mod tests {
         fs::write(&replacement, header("b")).unwrap();
         fs::rename(&replacement, &good).unwrap();
         assert_eq!(find(&good), "", "another file has this name now");
+    }
+
+    #[tokio::test]
+    async fn another_machine_confirms_its_own_session_files_and_is_asked_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("special 'home'");
+        let sessions = home.join("sessions/work $x");
+        fs::create_dir_all(&sessions).unwrap();
+        let outside = temp.path().join("time_a.jsonl");
+        fs::write(&outside, header("a")).unwrap();
+        let [good, link, other] =
+            ["time_a.jsonl", "link_a.jsonl", "other_a.jsonl"].map(|name| sessions.join(name));
+        fs::write(&good, header("a")).unwrap();
+        let trap = json!({"type":"session","version":3,"id":"b","cwd":"/x\"id\":\"a\""});
+        fs::write(&other, trap.to_string()).unwrap();
+        symlink(&outside, &link).unwrap();
+
+        let row = Session {
+            session_id: "a".into(),
+            agent_pid: PID,
+            config_dir: home.to_string_lossy().into(),
+            ..Default::default()
+        };
+        let mut files = Files::default();
+        let mut end = 0;
+        let mut events = Events::default();
+        for (path, right) in [
+            (&outside, false),
+            (&link, false),
+            (&other, false),
+            (&good, true),
+        ] {
+            end += 1;
+            let fields = json!({"agent_home":home,"transcript_path":path});
+            report(&mut events, end, "a", "SessionUpdate", fields);
+            let mut rows = [row.clone()];
+            files
+                .find(&Host::local(), &events, &mut rows)
+                .await
+                .unwrap();
+            let expected = if right {
+                fs::canonicalize(path).unwrap()
+            } else {
+                PathBuf::new()
+            };
+            assert_eq!(Path::new(&rows[0].transcript_path), expected);
+            assert_eq!(Path::new(&rows[0].config_dir), home);
+        }
+        // This machine cannot be reached, so an answer comes from memory only.
+        let away = Host::remote("away", "-invalid");
+        let mut rows = [row.clone()];
+        files.find(&away, &events, &mut rows).await.unwrap();
+        assert!(!rows[0].transcript_path.is_empty());
+        let mut none = [];
+        files.find(&away, &events, &mut none).await.unwrap();
+        assert!(files.0.is_empty(), "an ended session leaves the memory");
     }
 
     #[test]
