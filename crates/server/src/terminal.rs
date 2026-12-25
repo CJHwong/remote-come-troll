@@ -6,6 +6,7 @@ use crate::{
     images::{self, Attachment},
     transport::Host,
 };
+use rc_troll_agents::{Agent, Readiness, Refusal};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -499,18 +500,18 @@ async fn press_enter(host: &Host, binary: &str, pane: &str) -> Result<(), ApiErr
     Ok(())
 }
 
-fn is_slash_command(text: &str) -> bool {
-    static SLASH_COMMAND: OnceLock<regex::Regex> = OnceLock::new();
-    SLASH_COMMAND
-        .get_or_init(|| regex::Regex::new(r"^/[\w-]+(?:\s|$)").expect("constant regex"))
-        .is_match(text.trim_start())
+/// The agent of a session. An unknown one gets no keys, because nobody knows what they do.
+fn known_agent(session: &Session) -> Result<&'static dyn Agent, ApiError> {
+    rc_troll_agents::find(&session.runtime).ok_or_else(|| {
+        ApiError::new(
+            409,
+            "unknown_agent",
+            "This version does not support the agent of this session.",
+        )
+    })
 }
-
-/// `/rename` with a name on one line. It keeps the thread, unlike a command such as `/new`,
-/// and with a name it opens no dialog, so the message path may send it to Codex.
-fn is_rename(text: &str) -> bool {
-    text.strip_prefix("/rename ")
-        .is_some_and(|name| !name.trim().is_empty() && !name.contains(['\n', '\r']))
+fn refused(reason: Refusal) -> ApiError {
+    ApiError::new(reason.status, reason.code, reason.message)
 }
 
 fn is_uuid(id: &str) -> bool {
@@ -530,40 +531,31 @@ async fn validate_send(
     session: &Session,
     text: &str,
 ) -> Result<(), ApiError> {
-    if session.runtime == "codex" {
-        if text.contains('\0') {
-            return Err(ApiError::new(
-                400,
-                "invalid_text",
-                "Codex messages cannot contain a null character.",
-            ));
-        }
-        if is_slash_command(text) && !is_rename(text) {
-            return Err(ApiError::new(
-                409,
-                "terminal_command",
-                "Run slash commands in the Codex terminal, except /rename with a name.",
-            ));
-        }
-        if !is_uuid(&session.session_id) || !discovery.confirms_codex_thread(session).await {
-            return Err(ApiError::new(
-                409,
-                "thread_unknown",
-                "Cannot verify which Codex thread owns this pane.",
-            ));
-        }
+    let agent = known_agent(session)?;
+    if let Some(reason) = agent.refuses(text) {
+        return Err(refused(reason));
+    }
+    let readiness = agent.readiness();
+    if readiness == Readiness::ConfirmedThread
+        && (!is_uuid(&session.session_id) || !discovery.confirms_codex_thread(session).await)
+    {
+        return Err(ApiError::new(
+            409,
+            "thread_unknown",
+            "Cannot verify which Codex thread owns this pane.",
+        ));
     }
     if !config.safety.refuse_on_prompt {
         return Ok(());
     }
-    if session.runtime == "codex" && session.needs_input {
+    if readiness == Readiness::ConfirmedThread && session.needs_input {
         return Err(ApiError::new(
             409,
             "permission_prompt",
             "Codex needs input. Review the terminal before sending.",
         ));
     }
-    if session.runtime == "claude" {
+    if readiness == Readiness::LiveStatus {
         let reason = discovery.claude_waiting_for(session).await.map_err(|_| {
             ApiError::new(
                 409,
@@ -726,16 +718,13 @@ async fn deliver(
     if expected_pane_id.is_some_and(|expected| expected != pane) {
         return Err(stale("The selected session moved to another pane."));
     }
-    if session.runtime == "codex"
-        && parts
-            .iter()
-            .any(|part| matches!(part, MessagePart::Paste(s) if is_slash_command(s)))
-    {
-        return Err(ApiError::new(
-            409,
-            "terminal_command",
-            "Run slash commands in the Codex terminal.",
-        ));
+    let agent = known_agent(&session)?;
+    for part in &parts {
+        if let MessagePart::Paste(text) = part
+            && let Some(reason) = agent.refuses_paste(text)
+        {
+            return Err(refused(reason));
+        }
     }
     let (host, binary) = destination(config, &session)?;
     let _guard = lock_pane(&session.host, pane).await;
@@ -1395,26 +1384,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "unconfirmed");
-    }
-
-    #[test]
-    fn slash_commands_are_not_file_paths() {
-        assert!(is_slash_command("  /status\n"));
-        assert!(is_slash_command("/test-plugin arg"));
-        assert!(!is_slash_command("/status.html"));
-        assert!(!is_slash_command("/ slash"));
-        // Codex may get a rename with a name, and no other command behind it.
-        assert!(is_rename("/rename Fix the /new page"));
-        for text in [
-            "/rename",
-            "/rename  ",
-            "/renamed x",
-            "/new",
-            "/rename a\n/new",
-            " /rename a",
-        ] {
-            assert!(!is_rename(text), "{text:?}");
-        }
     }
 
     struct Server {

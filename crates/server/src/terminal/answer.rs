@@ -2,7 +2,7 @@
 //! at the screen, so a client that draws something unexpected gets no more keys.
 use super::*;
 use crate::transcripts::Store;
-use rc_troll_agents::question::Dialog;
+use rc_troll_agents::{Agent, Answering, question::Dialog};
 use rc_troll_core::l1_entities::question::{Answer, Open, Question};
 use std::{sync::atomic::AtomicBool, time::Duration};
 use tokio::time::Instant;
@@ -47,7 +47,7 @@ fn halted(detail: &str) -> ApiError {
 
 struct Client<'a> {
     target: &'a TerminalTarget<'a>,
-    codex: bool,
+    agent: &'static dyn Agent,
     written: &'a AtomicBool,
 }
 impl Client<'_> {
@@ -59,7 +59,7 @@ impl Client<'_> {
             false,
         )
         .await?;
-        Ok(Dialog::read(self.codex, &screen))
+        Ok(self.agent.dialog(&screen))
     }
     async fn until(&self, what: &str, ready: impl Fn(&Dialog) -> bool) -> Result<Dialog, ApiError> {
         let end = Instant::now() + REDRAW;
@@ -88,7 +88,7 @@ impl Client<'_> {
         let target = self.target;
         // Codex takes an Enter right after fast text as part of a paste, and the note
         // is lost. A marked paste has a clear end.
-        let mode = if self.codex {
+        let mode = if self.agent.answering() == Answering::Note {
             InputMode::Pasted
         } else {
             InputMode::Typed
@@ -114,7 +114,7 @@ impl Client<'_> {
             return self.digit(place + 1).await;
         }
         let other = question.choices.len() + 1;
-        if self.codex {
+        if self.agent.answering() == Answering::Note {
             // A digit would send "None of the above" before the note is written.
             let from = dialog
                 .focus()
@@ -182,7 +182,7 @@ impl Client<'_> {
                 self.answer_one(&dialog, question, answer).await?;
             }
         }
-        if self.codex || open.questions.len() == 1 {
+        if self.agent.answering() == Answering::Note || open.questions.len() == 1 {
             return Ok(());
         }
         // The last page names every answer. Send it only if they are the ones asked for.
@@ -216,6 +216,8 @@ async fn run(
     let expected = (request.host, request.pane);
     let target = resolve_terminal(config, discovery, id, Some(expected)).await?;
     let session = lookup_session(discovery, id, Some(request.host)).await?;
+    // Nobody can read the transcript of an unknown agent, so its question would look changed.
+    let agent = known_agent(&session)?;
     // Read the question again under the pane lock. The page may be seconds behind.
     let open = store.question(&session).await?;
     let open = open
@@ -236,7 +238,7 @@ async fn run(
     }
     let client = Client {
         target: &target,
-        codex: session.runtime == "codex",
+        agent,
         written,
     };
     let first = client.look().await?;

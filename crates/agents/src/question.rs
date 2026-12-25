@@ -104,8 +104,6 @@ fn has(body: &str, text: &str) -> bool {
 static ROW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*([❯›])?\s*(\d)\.\s+(?:\[(.)\]\s+)?(.*?)\s*$").expect("static regex")
 });
-static PLACE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Question (\d+)/(\d+) \(").expect("static regex"));
 static NEXT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*❯\s+(?:Next|Submit)\s*$").expect("static regex"));
 
@@ -124,10 +122,23 @@ impl Row {
     }
 }
 
+/// How one client draws a question.
+pub(crate) struct Form {
+    /// Text in the last line of the dialog.
+    pub foot: &'static str,
+    /// Finds the first line of the dialog.
+    pub head: fn(&str) -> bool,
+    /// The row for an answer that is not in the list, before anyone types in it.
+    pub own_answer: &'static str,
+    pub place: fn(&str) -> Option<(usize, usize)>,
+}
+
 /// The question a client shows now, read from the visible pane.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dialog {
-    codex: bool,
+    own_answer: &'static str,
+    /// Its number in the set and the size of the set, when the client names them.
+    place: Option<(usize, usize)>,
     text: String,
     letters: String,
     pub rows: Vec<Row>,
@@ -135,15 +146,9 @@ pub struct Dialog {
 impl Dialog {
     /// The dialog must be the last thing on the screen. An answered question higher up
     /// has no footer, or it has the message box below it.
-    pub fn read(codex: bool, screen: &str) -> Option<Self> {
+    pub(crate) fn read(form: &Form, screen: &str) -> Option<Self> {
         let lines: Vec<&str> = screen.lines().collect();
-        let foot = lines.iter().rposition(|line| {
-            if codex {
-                line.contains("enter to submit")
-            } else {
-                line.contains("esc to cancel")
-            }
-        })?;
+        let foot = lines.iter().rposition(|line| line.contains(form.foot))?;
         let below = lines[foot + 1..]
             .iter()
             .filter(|line| !line.trim().is_empty());
@@ -151,13 +156,7 @@ impl Dialog {
         if below.clone().count() > 6 || below.clone().any(|line| boxed(&line)) {
             return None;
         }
-        let head = lines[..foot].iter().rposition(|line| {
-            if codex {
-                PLACE.is_match(line)
-            } else {
-                line.trim().chars().count() > 9 && line.trim().chars().all(|c| c == '─')
-            }
-        })?;
+        let head = lines[..foot].iter().rposition(|line| (form.head)(line))?;
         let body = &lines[head..foot];
         let rows = body.iter().filter_map(|line| {
             let found = ROW.captures(line)?;
@@ -170,7 +169,8 @@ impl Dialog {
         });
         let text = body.join("\n");
         Some(Self {
-            codex,
+            own_answer: form.own_answer,
+            place: (form.place)(&text),
             letters: letters(&text),
             rows: rows.collect(),
             text,
@@ -185,10 +185,9 @@ impl Dialog {
     /// The choices under question `place` are the ones the transcript has.
     pub fn shows(&self, open: &Open, place: usize) -> bool {
         let question = &open.questions[place];
-        let here = !self.codex
-            || PLACE.captures(&self.text).is_some_and(|found| {
-                found[1] == (place + 1).to_string() && found[2] == open.questions.len().to_string()
-            });
+        let here = self
+            .place
+            .is_none_or(|shown| shown == (place + 1, open.questions.len()));
         here && !letters(&question.text).is_empty()
             && self.has(&question.text)
             && question
@@ -200,13 +199,8 @@ impl Dialog {
     }
     /// Nobody typed an answer of their own at the terminal yet.
     pub fn untyped(&self, question: &Question) -> bool {
-        let label = if self.codex {
-            "None of the above"
-        } else {
-            "Type something else"
-        };
         self.row(question.choices.len() + 1)
-            .is_some_and(|row| row.is(label) && row.ticked != Some(true))
+            .is_some_and(|row| row.is(self.own_answer) && row.ticked != Some(true))
     }
     /// Claude shows all answers of a set once more before it takes them.
     pub fn review(&self) -> bool {
@@ -228,6 +222,10 @@ impl Dialog {
 mod tests {
     use super::*;
 
+    fn read(agent: &str, screen: &str) -> Option<Dialog> {
+        crate::find(agent).unwrap().dialog(screen)
+    }
+
     fn claude_question(many: bool) -> Open {
         let input = json!({"questions":[{"question":"Which `services` should it show?","header":"Services",
             "multiSelect":many,"options":[{"label":"Sign in","description":"a"},{"label":"Search","description":"b"}]}]});
@@ -240,7 +238,7 @@ mod tests {
 
     #[test]
     fn a_claude_dialog_is_read_through_wrapping_and_markdown() {
-        let dialog = Dialog::read(false, CLAUDE).unwrap();
+        let dialog = read("claude", CLAUDE).unwrap();
         let open = claude_question(true);
         assert!(dialog.shows(&open, 0) && dialog.untyped(&open.questions[0]));
         assert_eq!(dialog.row(1).unwrap().ticked, Some(true));
@@ -253,7 +251,7 @@ mod tests {
         let question = |text: &str| json!({"id":"x","header":"H","question":text,"options":[choice("Minute"),choice("Hourly")]});
         let input = json!({"questions":[question("Where?"),question("How often?")]}).to_string();
         let open = read_open("q", "request_user_input", &json!(input)).unwrap();
-        let dialog = Dialog::read(true, CODEX).unwrap();
+        let dialog = read("codex", CODEX).unwrap();
         assert!(dialog.shows(&open, 1) && !dialog.shows(&open, 0));
         assert_eq!(dialog.focus(), Some(1));
         assert!(dialog.untyped(&open.questions[1]));
@@ -261,13 +259,24 @@ mod tests {
     #[test]
     fn an_answered_question_or_a_different_one_is_not_open() {
         let answered = format!("{CLAUDE}⏺ Done.\n────────────────────\n❯ \n────────────────────\n");
-        assert_eq!(Dialog::read(false, &answered), None);
+        assert_eq!(read("claude", &answered), None);
         let other = CLAUDE.replace("2. [ ] Search", "2. [ ] Upload");
         assert!(
-            !Dialog::read(false, &other)
+            !read("claude", &other)
                 .unwrap()
                 .shows(&claude_question(true), 0)
         );
+    }
+    /// The console would add its text to the text that is already there, and send the mix.
+    #[test]
+    fn an_own_answer_from_the_terminal_is_seen() {
+        let open = claude_question(true);
+        for row in ["3. [ ] my text", "3. [✔] Type something else"] {
+            let screen = CLAUDE.replace("3. [ ] Type something else", row);
+            let dialog = read("claude", &screen).unwrap();
+            assert!(dialog.shows(&open, 0), "{row}");
+            assert!(!dialog.untyped(&open.questions[0]), "{row}");
+        }
     }
     #[test]
     fn an_unknown_shape_is_left_to_the_terminal() {

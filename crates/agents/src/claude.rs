@@ -1,6 +1,7 @@
 //! Claude Code: how it writes a conversation to its transcript.
 use crate::{
-    Agent,
+    Agent, Answering, Readiness, Refusal,
+    question::{Dialog, Form},
     timeline::{MAX_QUEUED, Timeline, blocks, images, injected, join, str_at},
     tools,
 };
@@ -16,6 +17,13 @@ const CLAUDE_INJECTED: &[&str] = &[
     "<task-notification>",
 ];
 
+const FORM: Form = Form {
+    foot: "esc to cancel",
+    head: |line| line.trim().chars().count() > 9 && line.trim().chars().all(|c| c == '─'),
+    own_answer: "Type something else",
+    place: |_| None,
+};
+
 pub(crate) struct Claude;
 impl Agent for Claude {
     fn runtime(&self) -> &'static str {
@@ -23,6 +31,21 @@ impl Agent for Claude {
     }
     fn record(&self, timeline: &mut Timeline, record: &Value, stop: i64) {
         self::record(timeline, record, stop);
+    }
+    fn dialog(&self, screen: &str) -> Option<Dialog> {
+        Dialog::read(&FORM, screen)
+    }
+    fn answering(&self) -> Answering {
+        Answering::OwnRow
+    }
+    fn refuses(&self, _text: &str) -> Option<Refusal> {
+        None
+    }
+    fn refuses_paste(&self, _text: &str) -> Option<Refusal> {
+        None
+    }
+    fn readiness(&self) -> Readiness {
+        Readiness::LiveStatus
     }
 }
 
@@ -275,5 +298,21 @@ fn user(timeline: &mut Timeline, rec: &Value, content: &Value, ts: &Value) {
     }
     if timeline.take_queued(&text).is_none() {
         timeline.user_message(&text, content, ts, CLAUDE_INJECTED);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Claude Code runs a command that arrives as a message, so the console refuses none.
+    #[test]
+    fn claude_takes_every_text_and_reports_its_status() {
+        assert!(Claude.readiness() == Readiness::LiveStatus);
+        assert!(Claude.answering() == Answering::OwnRow);
+        for text in ["/new", "/rename x", "a\0"] {
+            assert!(Claude.refuses(text).is_none(), "{text:?}");
+            assert!(Claude.refuses_paste(text).is_none(), "{text:?}");
+        }
     }
 }
