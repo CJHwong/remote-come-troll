@@ -28,7 +28,7 @@ struct Place {
 /// The session that runs this command. A program cannot name another one here.
 #[derive(Args)]
 struct Sender {
-    /// Which session runs this command, if the environment names one of each.
+    /// Which session runs this command, if the environment names more than one.
     #[arg(long, value_enum)]
     from: Option<Program>,
 }
@@ -37,6 +37,26 @@ struct Sender {
 enum Program {
     Claude,
     Codex,
+    Pi,
+}
+
+impl Program {
+    /// Its name for people.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Pi => "Pi",
+        }
+    }
+    /// Its name after `--from`.
+    fn option(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Pi => "pi",
+        }
+    }
 }
 
 #[derive(Args)]
@@ -211,33 +231,61 @@ fn session_variable(program: Program) -> Option<String> {
     let name = match program {
         Program::Claude => "CLAUDE_CODE_SESSION_ID",
         Program::Codex => "CODEX_THREAD_ID",
+        Program::Pi => "PI_SESSION_ID",
     };
     env::var(name).ok().filter(|id| !id.trim().is_empty())
 }
 
-/// The session that runs this command. One program can start the other, and then the
-/// environment names both. Only the caller knows which one it is.
+/// The session that runs this command. One program can start another one, which inherits its
+/// variables, so the environment can name several. Only the caller knows which one it is.
 fn sender(
     from: Option<Program>,
     variable: &dyn Fn(Program) -> Option<String>,
 ) -> Result<Option<String>, Problem> {
-    let (claude, codex) = (variable(Program::Claude), variable(Program::Codex));
-    match (from, claude, codex) {
-        (None, Some(_), Some(_)) => Err(Problem::usage(
-            "two_senders",
-            "The environment names a Claude Code session and a Codex session. Add `--from claude` or `--from codex` for the one you are.",
-        )),
-        (Some(Program::Claude), None, _) | (Some(Program::Codex), _, None) => Err(no_sender()),
-        (Some(Program::Claude), claude, _) => Ok(claude),
-        (Some(Program::Codex), _, codex) => Ok(codex),
-        (None, claude, codex) => Ok(claude.or(codex)),
+    if let Some(program) = from {
+        return variable(program).map(Some).ok_or_else(no_sender);
     }
+    let programs = Program::value_variants().iter().copied();
+    let mut named: Vec<_> = programs
+        .filter_map(|program| Some((program, variable(program)?)))
+        .collect();
+    if named.len() > 1 {
+        let programs: Vec<_> = named.iter().map(|(program, _)| *program).collect();
+        return Err(several_senders(&programs));
+    }
+    Ok(named.pop().map(|(_, session)| session))
+}
+
+fn several_senders(programs: &[Program]) -> Problem {
+    let sessions = programs
+        .iter()
+        .map(|program| format!("a {} session", program.name()));
+    let choices = programs
+        .iter()
+        .map(|program| format!("`--from {}`", program.option()));
+    let (sessions, choices) = (
+        listed(sessions.collect(), "and"),
+        listed(choices.collect(), "or"),
+    );
+    Problem::usage(
+        "two_senders",
+        &format!("The environment names {sessions}. Add {choices} for the one you are."),
+    )
+}
+
+/// `a, b and c`
+fn listed(mut words: Vec<String>, last: &str) -> String {
+    let end = words.pop().unwrap_or_default();
+    if words.is_empty() {
+        return end;
+    }
+    format!("{} {last} {end}", words.join(", "))
 }
 
 fn no_sender() -> Problem {
     Problem::new(
         "no_sender",
-        "The environment does not name the session that asks. Run this command from a shell command of Claude Code or Codex.",
+        "The environment does not name the session that asks. Run this command from a shell command of Claude Code, Codex or Pi.",
     )
 }
 
@@ -433,11 +481,12 @@ mod tests {
 
     #[test]
     fn the_sender_comes_from_the_environment_and_two_need_a_choice() {
-        use Program::{Claude, Codex};
+        use Program::{Claude, Codex, Pi};
         let pick = |from, claude: Option<&str>, codex: Option<&str>| {
             let variable = |program| match program {
                 Claude => claude.map(str::to_owned),
                 Codex => codex.map(str::to_owned),
+                Pi => None,
             };
             sender(from, &variable).map_err(|problem| (problem.code, problem.exit))
         };
@@ -451,6 +500,34 @@ mod tests {
         assert_eq!(pick(Some(Codex), Some("a"), Some("b")), found("b"));
         assert_eq!(pick(Some(Codex), Some("a"), None), refused("no_sender", 1));
         assert_eq!(pick(Some(Claude), None, Some("b")), refused("no_sender", 1));
+    }
+
+    /// Claude Code can start Pi, and Pi inherits its variables.
+    #[test]
+    fn pi_names_its_own_session_and_the_error_names_every_choice() {
+        use Program::{Claude, Codex, Pi};
+        let with = |programs: &'static [Program]| {
+            move |program: Program| {
+                let named = programs.contains(&program);
+                named.then(|| program.option().to_owned())
+            }
+        };
+        let id = |from, programs| sender(from, &with(programs)).unwrap();
+        assert_eq!(id(None, &[Pi]).as_deref(), Some("pi"));
+        assert_eq!(id(Some(Pi), &[Claude, Codex, Pi]).as_deref(), Some("pi"));
+        assert_eq!(id(Some(Claude), &[Claude, Pi]).as_deref(), Some("claude"));
+        let error = |from, programs| sender(from, &with(programs)).unwrap_err();
+        assert_eq!(error(Some(Pi), &[Claude]).code, "no_sender");
+        let two = error(None, &[Claude, Pi]);
+        assert_eq!((two.code.as_str(), two.exit), ("two_senders", 2));
+        assert_eq!(
+            two.sentence,
+            "The environment names a Claude Code session and a Pi session. Add `--from claude` or `--from pi` for the one you are."
+        );
+        assert_eq!(
+            error(None, &[Claude, Codex, Pi]).sentence,
+            "The environment names a Claude Code session, a Codex session and a Pi session. Add `--from claude`, `--from codex` or `--from pi` for the one you are."
+        );
     }
 
     #[test]
