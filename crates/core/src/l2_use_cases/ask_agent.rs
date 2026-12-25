@@ -202,9 +202,7 @@ where
         let sent = delivery.send(written).await;
         let Err(failure) = sent else { return Ok(task) };
         if !failure.may_have_arrived() {
-            // Only the release that took the message may put it back.
-            self.tasks
-                .change(held.to.address(), &held.id, held.state.clone(), false)?;
+            self.tasks.put_back(held);
         }
         Err(failure)
     }
