@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Let the real Claude Code and the real Codex ask each other through the console server.
+"""Let the real Claude Code, Codex and Pi ask each other through the console server.
 
-Run after `cargo build --bin rc-troll`, with both clients installed:
+Run after `cargo build --bin rc-troll`, with the clients installed:
 
     python3 tests/message-probe.py target/debug/rc-troll [CASE ...]
+
+Without Pi, its cases stay out. A link of a version manager does not work in the temporary
+home, so put the folder with the real `pi` first in PATH.
 
 All cases share one temporary home with the bundled plugin, one private tmux server and
 one console server. Each agent has its own stand-in model, so the probe needs no account
@@ -23,6 +26,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import urllib.error
@@ -31,17 +35,46 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import stand_ins
-from stand_ins import Asks, Shell
+from stand_ins import Asks, Breaks, Shell
 
 QUESTION = "Which port does the made-up server use?"
+# Pi leaves questions and timers to its extensions.
+EXTENSION = """
+export default function (pi) {
+  pi.registerTool({
+    name: "AskUserQuestion",
+    label: "Question",
+    description: "Ask the user.",
+    parameters: { type: "object", properties: { questions: { type: "array" } } },
+    async execute(_id, { questions: [{ question, options }] }, _signal, _update, ctx) {
+      const choice = await ctx.ui.select(question, options.map(({ label }) => label));
+      return { content: [{ type: "text", text: `The user says ${choice}.` }], details: {} };
+    },
+  });
+  pi.registerCommand("wake", {
+    handler: async () => {
+      const note = { customType: "timer", content: "The timer rings", display: true };
+      pi.sendMessage(note, { triggerTurn: true });
+    },
+  });
+}
+"""
 ANSWER = "Port 4096."
 FULL = {
     "claude": ("--permission-mode", "bypassPermissions"),
     "codex": ("-s", "danger-full-access", "-a", "never"),
+    # Pi asks for no permission, so it has no other mode.
+    "pi": (),
 }
 LIMITED = {
     "claude": ("--permission-mode", "default"),
     "codex": ("-s", "workspace-write", "-a", "on-request"),
+}
+# Where the shell of an agent finds its own session.
+SENDER = {
+    "claude": "CLAUDE_CODE_SESSION_ID",
+    "codex": "CODEX_THREAD_ID",
+    "pi": "PI_SESSION_ID",
 }
 
 
@@ -95,6 +128,8 @@ class Agent:
 
     def client(self):
         url = f"http://127.0.0.1:{self.model.server_port}"
+        if self.kind == "pi":
+            return ["pi", "--model", self.rig.model_of_pi(url)]
         if self.kind == "codex":
             # The home is new and the hooks are the ones of this repository.
             trust = "--dangerously-bypass-hook-trust"
@@ -180,8 +215,7 @@ class Agent:
 
     def ask(self, helper, text=QUESTION):
         """Ask in the name of this agent, but no agent waits for the answer."""
-        name = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}
-        env = {name[self.kind]: self.session}
+        env = {SENDER[self.kind]: self.session}
         return self.rig.run("ask", helper.address, text, env=env)
 
     def messages(self):
@@ -203,10 +237,13 @@ class Agent:
         }
         return self.rig.call(f"/api/sessions/{self.session}/held", body, token)
 
-    def write(self, text):
+    def post(self, text):
         """The user of the page sends a message to this agent."""
         path = f"/api/sessions/{self.session}/messages"
-        status, reply = self.rig.call(path, {"text": text, "expectedHost": "Local"})
+        return self.rig.call(path, {"text": text, "expectedHost": "Local"})
+
+    def write(self, text):
+        status, reply = self.post(text)
         assert status == 200, reply
 
 
@@ -219,7 +256,14 @@ class Rig:
         self.config = self.home / ".config/remote-come-troll/config.toml"
         self.state = self.home / ".local/state/rc-troll"
         self.server, self.agents, self.port = None, [], free_port()
-        folders = (".claude", ".codex/rules", ".config/remote-come-troll")
+        self.clients = [name for name in FULL if shutil.which(name)]
+        self.models = threading.Lock()
+        folders = (
+            ".claude",
+            ".codex/rules",
+            ".pi/agent/extensions",
+            ".config/remote-come-troll",
+        )
         for folder in (
             self.work,
             self.root / "bin",
@@ -242,6 +286,8 @@ class Rig:
             "LANG": "en_US.UTF-8",
             "SHELL": "/bin/sh",
             "TMUX_TMPDIR": str(self.root),
+            # Pi asks for a new version at each start.
+            "PI_OFFLINE": "1",
         }
         self.configure_clients()
         self.pair_a_phone()
@@ -271,6 +317,7 @@ class Rig:
             'base_url = "http://127.0.0.1:9/v1"\nwire_api = "responses"\n'
             f'[projects."{self.work}"]\ntrust_level = "trusted"\n'
         )
+        (self.home / ".pi/agent/extensions/made-up.ts").write_text(EXTENSION)
         # The two lines that the command tells the user to add. A sandbox needs them.
         (self.home / ".codex/rules/rc-troll.rules").write_text(
             'prefix_rule(pattern=["rc-troll", ["agents", "ask", "task"]], decision="allow")\n'
@@ -302,6 +349,25 @@ class Rig:
         rows = json.loads(data[5:])["sessions"]
         return next(row for row in rows if row["id"] == agent.session)
 
+    def model_of_pi(self, url):
+        """Each agent has its own model, but every session of Pi reads the same file."""
+        name = f"stand-in-{url.rsplit(':', 1)[1]}"
+        path = self.home / ".pi/agent/models.json"
+        model = {"id": "made-up", "contextWindow": 200_000, "maxTokens": 1000}
+        provider = {
+            "baseUrl": url,
+            "api": "anthropic-messages",
+            "apiKey": "stand-in",
+            "models": [model],
+        }
+        with self.models:
+            known = json.loads(path.read_text()) if path.exists() else {"providers": {}}
+            known["providers"][name] = provider
+            fresh = path.with_suffix(".new")
+            fresh.write_text(json.dumps(known))
+            fresh.replace(path)
+        return f"{name}/made-up"
+
     def switch(self, on):
         self.config.write_text(
             f"version=1\n[server]\nport={self.port}\n[usage]\nproviders=[]\n"
@@ -309,8 +375,8 @@ class Rig:
         )
 
     def install(self):
-        """The real setup: recorder, hooks and skill for both clients."""
-        for name in ("claude", "codex"):
+        """The real setup: recorder, hooks and skill for each client."""
+        for name in self.clients:
             result = self.run("setup", "--json", "--component", name, "--apply")
             assert result.returncode == 0, result.stdout + result.stderr
 
@@ -444,9 +510,9 @@ def a_chain_counts_its_steps(rig):
     assert ANSWER in asker.heard("done\n\nHeard:"), asker.model.turns
 
 
-def held_until_the_user_decides(kind):
+def held_until_the_user_decides(kind, receiver="claude"):
     def check(rig):
-        asker, helper = rig.pair(f"held {kind}", kind, "claude", LIMITED)
+        asker, helper = rig.pair(f"held {kind} {receiver}", kind, receiver, LIMITED)
         asker.say("Ask the helper")
         asker.heard("held")
         card = until("the held message", helper.held)[0]
@@ -623,6 +689,7 @@ def an_open_menu_gets_no_key(kind):
     command, title, refusal = {
         "claude": ("/model", "Select model", "waiting"),
         "codex": ("/hooks", "Lifecycle hooks", "draft"),
+        "pi": ("/model", "Enter to select", "waiting"),
     }[kind]
 
     def check(rig):
@@ -632,35 +699,97 @@ def an_open_menu_gets_no_key(kind):
         before = helper.screen()
         asker.say("Ask the helper")
         asker.heard(f"error {refusal}:")
+        if refusal == "waiting":
+            # The page gets the same check, and it tells its user about the menu.
+            status, reply = helper.post("Hello")
+            assert (status, reply["code"]) == (409, "permission_prompt"), reply
         assert helper.screen() == before, helper.screen()
 
     return check
 
 
-def the_user_of_the_helper_is_asked_first(rig):
-    asker, helper = rig.pair("waiting", "codex", "claude")
+def the_user_of_the_helper_is_asked_first(kind):
+    chosen = {"claude": "1. Blue", "pi": "→ Blue"}[kind]
     options = [
         {"label": name, "description": f"About {name}"} for name in ("Blue", "Red")
     ]
     choice = {"question": "Which one?", "header": "Color", "multiSelect": False}
-    helper.on[QUESTION] = lambda turn: (
-        ANSWER if turn.results else Asks([{**choice, "options": options}])
-    )
+    # Pi runs both at once, and the end of the command must not end the call for the user.
+    beside = Shell("sleep 2") if kind == "pi" else None
+    question = Asks([{**choice, "options": options}], beside)
+
+    def check(rig):
+        asker, helper = rig.pair(f"waiting {kind}", "codex", kind)
+        helper.on[QUESTION] = lambda turn: ANSWER if turn.results else question
+        asker.say("Ask the helper")
+        result = asker.heard("waiting")
+        assert "code 4" in result, result
+        until("the question on the screen", lambda: chosen in helper.screen())
+        time.sleep(3)
+        assert helper.row()["needsInput"], helper.row()
+
+        def answered():
+            """Claude ignores a key in the first moment of a dialog, so press again."""
+            helper.key("Enter")
+            time.sleep(0.5)
+            return chosen not in helper.screen()
+
+        until("the end of the question", answered)
+        task = next(m["from"]["task"] for m in helper.messages() if m.get("from"))
+        look_again(asker, f"{helper.address}/{task}")
+        asker.heard(f"done\n\n{ANSWER}")
+
+    return check
+
+
+def a_dialog_with_several_lines_gets_no_text(rig):
+    """Its box looks like the one for messages, and an Enter there starts a summary."""
+    asker, helper = rig.pair("lines pi", "claude", "pi")
+    helper.say("Second words")
+    helper.said("Ready.")
+    until("the helper is free", helper.is_free)
+    helper.say("/tree")
+    until("the tree", lambda: "Session Tree" in helper.screen())
+    for key in ("Up", "Up", "Enter"):
+        helper.key(key)
+        time.sleep(0.3)
+    until("the choice", lambda: "custom prompt" in helper.screen())
+    for key in ("Down", "Down", "Enter"):
+        helper.key(key)
+        time.sleep(0.3)
+    until("the dialog", lambda: "submit" in helper.screen())
+    before = helper.screen()
     asker.say("Ask the helper")
-    result = asker.heard("waiting")
-    assert "code 4" in result, result
-    until("the question on the screen", lambda: "1. Blue" in helper.screen())
+    asker.heard("error waiting:")
+    status, reply = helper.post("Hello")
+    assert (status, reply["code"]) == (409, "permission_prompt"), reply
+    assert helper.screen() == before, helper.screen()
 
-    def answered():
-        """Claude ignores a key in the first moment of a dialog, so press again."""
-        helper.key("Enter")
-        time.sleep(0.5)
-        return "1. Blue" not in helper.screen()
 
-    until("the end of the question", answered)
-    task = next(m["from"]["task"] for m in helper.messages() if m.get("from"))
-    look_again(asker, f"{helper.address}/{task}")
+def an_extension_changes_no_answer(rig):
+    """It wakes the agent for work of its own, before anybody has read the task."""
+    asker, helper = rig.pair("wake pi", "claude", "pi")
+    address = sent(asker.ask(helper))
+    helper.said(ANSWER)
+    until("the helper is free", helper.is_free)
+    helper.on["The timer rings"] = lambda turn: "The timer rang."
+    helper.say("/wake")
+    helper.said("The timer rang.")
+    look_again(asker, address)
     asker.heard(f"done\n\n{ANSWER}")
+
+
+def a_name_with_a_dot_is_a_session_too(rig):
+    """`pi --session-id` takes any name with letters, digits, dots and lines."""
+    named = {"pi": ("--session-id", "release-1.2")}
+    helper = rig.agent("pi", "dots helper", named)
+    assert helper.address == "Local/release-1.2", helper.address
+    asker = rig.agent("claude", "dots asker")
+    for one, other in ((asker, helper), (helper, asker)):
+        other.on[QUESTION] = lambda turn: ANSWER
+        one.on["Ask the other"] = asking(other.address, QUESTION)
+        one.say("Ask the other")
+        one.heard(f"done\n\n{ANSWER}")
 
 
 def an_interrupted_agent_gives_no_answer(kind):
@@ -674,6 +803,25 @@ def an_interrupted_agent_gives_no_answer(kind):
         asker.heard("interrupted")
 
     return check
+
+
+def a_broken_turn_gives_no_answer(kind):
+    def check(rig):
+        asker, helper = rig.pair(f"broken {kind}", "claude", kind)
+        helper.on[QUESTION] = lambda turn: Breaks()
+        asker.say("Ask the helper")
+        asker.heard("got an error from its model")
+
+    return check
+
+
+def a_new_try_is_not_the_end(rig):
+    """Pi writes each broken try into its transcript, and then it goes on."""
+    asker, helper = rig.pair("retried", "claude", "pi")
+    tries = iter([Breaks(529), Breaks(529)])
+    helper.on[QUESTION] = lambda turn: next(tries, ANSWER)
+    asker.say("Ask the helper")
+    asker.heard(f"done\n\n{ANSWER}")
 
 
 def a_closed_agent_gives_no_answer(rig):
@@ -707,6 +855,10 @@ def close_the_pane(rig, helper):
 
 def clear_the_session(_, helper):
     helper.say("/clear")
+
+
+def start_a_new_session(_, helper):
+    helper.say("/new")
 
 
 def a_full_context_does_not_end_the_task(rig):
@@ -757,10 +909,10 @@ def two_messages_in_one_turn_are_named(kind):
     return check
 
 
-def every_character_arrives(kind):
+def every_character_arrives(kind, receiver="claude"):
     def check(rig):
         text = 'It\'s "all" of it: $HOME `x` $(date) [y] {z} * ? ~ ! # \\ ; | & > <\n台灣，好。'
-        asker, helper = rig.pair(f"characters {kind}", kind, "claude")
+        asker, helper = rig.pair(f"characters {kind} {receiver}", kind, receiver)
         helper.on["It's"] = lambda turn: ANSWER
         asker.on["Ask the helper"] = asking(helper.address, text)
         asker.say("Ask the helper")
@@ -773,14 +925,41 @@ def every_character_arrives(kind):
     return check
 
 
-def a_new_session_can_be_asked(rig):
-    """Claude writes no transcript before its first message."""
-    asker = rig.agent("codex", "new asker")
-    helper = rig.agent("claude", "new helper", first=False)
-    helper.on[QUESTION] = lambda turn: ANSWER
-    asker.on["Ask the helper"] = asking(helper.address, QUESTION)
-    asker.say("Ask the helper")
-    asker.heard(f"done\n\n{ANSWER}")
+def a_long_message_arrives_whole(kind):
+    """The input box shows only a short mark for it."""
+
+    def check(rig):
+        asker, helper = rig.pair(f"long {kind}", "claude", kind)
+        text = "\n".join(f"Line {number} of the plan" for number in range(1, 80))
+        sent(asker.ask(helper, text))
+        assert text in helper.got("Line 79"), helper.got("Line 79")
+
+    return check
+
+
+def a_new_session_can_be_asked(kind):
+    """The client writes no transcript before its first message."""
+
+    def check(rig):
+        asker = rig.agent("codex", f"new {kind} asker")
+        helper = rig.agent(kind, f"new {kind} helper", first=False)
+        helper.on[QUESTION] = lambda turn: ANSWER
+        asker.on["Ask the helper"] = asking(helper.address, QUESTION)
+        asker.say("Ask the helper")
+        asker.heard(f"done\n\n{ANSWER}")
+
+    return check
+
+
+def the_page_gives_a_new_name(kind, command):
+    def check(rig):
+        agent = rig.agent(kind, f"named {kind}")
+        agent.write(f"{command} Night shift")
+        until("the new name", lambda: agent.row()["title"] == "Night shift")
+        agent.write("Hello again")
+        agent.got("Hello again")
+
+    return check
 
 
 def a_new_session_can_ask(kind):
@@ -832,10 +1011,14 @@ CASES = {
     "codex-claude": one_answer("codex", "claude"),
     "claude-claude": one_answer("claude", "claude"),
     "codex-codex": one_answer("codex", "codex"),
+    "claude-pi": one_answer("claude", "pi"),
+    "pi-claude": one_answer("pi", "claude"),
+    "pi-pi": one_answer("pi", "pi"),
     "chain": a_chain_counts_its_steps,
     "held-claude": held_until_the_user_decides("claude"),
     "held-codex": held_until_the_user_decides("codex"),
     "held-phone": a_paired_phone_hears_of_it_and_decides,
+    "held-pi": held_until_the_user_decides("claude", "pi"),
     "dropped": a_dropped_message_never_arrives,
     "mention": a_file_behind_a_mark_waits_for_the_user,
     "mode": another_mode_needs_another_decision,
@@ -848,32 +1031,61 @@ CASES = {
     "mark-codex": a_last_word_with_a_mark_goes_out(
         "codex", "$ask-another-agent", "@notes", "C:\\temp\\"
     ),
+    "mark-pi": a_last_word_with_a_mark_goes_out(
+        "pi", "@/etc/hosts", "@notes", "C:\\temp\\", ":up", "/new"
+    ),
     "prompt": words_of_an_open_question_are_refused,
     "busy-claude": a_busy_agent_is_left_alone("claude"),
     "busy-codex": a_busy_agent_is_left_alone("codex"),
+    "busy-pi": a_busy_agent_is_left_alone("pi"),
     "draft-claude": a_draft_stays_as_it_is("claude"),
     "draft-codex": a_draft_stays_as_it_is("codex"),
+    "draft-pi": a_draft_stays_as_it_is("pi"),
     "menu-claude": an_open_menu_gets_no_key("claude"),
     "menu-codex": an_open_menu_gets_no_key("codex"),
-    "waiting": the_user_of_the_helper_is_asked_first,
+    "menu-pi": an_open_menu_gets_no_key("pi"),
+    "waiting-claude": the_user_of_the_helper_is_asked_first("claude"),
+    "waiting-pi": the_user_of_the_helper_is_asked_first("pi"),
+    "lines-pi": a_dialog_with_several_lines_gets_no_text,
+    "wake-pi": an_extension_changes_no_answer,
+    "dots-pi": a_name_with_a_dot_is_a_session_too,
     "interrupted-claude": an_interrupted_agent_gives_no_answer("claude"),
     "interrupted-codex": an_interrupted_agent_gives_no_answer("codex"),
+    "interrupted-pi": an_interrupted_agent_gives_no_answer("pi"),
+    "broken-claude": a_broken_turn_gives_no_answer("claude"),
+    "broken-codex": a_broken_turn_gives_no_answer("codex"),
+    "broken-pi": a_broken_turn_gives_no_answer("pi"),
+    "retried-pi": a_new_try_is_not_the_end,
     "closed": a_closed_agent_gives_no_answer,
     "late-claude": an_answer_outlives_its_session(
         "late claude", "claude", close_the_pane
     ),
     "late-codex": an_answer_outlives_its_session("late codex", "codex", close_the_pane),
+    "late-pi": an_answer_outlives_its_session("late pi", "pi", close_the_pane),
     "late-clear": an_answer_outlives_its_session(
         "late clear", "claude", clear_the_session
+    ),
+    "late-new-pi": an_answer_outlives_its_session(
+        "late new pi", "pi", start_a_new_session
     ),
     "compacted": a_full_context_does_not_end_the_task,
     "background": the_last_words_count,
     "mixed-claude": two_messages_in_one_turn_are_named("claude"),
     "mixed-codex": two_messages_in_one_turn_are_named("codex"),
+    "mixed-pi": two_messages_in_one_turn_are_named("pi"),
     "characters-claude": every_character_arrives("claude"),
     "characters-codex": every_character_arrives("codex"),
-    "new-session": a_new_session_can_be_asked,
+    "characters-pi": every_character_arrives("pi", "pi"),
+    "long-claude": a_long_message_arrives_whole("claude"),
+    "long-codex": a_long_message_arrives_whole("codex"),
+    "long-pi": a_long_message_arrives_whole("pi"),
+    "new-claude": a_new_session_can_be_asked("claude"),
+    "new-pi": a_new_session_can_be_asked("pi"),
     "first-claude": a_new_session_can_ask("claude"),
+    "first-pi": a_new_session_can_ask("pi"),
+    "named-claude": the_page_gives_a_new_name("claude", "/rename"),
+    "named-codex": the_page_gives_a_new_name("codex", "/rename"),
+    "named-pi": the_page_gives_a_new_name("pi", "/name"),
     "tokens": each_token_opens_its_own_part,
     "list": the_list_names_every_other_agent,
 }
@@ -974,6 +1186,9 @@ def main():
     unknown = [name for name in names if name not in CASES and name not in ALONE]
     if unknown:
         sys.exit(f"no such case: {', '.join(unknown)}")
+    if not shutil.which("pi"):
+        print("skip  the cases of Pi: it is not installed", flush=True)
+        names = [name for name in names if "pi" not in name.split("-")]
     # A stopped probe must also end the clients that it started.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     rig = Rig(Path(sys.argv[1]).resolve())
