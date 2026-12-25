@@ -275,7 +275,7 @@ pub(super) fn claude_rows(
             config_dir: origin.config.into(),
             host: origin.host.into(),
             ssh: origin.ssh.into(),
-            codex_thread_verified: false,
+            thread_verified: false,
             ..Default::default()
         });
         used.insert(id);
@@ -372,7 +372,7 @@ pub(super) fn codex_rows(
                 config_dir: origin.config.into(),
                 host: origin.host.into(),
                 ssh: origin.ssh.into(),
-                codex_thread_verified: CODEX.runs_as(&procs[&e.pid].comm),
+                thread_verified: CODEX.runs_as(&procs[&e.pid].comm),
                 ..Default::default()
             })
         })

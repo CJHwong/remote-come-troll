@@ -39,7 +39,8 @@ pub struct LiveRow {
     pub config_dir: String,
     pub host: String,
     pub ssh: String,
-    pub codex_thread_verified: bool,
+    /// The agent's own hook ties this pane to exactly this session.
+    pub thread_verified: bool,
 }
 /// What a row showed when a person cleared it.
 #[derive(Clone, Debug, Deserialize, Serialize)]

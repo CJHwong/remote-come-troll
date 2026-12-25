@@ -505,8 +505,8 @@ impl Discovery {
         let available = crate::transport::local_program("tmux").is_some();
         json!({"discoveryError":self.local.lock().await.error,"tmuxAvailable":available,"remoteErrors":errors,"remoteLoading":loading})
     }
-    pub async fn confirms_codex_thread(&self, s: &Session) -> bool {
-        if !s.codex_thread_verified {
+    pub async fn confirms_thread(&self, s: &Session) -> bool {
+        if !s.thread_verified {
             return false;
         }
         let (host, events) = if s.host == "Local" {
@@ -557,7 +557,7 @@ impl Discovery {
             .latest
             .values()
             .filter(|e| {
-                e.agent == "codex"
+                e.agent == s.runtime
                     && e.pid == s.agent_pid
                     && !e.ended()
                     && e.pid_ts >= start.assume_utc().unix_timestamp() as f64
@@ -608,29 +608,25 @@ fn merge(rows: Vec<Session>) -> Vec<Session> {
     let mut panes = HashMap::new();
     let mut threads = HashMap::new();
     for s in &rows {
-        if s.codex_thread_verified {
+        if s.thread_verified {
             *panes
                 .entry((s.host.clone(), s.pane_id.clone()))
                 .or_insert(0) += 1;
         }
-        if s.runtime == "codex" {
-            *threads
-                .entry((s.host.clone(), s.session_id.clone()))
-                .or_insert(0) += 1;
-        }
+        *threads
+            .entry((s.host.clone(), s.runtime.clone(), s.session_id.clone()))
+            .or_insert(0) += 1;
     }
     let mut unique: HashMap<(String, String, String), Session> = HashMap::new();
     for mut s in rows {
+        let key = (s.host.clone(), s.runtime.clone(), s.session_id.clone());
         if panes
             .get(&(s.host.clone(), s.pane_id.clone()))
             .is_some_and(|n| *n > 1)
-            || threads
-                .get(&(s.host.clone(), s.session_id.clone()))
-                .is_some_and(|n| *n > 1)
+            || threads[&key] > 1
         {
-            s.codex_thread_verified = false;
+            s.thread_verified = false;
         }
-        let key = (s.host.clone(), s.runtime.clone(), s.session_id.clone());
         if unique
             .get(&key)
             .is_none_or(|old| old.updated_at.unwrap_or(0) <= s.updated_at.unwrap_or(0))
@@ -902,7 +898,7 @@ mod tests {
             session_id: "a".into(),
             host: "Local".into(),
             pane_id: "%0".into(),
-            codex_thread_verified: true,
+            thread_verified: true,
             ..Default::default()
         };
         let other = Session {
@@ -924,9 +920,9 @@ mod tests {
                 .find(|s| s.host == host && s.session_id == id)
                 .unwrap()
         };
-        assert!(!on("Local", "a").codex_thread_verified);
-        assert!(!on("Local", "b").codex_thread_verified);
-        assert!(on("office", "a").codex_thread_verified);
+        assert!(!on("Local", "a").thread_verified);
+        assert!(!on("Local", "b").thread_verified);
+        assert!(on("office", "a").thread_verified);
     }
     #[test]
     fn merge_keeps_one_id_apart_by_host_and_runtime() {
