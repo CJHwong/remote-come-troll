@@ -5,6 +5,7 @@ const PROMPT_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6l4
 const AGENTS = {
   claude: { name: "Claude", icon: logo("i-claude"), rename: "/rename" },
   codex: { name: "Codex", icon: logo("i-openai"), rename: "/rename" },
+  pi: { name: "Pi", icon: logo("i-pi"), rename: "/name" },
 };
 
 /** The name of a known agent, or nothing. A program can write any name into a message. */

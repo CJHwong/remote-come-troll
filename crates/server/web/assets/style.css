@@ -147,6 +147,8 @@
   --codex: #41514a;
   --codex-soft: #d9e2dc;
   --codex-accent: #2d5a34;
+  --pi: #77325c;
+  --pi-soft: #f1dde8;
   --md-link: #164f96;
   --md-strong: #1b2119;
   --md-code: #2d5a34;
@@ -229,6 +231,8 @@
   --codex: #b3c6bb;
   --codex-soft: #27332c;
   --codex-accent: #a9cf93;
+  --pi: #e3a9cb;
+  --pi-soft: #38242f;
   --md-link: #9cc4ff;
   --md-strong: #eceee7;
   --md-code: #a9cf93;
@@ -290,6 +294,8 @@
   --codex: #b3c6bb;
   --codex-soft: #27332c;
   --codex-accent: #a9cf93;
+  --pi: #e3a9cb;
+  --pi-soft: #38242f;
   --md-link: #9cc4ff;
   --md-strong: #eceee7;
   --md-code: #a9cf93;
@@ -2013,6 +2019,11 @@ body::-webkit-scrollbar,
   color: var(--codex);
 }
 
+.mark.pi {
+  background: var(--pi-soft);
+  color: var(--pi);
+}
+
 /* An agent that this page does not know. */
 .mark.other {
   background: var(--surface-2);
@@ -2174,6 +2185,10 @@ body::-webkit-scrollbar,
 
 .turn.assistant[data-runtime="codex"] {
   --runtime-accent: var(--codex-accent);
+}
+
+.turn.assistant[data-runtime="pi"] {
+  --runtime-accent: var(--pi);
 }
 
 .turn.assistant .prose code {
