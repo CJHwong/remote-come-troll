@@ -144,11 +144,13 @@ function record(pi: any) {
   let fileSeen = false;
   let dialogOpen = false;
   let answer: any;
+  let compacts = false;
 
   const send = (event: string, ctx: any, fields: Fields = {}) => {
     if (!existsSync(program())) return;
     // A tool that runs beside an open dialog would end the call for the user.
     if (dialogOpen && isTool(event)) return;
+    fileSeen ||= fileExists(ctx);
     queue.add({
       hook_event_name: event,
       session_id: ctx.sessionManager.getSessionId(),
@@ -174,7 +176,6 @@ function record(pi: any) {
   on("session_start", (event, ctx) => {
     name = titleOf(ctx.sessionManager.getSessionName() ?? "");
     firstText = firstWords(ctx.sessionManager);
-    fileSeen = fileExists(ctx);
     send("SessionStart", ctx, { source: event.reason });
   });
   on("session_info_changed", (event, ctx) => {
@@ -188,24 +189,35 @@ function record(pi: any) {
     answer = undefined;
     send("UserPromptSubmit", ctx);
   });
-  // The first answer is the first event after Pi made the session file.
-  on("message_start", (_event, ctx) => {
-    if (fileSeen || !fileExists(ctx)) return;
-    fileSeen = true;
-    send("SessionUpdate", ctx);
-  });
-  on("message_end", (event) => {
-    if (event.message?.role === "assistant") answer = event.message;
+  // Pi 1.11 makes the session file before the first answer, and 0.84 after it.
+  const announceFile = (_event: any, ctx: any) => {
+    if (!fileSeen && fileExists(ctx)) send("SessionUpdate", ctx);
+  };
+  on("message_start", announceFile);
+  on("turn_end", announceFile);
+  on("message_end", (event, ctx) => {
+    if (event.message?.role !== "assistant") return;
+    compacts = false;
+    // Pi 0.84 calls an Escape during a tool an error. Only the signal tells that the user stopped it.
+    answer = ctx.signal?.aborted ? { ...event.message, stopReason: "aborted" } : event.message;
   });
   on("tool_call", (event, ctx) => send("PreToolUse", ctx, { tool_name: event.toolName }));
   on("tool_result", (event, ctx) => send("PostToolUse", ctx, { tool_name: event.toolName }));
+  // Before Pi 1.11 waits for a new try, it takes the broken reply out of the context. If nothing
+  // comes after that, the user ended the wait. A full context leaves the same row, but there Pi
+  // compacts and does not wait.
+  const waitEnded = (ctx: any) => !compacts && ctx.sessionManager.getEntries().at(-1)?.type === "context_edit";
   on("agent_settled", (_event, ctx) => {
     const ends: Record<string, string> = { aborted: "Interrupt", error: "StopFailure" };
+    const end = answer?.stopReason === "error" && waitEnded(ctx) ? "aborted" : answer?.stopReason;
     const text = textOf(answer?.content) || answer?.errorMessage;
-    send(ends[answer?.stopReason] ?? "Stop", ctx, { last_assistant_message: text?.slice(0, 1000) });
+    send(ends[end] ?? "Stop", ctx, { last_assistant_message: text?.slice(0, 1000) });
   });
 
-  on("session_before_compact", (_event, ctx) => send("PreToolUse", ctx, { tool_name: "compact" }));
+  on("session_before_compact", (_event, ctx) => {
+    compacts = true;
+    send("PreToolUse", ctx, { tool_name: "compact" });
+  });
   // Any other reason belongs to a run that goes on, and `agent_settled` ends it.
   on("session_compact", (event, ctx) => {
     if (event.reason === "manual") send("SessionStart", ctx, { source: "compact" });
