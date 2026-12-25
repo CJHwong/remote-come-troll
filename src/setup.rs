@@ -2,6 +2,7 @@
 //! No checkout, agent credentials, or trust records travel over SSH.
 pub(crate) mod compatibility;
 mod health;
+mod pi;
 use clap::{Args, ValueEnum};
 use rc_troll_server::{local_path, local_program};
 use serde_json::{Value, json};
@@ -17,6 +18,8 @@ use std::{
 };
 
 const ID: &str = "remote-come-troll@rc-troll";
+/// The agents that report through the recorder.
+const AGENTS: [&str; 3] = ["claude", "codex", "pi"];
 const OLD: &str = "remote-come-troll@agents";
 const PLUGIN: &str = "plugins/remote-come-troll/";
 macro_rules! asset {
@@ -44,6 +47,7 @@ enum Component {
     Repair,
     Claude,
     Codex,
+    Pi,
     Tmux,
 }
 #[derive(Args)]
@@ -353,11 +357,13 @@ fn registration(bin: &Path, profile: &Path, agent: &str) -> Result<Value, String
 /// What an agent loads from the plugin. The README and the manifest of an older build may stay,
 /// because they change nothing in a session.
 fn matching_plugin(root: &Path) -> bool {
-    let loaded = |name: &str| name.starts_with("hooks/") || name.starts_with("skills/");
+    matching_files(root, &["hooks/", "skills/"])
+}
+fn matching_files(root: &Path, loaded: &[&str]) -> bool {
     ASSETS
         .iter()
         .filter_map(|(path, bytes)| Some((path.strip_prefix(PLUGIN)?, bytes)))
-        .filter(|(name, _)| loaded(name))
+        .filter(|(name, _)| loaded.iter().any(|start| name.starts_with(start)))
         .all(|(name, bytes)| fs::read(root.join(name)).is_ok_and(|found| found == **bytes))
 }
 fn retire_managed(profile: &Path, state: &Path) -> Result<(), String> {
@@ -607,12 +613,13 @@ fn last_events(state: &Path) -> Value {
             let Ok(r) = serde_json::from_slice::<Value>(line) else {
                 continue;
             };
-            if let Some(a @ ("claude" | "codex")) = r["agent"].as_str()
+            if let Some(a) = r["agent"].as_str()
+                && AGENTS.contains(&a)
                 && events[a].is_null()
                 && r["ts"].is_number()
             {
                 events[a] = r["ts"].clone();
-                if events["claude"].is_number() && events["codex"].is_number() {
+                if AGENTS.iter().all(|agent| events[agent].is_number()) {
                     return events;
                 }
             }
@@ -721,6 +728,7 @@ fn inventory(home: &Path, state: &Path, exe: &[u8]) -> Value {
         }
         data[agent] = json!({"available":bin.is_some(),"profiles":profiles});
     }
+    data["pi"] = pi::report(home, &market);
     let tmux = local_program("tmux");
     let windows = tmux
         .as_ref()
@@ -801,6 +809,10 @@ fn local(opts: &Options) -> Result<Value, String> {
                 let bin = local_program(agent).ok_or_else(|| format!("Install {agent} first"))?;
                 install_agent(agent, &bin, &paths(&home, agent), &market, opts.migrate)?;
             }
+            if opts.component == Component::Pi {
+                let bin = local_program("pi").ok_or("Install pi first")?;
+                pi::install(&bin, &home, &market)?;
+            }
             if opts.component == Component::Repair {
                 compatibility::restore(&home, &state)?;
             }
@@ -856,7 +868,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         }
         if !opts.apply {
             println!(
-                "Inspection only. Use setup --component runtime|update|repair|claude|codex|tmux --apply to install."
+                "Inspection only. Use setup --component runtime|update|repair|claude|codex|pi|tmux --apply to install."
             )
         }
     }

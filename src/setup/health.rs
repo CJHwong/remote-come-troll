@@ -16,7 +16,7 @@ pub(super) fn session_status(last: Option<i64>, modified: Option<i64>, now: i64)
 }
 
 pub(super) fn sessions(data: &mut Value) {
-    for agent in ["codex", "claude"] {
+    for agent in AGENTS {
         data[agent]["sessions"] = json!([]);
         data[agent]["possibleMiss"] = json!(false);
     }
@@ -33,7 +33,7 @@ pub(super) fn sessions(data: &mut Value) {
         .as_secs() as i64;
     for row in rows {
         let agent = row.runtime.as_str();
-        if !matches!(agent, "codex" | "claude") {
+        if !AGENTS.contains(&agent) {
             continue;
         }
         let last = row
