@@ -9,7 +9,7 @@ use std::time::Duration;
 const MAX_RESPONSE: u64 = 1 << 20;
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Fetch {
+pub enum Fetch {
     /// Nothing listens on the port.
     Refused,
     Response {
@@ -43,7 +43,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-pub(crate) fn parse_response(raw: &[u8]) -> Result<Fetch, String> {
+pub fn parse_response(raw: &[u8]) -> Result<Fetch, String> {
     let end = find(raw, b"\r\n\r\n").ok_or("the response has no header end")?;
     let head = std::str::from_utf8(&raw[..end]).map_err(|_| "the response headers are not text")?;
     let mut lines = head.split("\r\n");

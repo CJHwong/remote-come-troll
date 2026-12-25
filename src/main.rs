@@ -1,4 +1,5 @@
 //! Shared executable for the desktop app, HTTP server, agent hooks and tmux.
+mod agents;
 mod paste;
 mod setup;
 mod usage;
@@ -45,6 +46,12 @@ enum Command {
     RunEnd { session: String },
     /// Read plan usage from Ollama, Codex and Claude on this machine.
     Usage(usage::Options),
+    /// List the Claude Code and Codex sessions that an agent can ask.
+    Agents(agents::List),
+    /// Send a message from this agent session to another one.
+    Ask(agents::Ask),
+    /// Show what became of a message, and the reply.
+    Task(agents::Follow),
     /// Inspect this machine or install the bundled marketplace and integrations.
     Setup(setup::Options),
     #[command(hide = true)]
@@ -176,6 +183,10 @@ fn run() -> Result<(), String> {
         }
         Some(Command::RunEnd { session }) => rc_troll_hooks::run_end(&session),
         Some(Command::Usage(options)) => usage::run(options),
+        // These have more than two results, and each one has its own exit code.
+        Some(Command::Agents(options)) => std::process::exit(agents::list(options)),
+        Some(Command::Ask(options)) => std::process::exit(agents::ask(options)),
+        Some(Command::Task(options)) => std::process::exit(agents::follow(options)),
         Some(Command::Setup(options)) => setup::run(options),
         Some(Command::RetireCache) => setup::compatibility::retire(),
         Some(Command::Checkpoint {

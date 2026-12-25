@@ -18,6 +18,7 @@ use std::{
 
 const ID: &str = "remote-come-troll@rc-troll";
 const OLD: &str = "remote-come-troll@agents";
+const PLUGIN: &str = "plugins/remote-come-troll/";
 macro_rules! asset {
     ($path:literal) => {
         ($path, include_bytes!(concat!("../", $path)).as_slice())
@@ -28,6 +29,7 @@ const ASSETS: &[(&str, &[u8])] = &[
     asset!("plugins/remote-come-troll/.claude-plugin/icon.png"),
     asset!("plugins/remote-come-troll/.claude-plugin/plugin.json"),
     asset!("plugins/remote-come-troll/hooks/hooks.json"),
+    asset!("plugins/remote-come-troll/skills/ask-another-agent/SKILL.md"),
     asset!(".claude-plugin/marketplace.json"),
 ];
 
@@ -287,7 +289,8 @@ fn registration(bin: &Path, profile: &Path, agent: &str) -> Result<Value, String
                         && row["enabled"] == true
                         && (src.is_empty() || !Path::new(src).join("hooks/hooks.json").is_file())
                 );
-                v["current"] = json!(id == ID && !src.is_empty() && matching_hooks(Path::new(src)));
+                v["current"] =
+                    json!(id == ID && !src.is_empty() && matching_plugin(Path::new(src)));
             }
         }
     } else {
@@ -339,15 +342,21 @@ fn registration(bin: &Path, profile: &Path, agent: &str) -> Result<Value, String
                     && enabled
                     && (version.is_empty() || !dir.join("hooks/hooks.json").is_file())
             );
-            v["current"] = json!(id == ID && matching_hooks(&dir));
+            v["current"] = json!(id == ID && matching_plugin(&dir));
             v["plugin"] = json!(id);
         }
     }
     Ok(v)
 }
-fn matching_hooks(root: &Path) -> bool {
-    fs::read(root.join("hooks/hooks.json"))
-        .is_ok_and(|b| b == include_bytes!("../plugins/remote-come-troll/hooks/hooks.json"))
+/// What an agent loads from the plugin. The README and the manifest of an older build may stay,
+/// because they change nothing in a session.
+fn matching_plugin(root: &Path) -> bool {
+    let loaded = |name: &str| name.starts_with("hooks/") || name.starts_with("skills/");
+    ASSETS
+        .iter()
+        .filter_map(|(path, bytes)| Some((path.strip_prefix(PLUGIN)?, bytes)))
+        .filter(|(name, _)| loaded(name))
+        .all(|(name, bytes)| fs::read(root.join(name)).is_ok_and(|found| found == **bytes))
 }
 fn retire_managed(profile: &Path, state: &Path) -> Result<(), String> {
     let file = profile.join("settings.json").canonicalize().map_err(err)?;
@@ -939,6 +948,47 @@ mod tests {
             0o600
         );
         assert!(retire_managed(p, p).is_err());
+    }
+    /// An older installation has the same hooks. Without the skill it must not look current.
+    #[test]
+    fn a_plugin_without_the_current_skill_is_outdated() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(PLUGIN);
+        let skill = "skills/ask-another-agent/SKILL.md";
+        for name in ["hooks/hooks.json", skill] {
+            assert!(!matching_plugin(root), "{name}");
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::copy(source.join(name), root.join(name)).unwrap();
+        }
+        assert!(matching_plugin(root));
+        fs::write(root.join(skill), "an older text").unwrap();
+        assert!(!matching_plugin(root));
+    }
+    /// The app bundle copies the whole folder, and setup writes this list. Both must agree.
+    #[test]
+    fn setup_carries_every_file_of_the_plugin() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut folders = vec![root.join(PLUGIN)];
+        let mut found = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap().flatten() {
+                if entry.path().is_dir() {
+                    folders.push(entry.path());
+                } else if entry.file_name() != ".DS_Store" {
+                    let path = entry.path();
+                    found.push(path.strip_prefix(root).unwrap().display().to_string());
+                }
+            }
+        }
+        found.sort();
+        let mut carried: Vec<_> = ASSETS
+            .iter()
+            .filter(|(path, _)| path.starts_with(PLUGIN))
+            .map(|(path, _)| (*path).to_owned())
+            .collect();
+        carried.sort();
+        assert_eq!(found, carried);
     }
     #[test]
     fn exclude_archives_and_duplicate_profiles() {

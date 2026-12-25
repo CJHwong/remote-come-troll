@@ -372,7 +372,7 @@ fn private_dir(path: &Path) -> io::Result<()> {
 }
 
 /// Read an owner-only regular file without following a symlink.
-fn private_file(path: &Path) -> io::Result<String> {
+pub fn private_file(path: &Path) -> io::Result<String> {
     let metadata = path.symlink_metadata()?;
     // SAFETY: geteuid takes no arguments and returns the effective user ID.
     let uid = unsafe { libc::geteuid() };

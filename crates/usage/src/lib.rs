@@ -4,7 +4,7 @@
 //! keychain token or another program's cache.
 mod claude;
 mod codex;
-mod http;
+pub mod http;
 mod ollama;
 mod process;
 mod time;

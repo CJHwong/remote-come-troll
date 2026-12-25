@@ -120,6 +120,10 @@ fn marketplace_is_shared_and_records_both_agents_without_the_checkout() {
     assert!(!plugin.join(".codex-plugin").exists());
     let manifest = read(&plugin.join(".claude-plugin/plugin.json"));
     assert_eq!(manifest["name"], index["plugins"][0]["name"]);
+    let skill =
+        fs::read_to_string(plugin.join("skills/ask-another-agent/SKILL.md")).expect("the skill");
+    assert!(skill.starts_with("---\nname: ask-another-agent\ndescription: "));
+    assert!(skill.lines().count() <= 60, "the skill is too long");
     let events = read(&plugin.join("hooks/hooks.json"));
     let hooks = events["hooks"].as_object().unwrap();
     assert_eq!(hooks.len(), 12);

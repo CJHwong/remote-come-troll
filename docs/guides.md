@@ -169,6 +169,61 @@ For Android access, choose **Connect Phone…**, then **Pair New Device**, and [
 
 For a [standalone server](../crates/server/README.md), run `rc-troll serve` with the menu app closed. Only one process can write the [session checkpoint](how-it-works.md#checkpoint-and-recovery) for a state directory.
 
+## Let agents ask each other
+
+An agent in one tmux pane can send a message to an agent in another pane and get its reply. For example, the agent that works on a web page asks the agent that works on the API which port it uses. Both must be sessions that the web console shows. The asking agent runs on this Mac.
+
+This is off until you turn it on. The agent that gets the message acts on it with its own rights.
+
+1. Choose **Settings → Advanced** and turn on **Let agents send messages to each other**. The server must run.
+2. In **Settings → Integrations**, update the Claude Code and Codex plugins. The plugin brings the skill `ask-another-agent`, which teaches an agent the commands. Open a new session, or run `/reload-plugins` in Claude Code.
+3. Tell an agent whom to ask, for example: "Ask the agent in the api folder which port it uses."
+
+The agent then runs these commands. You can run `rc-troll agents` yourself too.
+
+```console
+$ rc-troll agents
+Local/5b77c0de	idle	Codex	api tests	~/work/api
+$ rc-troll ask Local/5b77c0de 'Which port does the test API use?'
+Local/5b77c0de/3f9a1c20 sent
+rc-troll task Local/5b77c0de/3f9a1c20 --wait
+$ rc-troll task Local/5b77c0de/3f9a1c20 --wait
+done
+
+It uses port 4310.
+```
+
+The first line of the message tells the receiver which session asks, and that the message is not from you and approves nothing. A session that works, waits for you, or has text in its input box refuses the message. The [reference](reference.md#messages-between-agents) lists every state and exit code.
+
+### Release a held message
+
+Some messages wait for you as **held**. This happens when the asking session has fewer rights than the receiver, or when the rights of one of them are unknown. For example, a session that must ask you before each command writes to a session that never asks. Without the hold, the first one could get around your permission prompts.
+
+1. Open the receiving session in the web console or on the phone.
+2. Read the text, the sender and the rights of both sessions.
+3. Release the message, or drop it.
+
+A held message ends after 30 minutes. The asking agent sees `held` and tells you which session to open.
+
+### Allow the commands in a Codex sandbox
+
+A Codex session in a sandbox cannot reach the server. The command then prints two lines. Put both into `~/.codex/rules/rc-troll.rules` yourself, and start a new Codex session:
+
+```python
+prefix_rule(pattern=["rc-troll", ["agents", "ask", "task"]], decision="allow")
+host_executable(name="rc-troll", paths=["/opt/homebrew/bin/rc-troll"])
+```
+
+Always add both. The first line alone lets a session run its own file `./rc-troll` without a sandbox. Use the path that the command prints, because yours can differ. These lines let the three commands leave the sandbox without a question.
+
+### Know the limits
+
+- The name of a sender is not proof. Another program that runs as your user can use a false one. The hold and the limit on chains stop accidents, not an attacker.
+- A restart of the server forgets all open and held messages. A message that arrived stays in its session, but the asking agent no longer gets the reply. It then says that the outcome is unknown.
+- A chain ends after four messages: you ask A, A asks B, and so on. There is no limit on the number of messages.
+- Nobody can cancel a message after it is in the pane. Press Escape in that session to stop the work.
+- After you use the switch, the configuration file has a section `[agent_messages]`. Version 0.8.0 and older cannot load a file with it. Remove the section before you go back to such a version.
+
 ## Watch plan usage
 
 <img src="assets/usage-phone.webp" width="280" align="right" alt="Phone view with the session list and the Claude usage row expanded to show reset times">
@@ -185,7 +240,7 @@ For the desktop, open the widget gallery and add **Plan Usage** (bars) or **Plan
 
 ## Change settings
 
-Right-click the menu icon and choose **Settings…**. Use **Machines** for SSH aliases and **Web & Phone** for the port and sharing. **Advanced → Open TOML** opens `~/.config/remote-come-troll/config.toml`. Local sessions work without a configuration file.
+Right-click the menu icon and choose **Settings…**. Use **Machines** for SSH aliases and **Web & Phone** for the port and sharing. **Advanced** has the switch for [messages between agents](#let-agents-ask-each-other). **Advanced → Open TOML** opens `~/.config/remote-come-troll/config.toml`. Local sessions work without a configuration file.
 
 After saving, check the server address in Settings. An invalid file leaves the previous settings active. A port change takes effect once the new listener opens. Changing sharing settings can reconnect phone clients.
 

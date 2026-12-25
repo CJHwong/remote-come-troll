@@ -12,3 +12,7 @@ Run `rc-troll setup --component runtime --apply` on this machine first. In Claud
 ```
 
 For Codex, run `codex plugin marketplace add "$HOME/.local/state/rc-troll/marketplace"` and `codex plugin add remote-come-troll@rc-troll`. Review the commands in `/hooks`.
+
+## Ask another agent
+
+The skill `ask-another-agent` teaches an agent to send a message to another session with `rc-troll agents`, `rc-troll ask` and `rc-troll task`. It works only after the user turns on **Let agents send messages to each other** in **Settings → Advanced**. It needs the `rc-troll` command in PATH, which the Homebrew cask installs.
