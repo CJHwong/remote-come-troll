@@ -118,7 +118,7 @@ impl SessionGateway for Gateways<'_> {
     }
 
     async fn confirms_thread(&self, session: &Live<Session>) -> bool {
-        is_uuid(&session.row.session_id) && self.discovery.confirms_codex_thread(&session.row).await
+        is_uuid(&session.row.session_id) && self.discovery.confirms_thread(&session.row).await
     }
 
     async fn open_dialog(&self, session: &Live<Session>) -> Result<Option<String>, String> {
