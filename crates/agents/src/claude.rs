@@ -5,7 +5,7 @@ use crate::{
     Agent, file_name,
     question::Form,
     screen::{Cell, Screen},
-    timeline::{MAX_QUEUED, Timeline, blocks, images, injected, join, str_at},
+    timeline::{Call, MAX_QUEUED, Timeline, blocks, images, injected, join, str_at},
     tools,
 };
 use rc_troll_core::{
@@ -319,29 +319,13 @@ fn record(timeline: &mut Timeline, rec: &Value, stop: i64) {
                 }
                 return;
             }
-            let mut pending = Vec::new();
-            for b in blocks(content) {
-                if timeline.next >= stop {
-                    return;
-                }
-                match str_at(b, "type") {
-                    "text" if !str_at(b, "text").is_empty() => pending.push(str_at(b, "text")),
-                    "tool_use" => {
-                        if !pending.is_empty() {
-                            timeline.emit("assistant", "text", &pending.join("\n\n"), ts);
-                            pending.clear();
-                            if timeline.next >= stop {
-                                return;
-                            }
-                        }
-                        timeline.tool(str_at(b, "id"), str_at(b, "name"), &b["input"], ts);
-                    }
-                    _ => (),
-                }
-            }
-            if !pending.is_empty() {
-                timeline.emit("assistant", "text", &pending.join("\n\n"), ts);
-            }
+            timeline.said(content, ts, stop, |block| {
+                (block["type"] == "tool_use").then(|| Call {
+                    id: str_at(block, "id"),
+                    name: str_at(block, "name"),
+                    input: &block["input"],
+                })
+            });
         }
         "user" if rec["isMeta"] != true => user(timeline, rec, content, ts),
         _ => (),

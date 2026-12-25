@@ -52,6 +52,8 @@ pub(crate) fn images(value: &Value) -> Vec<String> {
                         .split_once(',')?;
                     (header.split(';').next()?, data)
                 }
+                // Pi writes both fields into the block itself.
+                "image" if b["data"].is_string() => (str_at(b, "mimeType"), str_at(b, "data")),
                 "image" if b["source"]["type"] == "base64" => (
                     str_at(&b["source"], "media_type"),
                     str_at(&b["source"], "data"),
@@ -106,6 +108,13 @@ pub fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+/// A tool call in a reply.
+pub(crate) struct Call<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub input: &'a Value,
 }
 
 #[derive(Clone, Copy)]
@@ -303,6 +312,35 @@ impl Timeline {
             "task": from.task.as_str(),
         });
         message
+    }
+    /// Add the blocks of one reply. The texts between two tool calls are one message.
+    pub(crate) fn said<'a>(
+        &mut self,
+        content: &'a Value,
+        ts: &Value,
+        stop: i64,
+        call: impl Fn(&'a Value) -> Option<Call<'a>>,
+    ) {
+        let mut texts = Vec::new();
+        for block in blocks(content) {
+            let text = str_at(block, "text");
+            if block["type"] == "text" && !text.is_empty() {
+                texts.push(text);
+            }
+            let Some(call) = call(block) else { continue };
+            self.say(&mut texts, ts, stop);
+            if self.next >= stop {
+                return;
+            }
+            self.tool(call.id, call.name, call.input, ts);
+        }
+        self.say(&mut texts, ts, stop);
+    }
+    fn say(&mut self, texts: &mut Vec<&str>, ts: &Value, stop: i64) {
+        if !texts.is_empty() && self.next < stop {
+            self.emit("assistant", "text", &texts.join("\n\n"), ts);
+            texts.clear();
+        }
     }
     pub(crate) fn tool(&mut self, id: &str, name: &str, input: &Value, ts: &Value) {
         if let Some(open) = read_open(id, name, input) {
