@@ -193,7 +193,7 @@ done
 It uses port 4310.
 ```
 
-The first line of the message tells the receiver which session asks, and that the message is not from you and approves nothing. A session that works, waits for you, or has text in its input box refuses the message. The [reference](reference.md#messages-between-agents) lists every state and exit code.
+The first line of the message tells the receiver which session asks, and that the message is not from you and approves nothing. A session that works, waits for you, shows a menu, or has text in its input box refuses the message. The [reference](reference.md#messages-between-agents) lists every state and exit code.
 
 ### Release a held message
 

@@ -349,7 +349,7 @@ fn empty(draft: Draft) -> Result<(), Failure> {
     let message = match draft {
         Draft::Empty => return Ok(()),
         Draft::Text => "Somebody left text in the input box of the other agent.",
-        Draft::Unreadable => "The input box of the other agent cannot be read now.",
+        Draft::Unreadable => "The other agent shows a menu, or its input box cannot be read.",
     };
     Err(Failure::new(Kind::Conflict, "draft", message))
 }

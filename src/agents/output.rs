@@ -157,7 +157,7 @@ fn next_step(code: &str) -> &'static str {
         "chain_limit" => "Do not pass it on. Answer with what you have.",
         "busy" => "Try again later, or go on without it.",
         "waiting" => "Tell the user which session waits for an answer.",
-        "draft" => "Tell the user to empty the input box of that session.",
+        "draft" => "Tell the user to look at the input box of that session.",
         "too_large" => "Write the text into a file and send the path.",
         "full" => "Wait until some open messages end.",
         "hold_dropped" => "The user does not want this message. Do not send it again.",
