@@ -939,6 +939,14 @@ body::-webkit-scrollbar,
   margin-right: auto;
 }
 
+/* The phone app puts a button of 30 px here, and its arrow is 6 px wide. Without the
+   settings beside it, the arrow ends where the rows of the list end. */
+@media (min-width: 600px) {
+  #phone-connection-slot {
+    margin-right: -12px;
+  }
+}
+
 .side-foot .settings-btn {
   display: none;
   margin-right: calc(-1 * var(--icon-inset));

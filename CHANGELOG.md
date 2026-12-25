@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- In the phone app on an open foldable, the arrow beside **Server connected** lines up
+  with the list above it.
+- **Working** has no dots, like the other status words.
+
 ## [0.5.0] - 2026-12-25
 
 The web console has new colors and type. Install the new phone app too, or its
