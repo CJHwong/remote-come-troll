@@ -246,6 +246,12 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
         if !self.text.trim().is_empty() {
             pastes.push(sendable(self.text));
         }
+        let separator = known_agent(self.session)?.separator();
+        if let Some((_, before_last)) = pastes.split_last_mut() {
+            before_last
+                .iter_mut()
+                .for_each(|paste| paste.push_str(separator));
+        }
         // Uploading can take several seconds. Check the same agent, pane,
         // thread and prompt again while holding the per-pane send lock.
         if uploaded {

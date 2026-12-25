@@ -18,10 +18,14 @@ use rc_troll_core::{
     },
     l2_use_cases::boundaries::{AgentGateway, Answering, Readiness},
 };
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::LazyLock;
 
+/// The path of a picture that the console stored for its message.
+static PICTURE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\S*/images/paste-[A-Za-z0-9]{20}\.(?:png|jpg)\n?").expect("static regex")
+});
 /// Pi puts the text of a skill into the message. A person typed only its name.
 static SKILL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)^<skill name="([^"]+)" location="[^"]*">\n.*?\n</skill>(?:\n\n(.+))?$"#)
@@ -81,6 +85,10 @@ impl AgentGateway for Pi {
     }
     fn refuses_paste(&self, text: &str) -> Option<Failure> {
         is_command(text).then(|| command("Run slash commands in the Pi terminal."))
+    }
+    /// The path of a picture and a pasted text go into the message as plain text.
+    fn separator(&self) -> &'static str {
+        "\n"
     }
     /// The client only completes a file name. Its agent opens the file with a tool.
     fn opens_files(&self, _text: &str) -> bool {
@@ -144,8 +152,13 @@ fn words(content: &Value) -> String {
     }
 }
 
-/// The message as the person typed it.
+/// The message as the person typed it. A picture has the same mark as in the other clients.
 fn typed(text: &str) -> String {
+    let mut number = 0;
+    let text = &*PICTURE.replace_all(text, |_: &Captures| {
+        number += 1;
+        format!("[Image #{number}] ")
+    });
     let Some(skill) = SKILL.captures(text) else {
         return text.to_owned();
     };
@@ -362,6 +375,20 @@ mod tests {
         ] {
             assert_eq!(texts(&after(&[user(&text)])), [("user", "text", shown)]);
         }
+    }
+
+    /// Pi gets the picture as a path, because it takes no picture from a paste.
+    #[test]
+    fn a_picture_from_the_console_shows_as_a_mark() {
+        let path = |letter: &str| {
+            let name = letter.repeat(20);
+            format!("/home/me/.local/state/rc-troll/images/paste-{name}.png")
+        };
+        let text = ["See", &path("a"), &path("B"), "What is on them?"].join(Pi.separator());
+        let shown = "See\n[Image #1] [Image #2] What is on them?";
+        assert_eq!(texts(&after(&[user(&text)])), [("user", "text", shown)]);
+        let other = "Look at /work/images/paste-1.png";
+        assert_eq!(texts(&after(&[user(other)])), [("user", "text", other)]);
     }
 
     #[test]
