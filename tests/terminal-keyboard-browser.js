@@ -60,7 +60,7 @@ async (page) => {
     if (writes !== quiet) throw Error("Moving through the page wrote to the terminal.");
     await activate();
     await tab.waitForFunction(focused);
-    const rows = await tab.locator("#screen-keys .btn:not(.is-empty)").evaluateAll(
+    const rows = await tab.locator("#screen-keys .key:not(.is-empty)").evaluateAll(
       (all) => new Set(all.map((key) => Math.round(key.getBoundingClientRect().top))).size);
     if (rows !== 1) throw Error(`The terminal keys take ${rows} rows.`);
     // The focus ring needs free room on every side of the field.

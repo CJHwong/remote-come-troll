@@ -148,6 +148,8 @@
     </main>
 
     <aside class="file-panel" id="file-panel" hidden aria-labelledby="file-title">
+      <div class="panel-border" id="panel-border" role="separator" aria-orientation="vertical" tabindex="0"
+        aria-label="Panel width" title="Drag to change the width. Double-click to reset it."></div>
       <header class="file-head">
         <button class="icon-btn" id="panel-back" type="button" aria-label="Back to files" title="Back to files" hidden>
           <svg viewBox="0 0 20 20"><path d="M13 4l-6 6 6 6"/></svg>
@@ -178,9 +180,12 @@
       </section>
       <section id="files-dialog" class="session-tool" role="tabpanel" aria-labelledby="tab-files" hidden>
         <div class="panel-content" id="file-index"><div class="file-list" id="files-list"></div></div>
-        <div class="screen-tools" id="file-tools" role="toolbar" aria-label="File display" hidden>
-          <button class="btn" id="file-as-page" type="button" aria-pressed="false">Preview</button>
-          <button class="btn" id="file-as-text" type="button" aria-pressed="false">Raw</button>
+        <p class="file-none" id="file-none" hidden>Choose a file to read it here.</p>
+        <div class="file-tools" id="file-tools" role="toolbar" aria-label="File display" hidden>
+          <div class="view-switch">
+            <button id="file-as-page" type="button" aria-pressed="false">Preview</button>
+            <button id="file-as-text" type="button" aria-pressed="false">Raw</button>
+          </div>
           <button class="btn" id="file-scripts" type="button" aria-pressed="false" title="Let the scripts in this file run" hidden>Run scripts</button>
         </div>
         <div class="file-body" id="file-preview" tabindex="0" aria-label="File contents" hidden>
@@ -192,11 +197,18 @@
       </section>
       <section id="screen-dialog" class="session-tool" role="tabpanel" aria-labelledby="tab-terminal" hidden>
         <div class="screen-tools" role="toolbar" aria-label="Terminal display">
-          <button class="btn" id="screen-wrap" type="button" aria-pressed="false" title="Wrap long lines">Wrap</button>
-          <button class="btn" id="screen-font-down" type="button" aria-label="Smaller terminal text" title="Smaller text">A−</button>
-          <button class="btn" id="screen-font-up" type="button" aria-label="Larger terminal text" title="Larger text">A+</button>
-          <button class="btn" id="screen-copy" type="button">Copy</button>
-          <button class="btn" id="screen-refresh" type="button">Refresh</button>
+          <button class="key" id="screen-font-down" type="button" aria-label="Smaller terminal text" title="Smaller text"><span class="small-a">A</span></button>
+          <button class="key" id="screen-font-up" type="button" aria-label="Larger terminal text" title="Larger text"><span class="large-a">A</span></button>
+          <button class="key" id="screen-wrap" type="button" aria-pressed="false" aria-label="Wrap long lines" title="Wrap long lines">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h11a3 3 0 0 1 0 6h-4M12 13.500l-2.500 2.500 2.500 2.500M3 16h3"/></svg>
+          </button>
+          <button class="key" id="screen-copy" type="button" title="Copy the terminal text">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v10H7zM13 7V3H4v10h3"/></svg>
+            <span>Copy</span>
+          </button>
+          <button class="key" id="screen-refresh" type="button" aria-label="Refresh the terminal" title="Refresh">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.800-4.300L16 7.500M16 3.500v4h-4"/></svg>
+          </button>
         </div>
         <div class="notice" id="screen-warning" hidden>
           <svg viewBox="0 0 20 20"><path d="M10 3l7.5 13h-15zM10 8v4M10 14.5v.5"/></svg>
@@ -206,26 +218,34 @@
           <pre class="screen" id="screen-text" tabindex="0" aria-label="Terminal output"></pre>
           <button class="btn screen-latest" id="screen-latest" type="button" hidden>Jump to latest</button>
         </div>
-        <div id="terminal-entry">
-          <textarea id="terminal-input" rows="1" tabindex="-1" disabled inputmode="text" enterkeyhint="enter"
-            autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-            aria-label="Type in the terminal" placeholder="Type in the terminal"></textarea>
-        </div>
-        <footer class="dialog-foot screen-foot">
-          <div class="key-row" id="screen-keys" hidden role="group" aria-label="Terminal keys">
-            <button class="btn" type="button" data-key="Tab" aria-label="Send Tab">Tab</button>
-            <button class="btn" type="button" data-key="Escape" aria-label="Send Escape">Esc</button>
-            <button class="btn" type="button" id="terminal-ctrl" aria-label="Control for next key" aria-pressed="false">Ctrl</button>
-            <button class="btn" type="button" data-key="Left" aria-label="Send Left">←</button>
-            <button class="btn" type="button" data-key="Up" aria-label="Send Up">↑</button>
-            <button class="btn" type="button" data-key="Down" aria-label="Send Down">↓</button>
-            <button class="btn" type="button" data-key="Right" aria-label="Send Right">→</button>
-            <button class="btn" type="button" data-key="Enter" aria-label="Send Enter">Enter</button>
-            <button class="btn is-empty" type="button" data-prompt-key data-key="1">1</button>
-            <button class="btn is-empty" type="button" data-prompt-key data-key="2">2</button>
-            <button class="btn is-empty" type="button" data-prompt-key data-key="3">3</button>
+        <div class="terminal-dock">
+          <div id="terminal-entry">
+            <textarea id="terminal-input" rows="1" tabindex="-1" disabled inputmode="text" enterkeyhint="enter"
+              autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+              aria-label="Type in the terminal" placeholder="Type in the terminal"></textarea>
           </div>
-        </footer>
+          <div class="key-row" id="screen-keys" hidden role="group" aria-label="Terminal keys">
+            <div class="key-group answers">
+              <button class="key is-empty" type="button" data-prompt-key data-key="1" aria-label="Send 1">1</button>
+              <button class="key is-empty" type="button" data-prompt-key data-key="2" aria-label="Send 2">2</button>
+              <button class="key is-empty" type="button" data-prompt-key data-key="3" aria-label="Send 3">3</button>
+            </div>
+            <div class="key-group">
+              <button class="key" type="button" data-key="Tab" aria-label="Send Tab">Tab</button>
+              <button class="key" type="button" data-key="Escape" aria-label="Send Escape">Esc</button>
+              <button class="key" type="button" id="terminal-ctrl" aria-label="Control for next key" aria-pressed="false">Ctrl</button>
+            </div>
+            <div class="key-group arrows">
+              <button class="key" type="button" data-key="Left" aria-label="Send Left">←</button>
+              <button class="key" type="button" data-key="Up" aria-label="Send Up">↑</button>
+              <button class="key" type="button" data-key="Down" aria-label="Send Down">↓</button>
+              <button class="key" type="button" data-key="Right" aria-label="Send Right">→</button>
+            </div>
+            <div class="key-group enter">
+              <button class="key" type="button" data-key="Enter" aria-label="Send Enter">Enter</button>
+            </div>
+          </div>
+        </div>
       </section>
     </aside>
   </div>

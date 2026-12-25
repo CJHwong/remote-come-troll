@@ -7,6 +7,7 @@ import { connection } from "./connection.js";
 import * as outbox from "./outbox.js";
 import { startCushions } from "./cushion.js";
 import * as panelMotion from "./panel-motion.js";
+import { largeScreen, panelBorder } from "./panel-border.js";
 import { questionPanel } from "./question.js";
 import { sessionName } from "./session-name.js";
 import { besideFile, fileView } from "./file-view.js";
@@ -1858,7 +1859,8 @@ function render() {
   renderChat();
   updateToolBadges();
   renderComposer();
-  if (panelRoute?.view === "files") renderFiles();
+  dockPanel();
+  if (panelRoute && tabOf(panelRoute) === "files" && !fileIndex.hidden) renderFiles();
   if (panelRoute?.view === "tasks") renderTasks();
   if (!state.selected && drawerLayout.matches) {
     if (!ui.emptyMenuShown) {
@@ -2273,7 +2275,8 @@ function selectSession(id, host = "") {
   ui.scrollBottom = true;
   ui.anchorUser = false;
   rememberSelection();
-  closePanel(false);
+  const keepsPanel = largeScreen.matches && panelRoute && !hostOffline(state.selected);
+  if (!keepsPanel) closePanel(false);
   closeMenu();
   clearTimeout(ui.loadingTimer);
   if (!known) {
@@ -2284,6 +2287,7 @@ function selectSession(id, host = "") {
   }
   renderThreads();
   renderHeader();
+  if (keepsPanel) carryPanel();
   renderComposer();
   startEvents();
   // The drawer starts to close first. Its slide then runs beside this work.
@@ -2464,6 +2468,7 @@ const panelTabs = [...filePanel.querySelectorAll("[role=tab]")];
 const panelBack = $("#panel-back");
 const fileIndex = $("#file-index");
 const filePreview = $("#file-preview");
+const fileNone = $("#file-none");
 const panelOverlay = window.matchMedia("(max-width: 1099px), (pointer: coarse) and (orientation: landscape) and (max-height: 520px)");
 const toolButtons = { tasks: tasksBtn, files: $("#files-btn"), terminal: $("#screen-btn") };
 const toolViews = { tasks: tasksDialog, files: filesDialog, terminal: screenDialog };
@@ -2471,6 +2476,12 @@ let panelRoute = null;
 let panelOpener = null;
 let listPosition = 0;
 let dismissingPanelHistory = false;
+// True while nobody asked for the panel: a large screen opened it.
+let panelCameItself = false;
+// The file beside the list on a large screen. The Files tab returns to it.
+let openedFile = null;
+const PANEL_KEY = "rct.panel";
+const PANEL_CLOSED = "closed";
 
 function setPanelModality() {
   const modal = Boolean(panelRoute) && (panelOverlay.matches || app.classList.contains("file-max"));
@@ -2481,19 +2492,25 @@ function setPanelModality() {
   $("#sidebar").inert = modal;
 }
 
-// Docking the panel changes line wrapping. Hold the visible message in place through that reflow.
-function setPanelVisible(visible) {
+// A docked panel changes line wrapping. Hold the visible message in place through that reflow.
+function holdPlace(change) {
   const docked = !panelOverlay.matches;
   const bottom = docked && nearBottom();
   const anchor = docked && !bottom ? captureEarlierAnchor() : null;
-  filePanel.hidden = fileBackdrop.hidden = !visible;
-  app.classList.toggle("file-open", visible);
-  setPanelModality();
+  change();
   if (bottom) chatEl.scrollTop = chatEl.scrollHeight;
   if (anchor?.seq) {
     const turn = chatInner.querySelector(earlierAnchorSelector(anchor));
     if (turn) chatEl.scrollTop += turn.getBoundingClientRect().top - chatEl.getBoundingClientRect().top - anchor.top;
   }
+}
+
+function setPanelVisible(visible) {
+  holdPlace(() => {
+    filePanel.hidden = fileBackdrop.hidden = !visible;
+    app.classList.toggle("file-open", visible);
+    setPanelModality();
+  });
 }
 
 function cyclePanelFocus(event) {
@@ -2507,7 +2524,8 @@ function cyclePanelFocus(event) {
 }
 
 function writePanelHistory() {
-  if (dismissingPanelHistory) return;
+  // On a large screen the panel is a part of the page, not a step that Back can undo.
+  if (dismissingPanelHistory || largeScreen.matches) return;
   const method = history.state?.rctPanel ? "replaceState" : "pushState";
   history[method]({ ...history.state, rctPanel: panelRoute }, "");
 }
@@ -2523,12 +2541,60 @@ function moveViews(previous, route) {
   if (steps) {
     panelMotion.leaveView(toolViews[tabOf(previous)], Math.sign(steps));
     panelMotion.enterView(toolViews[tabOf(route)], Math.sign(steps));
-  } else if (previous.view !== route.view) {
+  } else if (previous.view !== route.view && !largeScreen.matches) {
     panelMotion.enterView(filesDialog, route.view === "preview" ? 1 : -1);
   }
 }
 
-function showPanel(route, trigger, fromHistory = false) {
+/** A large screen shows the list beside the file. Elsewhere one takes the place of the other. */
+function layOutFiles() {
+  const reading = panelRoute.view === "preview";
+  const beside = largeScreen.matches;
+  fileMeta.hidden = !reading;
+  panelBack.hidden = beside || !panelRoute.fromList;
+  if (tabOf(panelRoute) !== "files") return;
+  filePreview.hidden = !reading;
+  fileIndex.hidden = reading && !beside;
+  fileNone.hidden = reading || !beside;
+  if (!reading) reader.clear();
+}
+
+function rememberPanel(value) {
+  if (largeScreen.matches) storage.set(PANEL_KEY, value);
+}
+
+/** Opens the panel on a large screen, unless a person closed it there. */
+function dockPanel() {
+  const saved = storage.get(PANEL_KEY);
+  if (!largeScreen.matches || panelRoute || !state.selected || saved === PANEL_CLOSED) return;
+  showPanel({ view: Object.hasOwn(toolViews, saved || "") ? saved : "files" }, null, { quiet: true });
+}
+
+/** The panel stays open when the session changes, and shows the same tab of the next one. */
+function carryPanel() {
+  const view = tabOf(panelRoute);
+  if (view === "terminal") stopTerminal();
+  panelRoute = panelOpener = openedFile = null;
+  listPosition = fileIndex.scrollTop = 0;
+  showPanel({ view }, null, { quiet: true });
+}
+
+function onScreenSize() {
+  if (panelRoute) {
+    layOutFiles();
+    if (!fileIndex.hidden) renderFiles();
+  }
+  dockPanel();
+}
+
+function onPanelOverlay() {
+  // Over the conversation, a panel that nobody asked for is only in the way.
+  if (panelOverlay.matches && panelCameItself) hidePanel(false);
+  else setPanelModality();
+}
+
+/** `quiet` is for a panel that the page opens itself: it does not move or take the focus. */
+function showPanel(route, trigger, { fromHistory = false, quiet = false } = {}) {
   if (!ui.selectedId || hostOffline(state.sessions.find((s) => sameSelection(s)))) return;
   const previous = panelRoute;
   const tab = tabOf(route);
@@ -2537,11 +2603,14 @@ function showPanel(route, trigger, fromHistory = false) {
   if (previous?.view === "terminal" && tab !== "terminal") stopTerminal();
   if (previous?.view === "files") listPosition = fileIndex.scrollTop;
   panelRoute = { ...route, sessionId: ui.selectedId, host: ui.selectedHost };
+  panelCameItself = quiet;
+  if (route.view === "preview") openedFile = panelRoute;
+  if (!quiet) rememberPanel(tab);
   if (!fromHistory) writePanelHistory();
   closeMenu();
   if (!previous) {
     setPanelVisible(true);
-    panelMotion.openPanel(filePanel, fileBackdrop);
+    if (!quiet) panelMotion.openPanel(filePanel, fileBackdrop);
   }
   moveViews(previous, route);
   ui.fileRequest++;
@@ -2549,10 +2618,7 @@ function showPanel(route, trigger, fromHistory = false) {
   filesDialog.hidden = tab !== "files";
   tasksDialog.hidden = tab !== "tasks";
   screenDialog.hidden = tab !== "terminal";
-  filePreview.hidden = !preview;
-  fileIndex.hidden = preview;
-  fileMeta.hidden = !preview;
-  panelBack.hidden = !route.fromList;
+  layOutFiles();
   const currentTab = panelTabs.find((node) => node.dataset.view === tab);
   for (const node of panelTabs) {
     const active = node === currentTab;
@@ -2560,10 +2626,11 @@ function showPanel(route, trigger, fromHistory = false) {
     node.tabIndex = active ? 0 : -1;
   }
   fileTitle.textContent = preview ? route.path : titleEl.textContent;
-  if (route.view === "files") renderFiles();
+  if (tab === "files" && !fileIndex.hidden) renderFiles();
   if (tab === "tasks") renderTasks();
   if (tab === "terminal" && previous?.view !== "terminal") startTerminal();
   if (preview) readPanelFile(route.path, route.line);
+  if (quiet || (largeScreen.matches && route.fromList)) return;
   if (previous?.fromList && route.view === "files") {
     fileIndex.scrollTop = listPosition;
     const row = filesList.querySelector(`.file-row[data-path="${CSS.escape(previous.path)}"]`);
@@ -2582,7 +2649,12 @@ function openTasks(event) {
 }
 
 function openFiles(event) {
-  showPanel({ view: "files" }, event?.currentTarget || toolButtons.files);
+  showTab("files", event?.currentTarget || toolButtons.files);
+}
+
+function showTab(view, trigger) {
+  const back = view === "files" && largeScreen.matches && openedFile;
+  showPanel(back ? { ...openedFile, fromList: false } : { view }, trigger);
 }
 
 function openFile(path, line = 0, trigger = document.activeElement) {
@@ -2595,7 +2667,7 @@ function hidePanel(restoreFocus = true) {
   if (!panelRoute) return;
   if (panelRoute.view === "terminal") stopTerminal();
   panelMotion.closePanel(filePanel, fileBackdrop, toolViews[tabOf(panelRoute)]);
-  panelRoute = null;
+  panelRoute = openedFile = null;
   ui.fileRequest++;
   screenDialog.hidden = tasksDialog.hidden = filesDialog.hidden = true;
   setFileMax(false);
@@ -2622,9 +2694,21 @@ function closePanel(restoreFocus = true) {
   }
 }
 
+/** A person closes the panel. A large screen then leaves it closed. */
+function dismissPanel() {
+  rememberPanel(PANEL_CLOSED);
+  closePanel();
+}
+
 function backWithinPanel() {
-  if (panelRoute?.fromList) showPanel({ view: "files" });
-  else closePanel();
+  if (panelRoute?.fromList && !largeScreen.matches) showPanel({ view: "files" });
+  else dismissPanel();
+}
+
+function escapePanel() {
+  if (!largeScreen.matches) backWithinPanel();
+  // Beside the conversation the panel covers nothing, so Escape has only the full size to undo.
+  else if (app.classList.contains("file-max")) toggleFileMax();
 }
 
 function dismissOverlay() {
@@ -2678,12 +2762,13 @@ function onPanelPop(event) {
     if (panelRoute) writePanelHistory();
     return;
   }
+  if (largeScreen.matches) return;
   if (panelRoute && dismissOverlay()) {
     writePanelHistory();
     return;
   }
   const route = event.state?.rctPanel;
-  if (route && route.sessionId === ui.selectedId && (route.host || "") === ui.selectedHost) showPanel(route, null, true);
+  if (route && route.sessionId === ui.selectedId && (route.host || "") === ui.selectedHost) showPanel(route, null, { fromHistory: true });
   else if (panelRoute?.fromList) showPanel({ view: "files" });
   else hidePanel();
 }
@@ -3078,10 +3163,12 @@ async function copyText(text) {
 
 /** A button says its own result, in its own place, and then takes its name back. */
 function answerOn(button, words) {
-  button.dataset.name ||= button.textContent;
-  button.textContent = words;
+  // A button with a picture keeps it. Only its words change.
+  const label = button.querySelector("span") || button;
+  button.dataset.name ||= label.textContent;
+  label.textContent = words;
   clearTimeout(button.answerTimer);
-  button.answerTimer = setTimeout(() => { button.textContent = button.dataset.name; }, 1500);
+  button.answerTimer = setTimeout(() => { label.textContent = button.dataset.name; }, 1500);
 }
 
 async function copyFrom(button, text) {
@@ -3527,7 +3614,6 @@ async function linkFilesIn(root, file) {
 }
 
 const reader = fileView({
-  storage,
   markdown: richTextHtml,
   linkFiles: linkFilesIn,
   // An app without the key cannot tell a message of this page from one of the file.
@@ -3683,6 +3769,9 @@ function renderFiles() {
     filesList.replaceChildren(...(rows.length ? rows : [el("p", "files-empty", empty)]));
     rows.find((row) => row.dataset.path === focusedPath)?.focus({ preventScroll: true });
     fileListSignature = signature;
+  }
+  for (const row of filesList.querySelectorAll(".file-row")) {
+    row.setAttribute("aria-current", String(panelRoute?.view === "preview" && row.dataset.path === panelRoute.path));
   }
   const listKey = selectionKey();
   if (!unchecked.length || ui.fileCheckAvailable === false || checkingListSession === listKey) return;
@@ -4185,14 +4274,16 @@ function bind() {
     else closeList(!listClosed());
   });
   backdrop.addEventListener("click", closeMenu);
-  fileClose.addEventListener("click", () => closePanel());
+  fileClose.addEventListener("click", dismissPanel);
   fileBackdrop.addEventListener("click", () => closePanel());
   panelBack.addEventListener("click", backWithinPanel);
-  panelOverlay.addEventListener("change", setPanelModality);
+  panelOverlay.addEventListener("change", onPanelOverlay);
+  largeScreen.addEventListener("change", onScreenSize);
+  panelBorder({ app, panel: filePanel, grip: $("#panel-border"), storage, holdPlace });
   window.addEventListener("popstate", onPanelPop);
   document.addEventListener("keydown", cyclePanelFocus);
   panelTabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => showPanel({ view: tab.dataset.view }, tab));
+    tab.addEventListener("click", () => showTab(tab.dataset.view, tab));
     tab.addEventListener("keydown", (event) => {
       const target = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: panelTabs.length - 1 }[event.key];
       if (target === undefined) return;
@@ -4246,7 +4337,7 @@ function bind() {
     node.addEventListener("click", () => closeDialog(node.getAttribute("data-close")));
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !document.querySelector("dialog[open]") && !dismissOverlay() && panelRoute) backWithinPanel();
+    if (event.key === "Escape" && !document.querySelector("dialog[open]") && !dismissOverlay() && panelRoute) escapePanel();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) pauseTerminal();

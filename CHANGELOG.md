@@ -6,6 +6,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A large screen (1,800 px and wider) uses its space. The side panel opens by itself on the last
+  tab, stays open when you change the session, and is about twice as wide. Drag its border to
+  change the width, or double-click the border to reset it. The Files tab shows the list beside
+  the open file. Wide code and tables in the conversation take the free space on their right.
+  If you close the panel, it stays closed. Escape does not close it on a screen of this size.
+
+### Changed
+
+- Each Markdown, SVG and HTML file opens in **Preview**. **Raw** is for the open file only, and
+  the page no longer remembers it. A link to a line still opens the text.
+- **Preview** and **Raw** are one switch. The terminal controls are part of the dark screen, with
+  the keys in groups. On a wide panel the keys are beside the input.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added
