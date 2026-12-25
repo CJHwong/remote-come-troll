@@ -10,7 +10,7 @@ use crate::l1_entities::{
     task::{Address, State, Task},
     turns::{Course, Phase, Reply},
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// A free client that did not show a message after this time never got it.
 const ARRIVAL: Duration = Duration::from_secs(60);
@@ -20,7 +20,7 @@ const SETTLED: Duration = Duration::from_secs(10);
 pub async fn read_task<Gateways, Conversations>(
     gateways: &Gateways,
     conversations: &Conversations,
-    tasks: &Tasks,
+    tasks: &Tasks<Gateways::Row>,
     to: Address<'_>,
     id: &TaskId,
 ) -> Result<Task, Failure>
@@ -33,13 +33,23 @@ where
     if task.state.is_final() {
         return Ok(task);
     }
-    // An error here means that no list has the session.
-    let row = gateways.find(to.session, Some(to.host)).await.ok();
-    let mut outcome = work_out(gateways, conversations, &task, row.as_ref()).await?;
+    let judge = async |row: Option<Session<Gateways::Row>>| {
+        let Some(row) = row else {
+            let last = tasks.last_seen(to, id);
+            return last_words(conversations, &task, last.as_deref()).await;
+        };
+        let row = Arc::new(row);
+        tasks.saw(to, id, &row);
+        work_out(gateways, conversations, &task, &row).await
+    };
+    let mut outcome = judge(gateways.find(to.session, Some(to.host)).await.ok()).await?;
     if outcome.state.is_final() {
-        // The row above can be some seconds old, and a final state never changes again.
-        let row = gateways.find_now(to.session, to.host).await.ok();
-        outcome = work_out(gateways, conversations, &task, row.as_ref()).await?;
+        // The row above can be some seconds old, and a final state never changes again. If
+        // the look at the machine fails, nobody knows, and the next reader looks again.
+        let Ok(row) = gateways.find_now(to.session, to.host).await else {
+            return Ok(task);
+        };
+        outcome = judge(row).await?;
     }
     tasks.change(to, id, outcome.state, outcome.mixed)
 }
@@ -50,12 +60,11 @@ pub(super) struct Outcome {
     pub mixed: bool,
 }
 
-/// `session` is nothing when no list has it any more.
 pub(super) async fn work_out<Gateways, Conversations>(
     gateways: &Gateways,
     conversations: &Conversations,
     task: &Task,
-    session: Option<&Session<Gateways::Row>>,
+    session: &Session<Gateways::Row>,
 ) -> Result<Outcome, Failure>
 where
     Gateways: SessionGateway + ClockGateway,
@@ -64,9 +73,6 @@ where
     let alone = |state| Outcome {
         state,
         mixed: false,
-    };
-    let Some(session) = session else {
-        return Ok(alone(closed(&task.state)));
     };
     if session.offline {
         return Ok(alone(task.state.clone()));
@@ -82,9 +88,31 @@ where
     })
 }
 
-/// The session is gone, so nothing can come after the words it said.
-fn closed(state: &State) -> State {
-    let words = match state {
+/// No list has the session any more. A person can close it right after its answer, so its
+/// last transcript counts.
+async fn last_words<Row>(
+    conversations: &impl ConversationGateway<Row>,
+    task: &Task,
+    last: Option<&Session<Row>>,
+) -> Result<Outcome, Failure> {
+    let course = match last {
+        Some(session) => conversations.seen(session, &task.id).await?.course,
+        None => None,
+    };
+    Ok(Outcome {
+        mixed: course.as_ref().is_some_and(|course| course.mixed),
+        state: closed(&task.state, course),
+    })
+}
+
+/// Nothing can come after the words that the session said.
+fn closed(state: &State, course: Option<Course>) -> State {
+    if let Some(course) = &course
+        && matches!(course.phase, Phase::Stopped | Phase::Failed)
+    {
+        return followed(course, Activity::Idle, SETTLED);
+    }
+    let before = match state {
         State::Working(words) | State::Waiting(words) => words.clone(),
         _ => None,
     };
@@ -92,6 +120,7 @@ fn closed(state: &State) -> State {
         let message = "The session ended before it gave an answer.";
         State::Failed(Failure::new(Kind::Conflict, "closed", message))
     };
+    let words = course.and_then(|course| course.words).or(before);
     words.map_or_else(failure, State::Done)
 }
 

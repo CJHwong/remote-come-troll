@@ -81,6 +81,9 @@ impl AgentGateway for Robot {
     fn refuses_paste(&self, text: &str) -> Option<Failure> {
         self.refuses(text)
     }
+    fn opens_files(&self, text: &str) -> bool {
+        text.contains(" @")
+    }
     fn readiness(&self) -> Readiness {
         self.readiness
     }
@@ -153,6 +156,10 @@ pub struct Console {
     pub activity_now: Option<Activity>,
     /// Sessions that no list has any more.
     pub gone: Vec<&'static str>,
+    /// Sessions that the list does not have yet. A look at the machine finds them.
+    pub fresh: Vec<&'static str>,
+    /// A look at the machine fails.
+    pub blind: bool,
     pub asker_screen: &'static str,
     pub agent: Option<&'static Robot>,
     /// The events belong to the thread in the pane.
@@ -185,6 +192,8 @@ impl Default for Console {
             activity: Activity::Idle,
             activity_now: None,
             gone: vec![],
+            fresh: vec![],
+            blind: false,
             asker_screen: "mode full\n> ",
             agent: Some(&ROBOT),
             confirmed: true,
@@ -267,11 +276,18 @@ impl SessionGateway for Console {
     type Row = ();
     async fn find(&self, id: &str, _host: Option<&str>) -> Result<Session<()>, Failure> {
         self.note("find");
+        if self.fresh.contains(&id) {
+            return Err(Failure::stale("this session is no longer live"));
+        }
         self.session(id, self.activity)
     }
-    async fn find_now(&self, id: &str, _host: &str) -> Result<Session<()>, Failure> {
+    async fn find_now(&self, id: &str, _host: &str) -> Result<Option<Session<()>>, Failure> {
         self.note("find now");
-        self.session(id, self.activity_now.unwrap_or(self.activity))
+        if self.blind {
+            return Err(Failure::new(Kind::Broken, "scan", "tmux does not answer"));
+        }
+        let activity = self.activity_now.unwrap_or(self.activity);
+        Ok(self.session(id, activity).ok())
     }
     async fn list(&self) -> Vec<Session<()>> {
         self.find("s1", None).await.into_iter().collect()

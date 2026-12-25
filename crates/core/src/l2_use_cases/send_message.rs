@@ -6,7 +6,7 @@ use super::{
 };
 use crate::l1_entities::{
     failure::{Failure, Kind},
-    message::{Input, Part, check_message},
+    message::{Input, Part, check_message, with_closed_list},
     safety::Safety,
 };
 use std::{
@@ -166,7 +166,7 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
     pub async fn send(&self, written: &AtomicBool) -> Result<(), Failure> {
         written.store(true, Ordering::Relaxed);
         self.gateways
-            .write(self.terminal, self.text, Input::Message)
+            .write(self.terminal, &with_closed_list(self.text), Input::Message)
             .await?;
         self.submit().await
     }
@@ -235,7 +235,7 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
             });
         }
         if !self.text.trim().is_empty() {
-            pastes.push(self.text.to_owned());
+            pastes.push(with_closed_list(self.text).into_owned());
         }
         // Uploading can take several seconds. Check the same agent, pane,
         // thread and prompt again while holding the per-pane send lock.

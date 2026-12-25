@@ -40,6 +40,23 @@ pub enum Lookup {
     /// caller named none. An operation never guesses (rule 12).
     Ambiguous,
 }
+impl Lookup {
+    fn among(rows: &[Session], id: &str, host: Option<&str>) -> Self {
+        if let Some(row) = select_row(rows, id, host) {
+            return Self::Found(Box::new(row.clone()));
+        }
+        let host = host.filter(|h| !h.is_empty());
+        let matching = rows
+            .iter()
+            .filter(|s| s.session_id == id && host.is_none_or(|h| s.host == h))
+            .count();
+        if matching > 1 {
+            Self::Ambiguous
+        } else {
+            Self::Missing
+        }
+    }
+}
 
 /// The one row for `id` on `host`. An empty host counts as no host. Without a host, an id
 /// that two machines share selects nothing, so an operation never guesses a machine.
@@ -52,10 +69,37 @@ pub fn select_row<'a>(rows: &'a [Session], id: &str, host: Option<&str>) -> Opti
     matching.next().is_none().then_some(first)
 }
 
+/// Which rows a caller gets.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Scope {
+pub enum Scope {
     All,
+    /// The rows of the console: every session that a tmux pane shows.
     Tmux,
+    /// The same with the rows that the user hid. To hide a row changes only what the user
+    /// sees. The session is live, and other agents can still reach it.
+    Agents,
+}
+
+/// Which machines to look at now. The rows of the others can be some seconds old.
+#[derive(Clone, Copy)]
+enum Fresh<'a> {
+    None,
+    All,
+    Host(&'a str),
+}
+impl Fresh<'_> {
+    fn covers(self, host: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Host(name) => name == host,
+        }
+    }
+}
+impl From<bool> for Fresh<'_> {
+    fn from(force: bool) -> Self {
+        if force { Self::All } else { Self::None }
+    }
 }
 
 type RolloutCache = HashMap<PathBuf, (Instant, Rollouts)>;
@@ -170,22 +214,25 @@ impl Discovery {
             ttl,
         }
     }
-    pub async fn sessions(&self, force: bool) -> Vec<Session> {
-        let mut rows = self.local_rows(force).await;
+    async fn sessions(&self, fresh: Fresh<'_>) -> Vec<Session> {
+        let mut rows = self.local_rows(fresh.covers("Local")).await;
         for remote in &self.remotes {
-            rows.extend(remote.rows(force).await);
+            rows.extend(remote.rows(fresh.covers(&remote.config.name)).await);
         }
         self.board.apply_events(&mut rows);
         merge(rows)
     }
     pub async fn view(&self, force: bool) -> Vec<Session> {
-        self.view_for(force, Scope::All).await
+        self.view_for(force.into(), Scope::All).await
     }
     pub async fn console_view(&self) -> Vec<Session> {
-        self.view_for(false, Scope::Tmux).await
+        self.view_for(Fresh::None, Scope::Tmux).await
     }
-    async fn view_for(&self, force: bool, scope: Scope) -> Vec<Session> {
-        let rows = self.sessions(force).await;
+    pub async fn agents_view(&self) -> Vec<Session> {
+        self.view_for(Fresh::None, Scope::Agents).await
+    }
+    async fn view_for(&self, fresh: Fresh<'_>, scope: Scope) -> Vec<Session> {
+        let rows = self.sessions(fresh).await;
         let mut hosts = std::collections::BTreeMap::from([("Local".into(), "connected".into())]);
         for remote in &self.remotes {
             let (error, loading) = remote.info();
@@ -222,24 +269,38 @@ impl Discovery {
         Ok(())
     }
 
+    /// The user must act in this session, so its row comes back if they hid it.
+    pub fn show(&self, host: &str, id: &str) -> std::io::Result<()> {
+        self.mark(rc_troll_session::Action::Show(format!("{host}/{id}")))?;
+        self.changes.send_replace(());
+        Ok(())
+    }
+
     /// Find the row the panel shows, on `host` when one is named. The view applies the same
-    /// merge and connection status the panel uses, so an operation cannot bind to a row the
-    /// user is not looking at, and a cached offline row stays marked.
-    pub async fn lookup(&self, id: &str, host: Option<&str>, force: bool) -> Lookup {
-        let rows = self.view_for(force, Scope::Tmux).await;
-        if let Some(row) = select_row(&rows, id, host) {
-            return Lookup::Found(Box::new(row.clone()));
+    /// merge and connection status the panel uses. With `Scope::Tmux`, an operation cannot
+    /// bind to a row the user is not looking at, and a cached offline row stays marked.
+    pub async fn lookup(&self, id: &str, host: Option<&str>, scope: Scope) -> Lookup {
+        let rows = self.view_for(Fresh::None, scope).await;
+        Lookup::among(&rows, id, host)
+    }
+    /// Look at this one machine now. After an error, nobody knows whether the session lives.
+    pub async fn look_now(&self, id: &str, host: &str, scope: Scope) -> Result<Lookup, String> {
+        let rows = self.view_for(Fresh::Host(host), scope).await;
+        let found = Lookup::among(&rows, id, Some(host));
+        match self.trouble(host).await {
+            Some(error) if matches!(found, Lookup::Missing) => Err(error),
+            _ => Ok(found),
         }
-        let host = host.filter(|h| !h.is_empty());
-        let matching = rows
-            .iter()
-            .filter(|s| s.session_id == id && host.is_none_or(|h| s.host == h))
-            .count();
-        if matching > 1 {
-            Lookup::Ambiguous
+    }
+    /// Why the last look at this machine failed.
+    async fn trouble(&self, host: &str) -> Option<String> {
+        let error = if host == "Local" {
+            self.local.lock().await.error.clone()
         } else {
-            Lookup::Missing
-        }
+            let remote = self.remotes.iter().find(|r| r.config.name == host)?;
+            remote.info().0
+        };
+        (!error.is_empty()).then_some(error)
     }
     /// Test seam: fixed scan results for this machine and for each named remote. Everything
     /// after the scan (event overlay, checkpoint, merge, view) still runs for real.
@@ -953,6 +1014,37 @@ mod freshness_tests {
         d.local.lock().await.rows.clear();
         assert!(d.console_view().await.is_empty());
         assert_eq!(d.view(false).await.len(), 3);
+    }
+
+    /// To hide a row is about the list of the user. The session still runs, so a task that
+    /// another agent gave it must not end.
+    #[tokio::test]
+    async fn a_hidden_session_leaves_the_console_but_not_the_reach_of_agents() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = root.path().into();
+        let d = Discovery::open(config, true);
+        let row = Session {
+            host: "Local".into(),
+            session_id: "s-22".into(),
+            runtime: "claude".into(),
+            agent_pid: 101,
+            pane_id: "%7".into(),
+            ..Default::default()
+        };
+        d.seed(vec![row], &[]).await;
+        let hide = rc_troll_session::Action::Dismiss("Local/s-22".into(), now_secs() as i64, None);
+        d.mark(hide).unwrap();
+        assert!(d.console_view().await.is_empty());
+        let person = d.lookup("s-22", Some("Local"), Scope::Tmux).await;
+        assert!(matches!(person, Lookup::Missing));
+
+        assert_eq!(d.agents_view().await.len(), 1);
+        let agent = d.lookup("s-22", Some("Local"), Scope::Agents).await;
+        assert!(matches!(agent, Lookup::Found(_)));
+
+        d.show("Local", "s-22").unwrap();
+        assert_eq!(d.console_view().await.len(), 1);
     }
 
     #[tokio::test]

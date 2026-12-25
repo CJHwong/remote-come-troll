@@ -19,7 +19,12 @@ const CLEAR = 14;
 const visible = (text) =>
   text.replace(HIDDEN, (sign) => `[U+${sign.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`);
 
-/** `api` holds load, act, report, room, offline, agentName, agentMark and clock. */
+/** What the user decides on. In another mode the same message needs a new look. */
+const decision = ({ task, receiverMode, reason }) => [task, receiverMode, reason].join("\n");
+
+const senderName = ({ title, host }, unnamed) => `${visible(title) || unnamed}${host === "Local" ? "" : ` on ${host}`}`;
+
+/** `api` holds load, act, sent, report, room, offline, agentName, agentMark and clock. */
 export function heldPanel(root, api) {
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   let session = null;
@@ -95,7 +100,7 @@ export function heldPanel(root, api) {
   /** One card at a time: the old one leaves before the next one comes. */
   function turnOver() {
     const next = messages[0];
-    if (leaving || (next?.task || "") === shown) return;
+    if (leaving || (next ? decision(next) : "") === shown) return;
     if (shown) leave();
     else arrive(next);
   }
@@ -118,7 +123,7 @@ export function heldPanel(root, api) {
   function arrive(message) {
     root.replaceChildren(peek("awake"), card(message));
     root.hidden = false;
-    shown = message.task;
+    shown = decision(message);
     shownAt = performance.now();
     cutLongText();
     fit();
@@ -175,7 +180,7 @@ export function heldPanel(root, api) {
   function card(message) {
     const { task, sender, step } = message;
     const receiver = api.agentName(session);
-    const from = `${visible(sender.title) || "An agent"}${sender.host === "Local" ? "" : ` on ${sender.host}`}`;
+    const from = senderName(sender, "An agent");
     // A name with a hyphen stays on one line.
     const mode = (name) => (MODES[name] || name).replaceAll("-", "\u2011");
     const problem = el("p", { className: "dock-problem", role: "alert", hidden: true });
@@ -213,7 +218,8 @@ export function heldPanel(root, api) {
     if (busy || leaving || api.offline() || performance.now() - shownAt < READ_FIRST) return;
     const asked = session;
     const seen = row;
-    const { task } = messages[0];
+    const { task, sender } = messages[0];
+    const before = shown;
     const label = pressed.lastChild.data;
     busy = true;
     root.classList.add("busy");
@@ -228,10 +234,11 @@ export function heldPanel(root, api) {
       root.classList.remove("busy");
       pressed.lastChild.data = label;
       await read();
-      if (asked === session && shown === task && !leaving) say(problem);
+      if (asked === session && shown === before && !leaving) say(problem);
       else api.report(problem);
       return;
     }
+    if (action === "release") api.sent(senderName(sender, "that agent"));
     count -= 1;
     show(messages.filter((message) => message.task !== task));
     // The list may have changed for another reason while the request ran.

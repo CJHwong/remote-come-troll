@@ -173,7 +173,8 @@ fn read_task(value: &Value) -> Option<Task> {
 }
 
 /// The refusal of the server in its own words. Without a reason in the body, another program
-/// or an older version has answered. After a time limit, the work may still go on.
+/// or an older version has answered. The server names a reason for its time limits too: a
+/// message that may have arrived comes back as a task, and never as an error.
 fn refusal(status: u16, body: &[u8]) -> Problem {
     let body: Value = serde_json::from_slice(body).unwrap_or_default();
     let error = &body["error"];
@@ -188,7 +189,7 @@ fn refusal(status: u16, body: &[u8]) -> Problem {
             "The server does not accept agent.token. It is an older version, or it uses another state folder. Ask the user to update and restart the app.",
         );
     }
-    if let Some(reason) = reason.filter(|_| status != 504) {
+    if let Some(reason) = reason {
         return Problem {
             cause: if status >= 500 {
                 Cause::Broken
@@ -426,7 +427,8 @@ mod tests {
         for (status, body, code, cause) in [
             (409, body.as_str(), "tmux", Cause::Refused),
             (502, &body, "tmux", Cause::Broken),
-            (504, &body, "server", Cause::NoClearAnswer),
+            (504, &body, "tmux", Cause::Broken),
+            (504, "", "server", Cause::NoClearAnswer),
             (500, "", "server", Cause::NoClearAnswer),
             (404, "", "server", Cause::Refused),
             (401, &body, "token", Cause::Refused),

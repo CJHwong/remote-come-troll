@@ -119,6 +119,10 @@ fn user(turns: &mut Turns, record: &Value) {
         }
         return;
     }
+    // The client writes its own summary into a turn that goes on, with the origin of the turn.
+    if record["isCompactSummary"] == true {
+        return;
+    }
     // The output of a shell command that a person typed has no `origin`, but the agent
     // answers it, so it starts a turn too.
     let origin = [&record["origin"]["kind"], &record["turnOrigin"]];
@@ -295,6 +299,27 @@ mod tests {
         assert_eq!(course(&timeline, 1), is(Closed, "One.", false));
         assert_eq!(course(&timeline, 2), is(Ended, "Two.", true));
         assert_eq!(course(&timeline, 3), is(Ended, "Two.", true));
+    }
+
+    /// Claude Code can run out of context in any turn. It then writes a summary for itself,
+    /// which has the origin of the turn, and goes on with the same work.
+    #[test]
+    fn a_compaction_is_no_new_message() {
+        let mut summary = typed("This session continues from an earlier one.");
+        summary["isCompactSummary"] = true.into();
+        summary["isVisibleInTranscriptOnly"] = true.into();
+        summary["promptSource"] = Value::Null;
+        summary["origin"] = Value::Null;
+        let mut timeline = after(&[
+            typed(&ask(1)),
+            result(json!({"stdout":"a","stderr":""})),
+            json!({"type":"system","subtype":"compact_boundary","isSidechain":false}),
+            summary,
+        ]);
+        assert_eq!(course(&timeline, 1), is(Running, "", false));
+        assert_eq!(timeline.turns.step(), 2);
+        feed(&mut timeline, &[end("Port 80.")]);
+        assert_eq!(course(&timeline, 1), is(Ended, "Port 80.", false));
     }
 
     #[test]

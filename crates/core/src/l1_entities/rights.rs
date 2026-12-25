@@ -22,14 +22,25 @@ impl Rights {
 }
 
 /// Why a message waits for the user, or nothing when it may go at once. A sender must not
-/// get more done through the receiver than its own client allows.
-pub fn hold_reason(sender: &Rights, receiver: &Rights, same_agent: bool) -> Option<&'static str> {
+/// get more done through the receiver than its own client allows. `opens_files` says that the
+/// client of the receiver opens a file for a word of this message, before it asks anybody.
+pub fn hold_reason(
+    sender: &Rights,
+    receiver: &Rights,
+    same_agent: bool,
+    opens_files: bool,
+) -> Option<&'static str> {
     match (sender, receiver) {
         (Rights::Unknown, _) => Some("The permission mode of the sender is unknown."),
         (_, Rights::Unknown) => Some("The permission mode of the receiver is unknown."),
         (Rights::Full, _) => None,
-        _ if same_agent && sender == receiver => None,
-        _ => Some("The receiver may do more without a question than the sender."),
+        _ if !same_agent || sender != receiver => {
+            Some("The receiver may be able to do more without a question than the sender.")
+        }
+        _ if opens_files => {
+            Some("The text names a file with @. The receiver opens such a file without a question.")
+        }
+        _ => None,
     }
 }
 
@@ -38,7 +49,7 @@ mod tests {
     use super::*;
 
     fn goes(sender: &Rights, receiver: &Rights, same_agent: bool) -> bool {
-        hold_reason(sender, receiver, same_agent).is_none()
+        hold_reason(sender, receiver, same_agent, false).is_none()
     }
 
     #[test]
@@ -61,5 +72,14 @@ mod tests {
                 "{sender:?} to {receiver:?}"
             );
         }
+    }
+
+    /// Only a sender with full access could open the file itself.
+    #[test]
+    fn a_file_that_opens_without_a_question_needs_the_user() {
+        let limited = Rights::Limited("default".into());
+        let reason = hold_reason(&limited, &limited, true, true);
+        assert!(reason.is_some_and(|reason| reason.contains('@')));
+        assert_eq!(hold_reason(&Rights::Full, &limited, true, true), None);
     }
 }

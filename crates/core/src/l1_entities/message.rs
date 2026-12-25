@@ -1,5 +1,6 @@
 //! Text for a terminal, and a message with its attachments.
 use super::failure::{Failure, Kind};
+use std::borrow::Cow;
 
 /// How text reaches the program in the pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,18 @@ pub fn valid_input(text: &str, input: Input) -> bool {
         && !text
             .chars()
             .any(|c| c.is_control() && !(input == Input::Pasted && matches!(c, '\n' | '\r' | '\t')))
+}
+
+/// The text as it goes into the input box. For a last word such as `@notes` or `$name`, a
+/// client can open a list, and the Enter then picks from the list and sends nothing. A space
+/// closes the list. The clients cut it off again.
+pub fn with_closed_list(text: &str) -> Cow<'_, str> {
+    let last = text.lines().last().unwrap_or_default();
+    if last.contains(['@', '$']) {
+        Cow::Owned(format!("{text} "))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 pub enum Part<Image> {
@@ -87,6 +100,21 @@ mod tests {
             .iter()
             .map(|text| Part::Paste((*text).into()))
             .collect()
+    }
+
+    #[test]
+    fn a_name_at_the_end_leaves_no_list_open() {
+        for (text, sent) in [
+            ("Look at @notes", "Look at @notes "),
+            ("Look at @\"my notes\"", "Look at @\"my notes\" "),
+            ("What is $HOME", "What is $HOME "),
+            ("看。@notes", "看。@notes "),
+            ("Mail @me\nand go on", "Mail @me\nand go on"),
+            ("/new", "/new"),
+            ("Which port?", "Which port?"),
+        ] {
+            assert_eq!(with_closed_list(text), sent);
+        }
     }
 
     #[test]

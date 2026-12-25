@@ -74,6 +74,16 @@ impl AgentGateway for Claude {
     fn refuses_paste(&self, _text: &str) -> Option<Failure> {
         None
     }
+    /// The client adds the file of a word such as `@src/main.rs` to the message.
+    fn opens_files(&self, text: &str) -> bool {
+        let begins = |before: Option<char>| {
+            before.is_none_or(|c| c.is_whitespace() || "\u{feff}。、？！".contains(c))
+        };
+        text.match_indices('@').any(|(at, sign)| {
+            let next = text[at + sign.len()..].chars().next();
+            begins(text[..at].chars().next_back()) && next.is_some_and(|c| !c.is_whitespace())
+        })
+    }
     fn readiness(&self) -> Readiness {
         Readiness::LiveStatus
     }
@@ -93,9 +103,16 @@ impl AgentGateway for Claude {
         let mut shown = MODES
             .iter()
             .filter(|(words, _)| footer.iter().any(|row| row.contains(words)));
-        let (_, mode) = shown.next()?;
-        shown.next().is_none().then(|| rights(mode))
+        match (shown.next(), shown.next()) {
+            (Some((_, mode)), None) => Some(rights(mode)),
+            // A narrow pane cuts the name, and a new mode has a name that nobody knows here.
+            (None, _) if footer.iter().any(|row| names_a_mode(row)) => Some(Rights::Unknown),
+            _ => None,
+        }
     }
+}
+fn names_a_mode(row: &str) -> bool {
+    row.trim_start().starts_with(['⏵', '⏸'])
 }
 
 /// The rows at the bottom that can name the mode.
@@ -488,9 +505,36 @@ mod tests {
         // Words of the conversation above the box do not count.
         assert_eq!(shown("  ? for shortcuts"), None);
         assert_eq!(shown("plan mode on, auto mode on"), None);
+        for cut in ["  ⏵⏵ bypass", "  ⏸ plan mo", "  ⏵⏵ new mode on"] {
+            assert_eq!(shown(cut), Some(Rights::Unknown), "{cut:?}");
+        }
         let mut scrolled = view("❯\u{a0}", 2, "plan mode on");
         scrolled.scrolled = true;
         assert_eq!(Claude.shown_rights(&scrolled), None);
+    }
+
+    #[test]
+    fn a_word_with_an_at_sign_opens_a_file() {
+        for text in [
+            "@notes.txt",
+            "Look at @~/notes.txt",
+            "Read this:\n@\"my notes.txt\"",
+            "看。@notes.txt",
+            "Ask @agent-reviewer",
+        ] {
+            assert!(Claude.opens_files(text), "{text:?}");
+        }
+        for text in [
+            "",
+            "Look at `@notes.txt`",
+            "(@notes.txt)",
+            "me@home",
+            "https://host/@me",
+            "One @ sign",
+            "@",
+        ] {
+            assert!(!Claude.opens_files(text), "{text:?}");
+        }
     }
 
     #[test]

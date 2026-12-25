@@ -23,7 +23,7 @@ const FROM: Address<'static> = Address {
 struct Pair {
     console: Console,
     transcripts: Transcripts,
-    tasks: Tasks,
+    tasks: Tasks<()>,
 }
 fn pair(console: Console) -> Pair {
     Pair {
@@ -258,6 +258,41 @@ fn a_text_that_no_terminal_may_get_is_refused_at_once() {
     assert_eq!((error.code, error.kind), ("self", Kind::Invalid));
 }
 
+/// The check after the paste would find these words in the input box and press no Enter.
+#[test]
+fn words_that_look_like_an_open_question_are_refused_before_the_paste() {
+    let pair = pair(free());
+    let text = "It prints: do YOU want to go on? Why?";
+    let error = pair.ask(text, 1).unwrap_err();
+    assert_eq!((error.code, error.kind), ("prompt_words", Kind::Invalid));
+    assert!(error.message.contains("Do you want"), "{}", error.message);
+    assert!(pair.console.writes().is_empty());
+    assert!(pair.tasks.of("Local", "s1").is_empty());
+}
+
+#[test]
+fn a_session_that_the_list_does_not_have_yet_is_found() {
+    let pair = pair(Console {
+        fresh: vec!["s1", ASKER],
+        ..free()
+    });
+    assert_eq!(pair.ask("Which port?", 1).unwrap().state, State::Sent);
+}
+
+/// "No live session has this address" would be a false answer.
+#[test]
+fn a_look_that_fails_is_no_missing_session() {
+    for fresh in [vec!["s1"], vec![ASKER], vec![]] {
+        let pair = pair(Console {
+            fresh,
+            blind: true,
+            ..free()
+        });
+        assert_eq!(pair.ask("Which port?", 1).unwrap_err().code, "scan");
+        assert!(pair.console.writes().is_empty());
+    }
+}
+
 #[test]
 fn a_chain_of_agents_ends_after_four_steps() {
     let step = |step| {
@@ -297,6 +332,22 @@ fn a_sender_with_fewer_rights_waits_for_the_user() {
     assert!(!asks("mode full\n> ", "> "));
 }
 
+/// The robot opens a file for each word with an `@`, and asks nobody.
+#[test]
+fn a_file_that_opens_by_itself_waits_for_the_user() {
+    let state = |sender: &'static str| {
+        let pair = pair(Console {
+            asker_screen: sender,
+            screens: vec!["mode default\n> "],
+            ..Console::default()
+        });
+        pair.ask("Look at @notes", 1).unwrap().state
+    };
+    assert!(matches!(state("mode default\n> "), State::Held(reason) if reason.contains('@')));
+    // This sender can open every file itself.
+    assert_eq!(state("mode full\n> "), State::Sent);
+}
+
 fn held(console: Console) -> Pair {
     let pair = pair(Console {
         asker_screen: "mode default\n> ",
@@ -326,6 +377,31 @@ fn a_held_message_goes_once_when_the_user_lets_it() {
     assert_eq!(pair.console.writes().len(), 2);
     pair.answers("Port 80.");
     assert!(matches!(pair.read(1).state, State::Done(_)));
+}
+
+/// The user let a message go to a session that only plans. It may do everything now.
+#[test]
+fn a_release_counts_only_for_the_rights_that_the_user_saw() {
+    let planning = || {
+        held(Console {
+            screens: vec!["mode plan\n> "],
+            ..Console::default()
+        })
+    };
+    let mut pair = planning();
+    pair.console.screens = vec![FREE];
+    let error = pair.release(1).unwrap_err();
+    assert_eq!((error.code, error.kind), ("mode_changed", Kind::Conflict));
+    assert!(pair.console.writes().is_empty());
+    let task = pair.read(1);
+    assert!(matches!(task.state, State::Held(_)));
+    assert_eq!(task.to.rights, Rights::Full);
+    // The user sees the new rights now, and decides once more.
+    assert_eq!(pair.release(1).unwrap().state, State::Sent);
+    // With the rights of the sender, the message would not have waited at all.
+    let mut pair = planning();
+    pair.console.screens = vec!["mode default\n> "];
+    assert_eq!(pair.release(1).unwrap().state, State::Sent);
 }
 
 #[test]

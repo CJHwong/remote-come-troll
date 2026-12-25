@@ -4,7 +4,7 @@ use super::{
     boundaries::{
         Activity, AgentGateway, ClockGateway, ConversationGateway, Session, TerminalGateway,
     },
-    open_terminal::{known_agent, live_session, online, still_there},
+    open_terminal::{known_agent, online, still_there},
     read_task::work_out,
     send_message::{Delivery, in_time},
     tasks::{Tasks, not_held, unknown_task},
@@ -19,7 +19,7 @@ use crate::l1_entities::{
     safety::Safety,
     task::{Party, State, Task},
 };
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
 
 pub struct Ask<'a> {
     pub from: Address<'a>,
@@ -37,7 +37,7 @@ pub async fn ask_agent<Gateways, Conversations>(
     gateways: &Gateways,
     conversations: &Conversations,
     safety: &Safety<'_>,
-    tasks: &Tasks,
+    tasks: &Tasks<Gateways::Row>,
     ask: Ask<'_>,
 ) -> Result<Task, Failure>
 where
@@ -63,13 +63,13 @@ where
     result
 }
 
-/// The user lets a held message go. It passes every check of a new message except the one on
-/// the rights. If a check fails, the message stays held.
+/// The user lets a held message go. It passes every check of a new message. The user must
+/// have seen the rights that the receiver has now. If a check fails, the message stays held.
 pub async fn release_task<Gateways, Conversations>(
     gateways: &Gateways,
     conversations: &Conversations,
     safety: &Safety<'_>,
-    tasks: &Tasks,
+    tasks: &Tasks<Gateways::Row>,
     to: Address<'_>,
     id: &TaskId,
 ) -> Result<Task, Failure>
@@ -94,7 +94,7 @@ where
 }
 
 /// The user throws a held message away.
-pub fn drop_task(tasks: &Tasks, to: Address<'_>, id: &TaskId) -> Result<Task, Failure> {
+pub fn drop_task<Row>(tasks: &Tasks<Row>, to: Address<'_>, id: &TaskId) -> Result<Task, Failure> {
     tasks.drop_held(to, id)
 }
 
@@ -121,17 +121,17 @@ fn sealed(id: &TaskId, step: u8, from: &Party, text: &str) -> String {
 
 /// The pane of the receiver. No other message can go there while this lives.
 struct Pane<Gateways: TerminalGateway> {
-    session: Session<Gateways::Row>,
+    session: Arc<Session<Gateways::Row>>,
     terminal: Gateways::Terminal,
     _guard: Gateways::Guard,
 }
 
 /// What both ways to deliver a message need.
-struct Post<'a, Gateways, Conversations> {
+struct Post<'a, Gateways: TerminalGateway, Conversations> {
     gateways: &'a Gateways,
     conversations: &'a Conversations,
     safety: Safety<'a>,
-    tasks: &'a Tasks,
+    tasks: &'a Tasks<Gateways::Row>,
 }
 impl<Gateways, Conversations> Post<'_, Gateways, Conversations>
 where
@@ -151,6 +151,7 @@ where
         let (from, step) = self.sender(ask.from).await?;
         let text = sealed(id, step, &from, ask.text);
         check_message::<()>(&[], &text, limit)?;
+        self.has_no_prompt(&text)?;
         let pane = self.open(ask.to).await?;
         // The same message can have waited for the pane too.
         if let Some(first) = self.tasks.repeated(ask.from, ask.to, ask.request) {
@@ -158,7 +159,7 @@ where
         }
         let delivery = self.delivery(&pane, &text);
         let to = self.check(&delivery).await?;
-        let reason = hold_reason(&from.rights, &to.rights, from.agent == to.agent);
+        let reason = reason(&from, &to, &delivery)?;
         let now = self.gateways.now();
         let task = Task {
             id: id.clone(),
@@ -172,6 +173,7 @@ where
             changed: now,
         };
         self.tasks.add(&task, ask.request)?;
+        self.tasks.saw(ask.to, id, &pane.session);
         if reason.is_none() {
             delivery.send(written).await?;
         }
@@ -182,7 +184,18 @@ where
         let text = sealed(&held.id, held.step, &held.from, &held.text);
         let pane = self.open(held.to.address()).await?;
         let delivery = self.delivery(&pane, &text);
-        self.check(&delivery).await?;
+        let to = self.check(&delivery).await?;
+        if to.rights != held.to.rights
+            && let Some(reason) = reason(&held.from, &to, &delivery)?
+        {
+            self.tasks.hold_again(&held.id, to, reason)?;
+            return Err(Failure::new(
+                Kind::Conflict,
+                "mode_changed",
+                "The receiver has another permission mode now. Look at the message again before you send it.",
+            ));
+        }
+        self.tasks.saw(held.to.address(), &held.id, &pane.session);
         let task = self.tasks.claim(held.to.address(), &held.id)?;
         let sent = delivery.send(written).await;
         let Err(failure) = sent else { return Ok(task) };
@@ -212,8 +225,7 @@ where
 
     /// Who asks, what its client lets it do, and the step of the new message.
     async fn sender(&self, from: Address<'_>) -> Result<(Party, u8), Failure> {
-        let session = self.gateways.find(from.session, Some(from.host)).await;
-        let session = session.map_err(|_| {
+        let session = self.live(from).await?.ok_or_else(|| {
             Failure::new(
                 Kind::Conflict,
                 "unknown_sender",
@@ -238,20 +250,43 @@ where
         Ok((party(&session, agent, rights), standing.step + 1))
     }
 
+    /// The list can be some seconds old, so a session that it does not have gets a second
+    /// look. Nothing means that the session is not live.
+    async fn live(&self, at: Address<'_>) -> Result<Option<Session<Gateways::Row>>, Failure> {
+        match self.gateways.find(at.session, Some(at.host)).await {
+            Ok(session) => Ok(Some(session)),
+            Err(_) => self.gateways.find_now(at.session, at.host).await,
+        }
+    }
+
     /// Lock the pane of the receiver, and look at the machine once it is ours.
     async fn open(&self, to: Address<'_>) -> Result<Pane<Gateways>, Failure> {
-        let known = live_session(self.gateways, to.session, Some(to.host)).await;
-        let known = known.map_err(no_receiver)?;
+        let known = online(self.live(to).await?.ok_or_else(no_receiver)?)?;
         let guard = self.gateways.lock(&known).await;
-        let session = self.gateways.find_now(to.session, to.host).await;
-        let session = online(session.map_err(no_receiver)?)?;
+        let session = self.gateways.find_now(to.session, to.host).await?;
+        let session = online(session.ok_or_else(no_receiver)?)?;
         still_there(&session, Some(&known.host), Some(&known.pane))?;
         let terminal = self.gateways.terminal(&session)?;
         Ok(Pane {
-            session,
+            session: Arc::new(session),
             terminal,
             _guard: guard,
         })
+    }
+
+    /// The check after the paste would take such words for an open question. The text would
+    /// then stay in the input box of the receiver.
+    fn has_no_prompt(&self, text: &str) -> Result<(), Failure> {
+        let Some(words) = self.safety.open_prompt(text) else {
+            return Ok(());
+        };
+        Err(Failure::new(
+            Kind::Invalid,
+            "prompt_words",
+            format!(
+                "The text has the words \"{words}\". On a screen they look like an open question. Say it in other words."
+            ),
+        ))
     }
 
     fn delivery<'b>(&'b self, pane: &'b Pane<Gateways>, text: &'b str) -> Delivery<'b, Gateways> {
@@ -285,7 +320,7 @@ where
             if !task.state.owes_an_answer() {
                 continue;
             }
-            let outcome = work_out(self.gateways, self.conversations, &task, Some(session)).await?;
+            let outcome = work_out(self.gateways, self.conversations, &task, session).await?;
             self.tasks
                 .change(task.to.address(), &task.id, outcome.state, outcome.mixed)?;
         }
@@ -310,11 +345,23 @@ fn party<Row>(session: &Session<Row>, agent: &dyn AgentGateway, rights: Rights) 
     }
 }
 
-/// Only an offline host is another reason than a session that nobody finds.
-fn no_receiver(failure: Failure) -> Failure {
-    if failure.code == "offline" {
-        return failure;
-    }
+/// Why the user must decide on this message.
+fn reason<Gateways: TerminalGateway>(
+    from: &Party,
+    to: &Party,
+    delivery: &Delivery<'_, Gateways>,
+) -> Result<Option<&'static str>, Failure> {
+    let opens_files = known_agent(delivery.session)?.opens_files(delivery.text);
+    let same_agent = from.agent == to.agent;
+    Ok(hold_reason(
+        &from.rights,
+        &to.rights,
+        same_agent,
+        opens_files,
+    ))
+}
+
+fn no_receiver() -> Failure {
     Failure::new(
         Kind::Missing,
         "not_found",

@@ -118,7 +118,7 @@ fn text() -> String {
     };
     envelope.seal("Which port?")
 }
-fn read(console: &Console, transcripts: &Transcripts, tasks: &Tasks) -> Result<Task, Failure> {
+fn read(console: &Console, transcripts: &Transcripts, tasks: &Tasks<()>) -> Result<Task, Failure> {
     run(read_task(
         console,
         transcripts,
@@ -127,7 +127,7 @@ fn read(console: &Console, transcripts: &Transcripts, tasks: &Tasks) -> Result<T
         &TaskId::from_number(1),
     ))
 }
-fn known() -> Tasks {
+fn known() -> Tasks<()> {
     let tasks = Tasks::default();
     tasks.add(&sent(), "r1").unwrap();
     tasks
@@ -193,7 +193,7 @@ fn a_session_that_is_gone_says_nothing_more() {
     let task = read(&gone(), &transcripts, &known()).unwrap();
     assert_eq!(code(&task.state), "closed");
     // Nobody can release a message to a session that no list shows.
-    let tasks = Tasks::default();
+    let tasks = Tasks::<()>::default();
     let held = Task {
         state: State::Held("reason"),
         ..sent()
@@ -208,6 +208,50 @@ fn a_session_that_is_gone_says_nothing_more() {
     tasks.change(TO, &id, said, false).unwrap();
     let task = read(&gone(), &transcripts, &tasks).unwrap();
     assert_eq!(task.state, State::Done(words("The tests run.").unwrap()));
+}
+
+/// A person closes the session after its answer, and only then somebody asks for it.
+#[test]
+fn an_answer_outlives_its_session() {
+    let after = |end: fn(&mut crate::l1_entities::turns::Turns)| {
+        let (transcripts, tasks) = (Transcripts::default(), known());
+        transcripts.turns.lock().unwrap().message(&text(), false);
+        let task = read(&Console::default(), &transcripts, &tasks).unwrap();
+        assert_eq!(task.state, State::Working(None));
+        end(&mut transcripts.turns.lock().unwrap());
+        let gone = Console {
+            gone: vec!["s1"],
+            ..Console::default()
+        };
+        read(&gone, &transcripts, &tasks).unwrap().state
+    };
+    let done = State::Done(words("Port 80.").unwrap());
+    assert_eq!(after(|turns| turns.ended("Port 80.")), done);
+    assert_eq!(code(&after(|turns| turns.stopped())), "interrupted");
+    assert_eq!(code(&after(|turns| turns.failed())), "api");
+    assert_eq!(code(&after(|_| ())), "closed");
+}
+
+/// Only a look that worked can say that a session is gone.
+#[test]
+fn a_look_that_fails_ends_no_task() {
+    let (transcripts, tasks) = (Transcripts::default(), known());
+    {
+        let mut turns = transcripts.turns.lock().unwrap();
+        turns.message(&text(), false);
+        turns.ended("Port 80.");
+    }
+    for gone in [vec!["s1"], vec![]] {
+        let blind = Console {
+            gone,
+            blind: true,
+            ..Console::default()
+        };
+        let task = read(&blind, &transcripts, &tasks).unwrap();
+        assert_eq!(task.state, State::Sent);
+    }
+    let task = read(&Console::default(), &transcripts, &tasks).unwrap();
+    assert_eq!(code(&task.state), "done");
 }
 
 #[test]

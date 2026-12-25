@@ -197,11 +197,17 @@ The first line of the message tells the receiver which session asks, and that th
 
 ### Release a held message
 
-Some messages wait for you as **held**. This happens when the asking session has fewer rights than the receiver, or when the rights of one of them are unknown. For example, a session that must ask you before each command writes to a session that never asks. Without the hold, the first one could get around your permission prompts.
+Some messages wait for you as **held**. A message goes at once only in two cases:
+
+- The asking session has full access.
+- Both sessions run the same program in the same mode, and the text names no file with `@`. Claude Code opens such a file without a question.
+
+Every other message is held, also when the mode of one session is unknown. For example, a session that must ask you before each command writes to a session that never asks. Without the hold, the first one could get around your permission prompts.
 
 1. Open the receiving session in the web console or on the phone.
-2. Read the text, the sender and the rights of both sessions.
-3. Release the message, or drop it.
+2. Read the text, the sender and the modes of both sessions.
+3. Press **Send it** or **Drop it**. If the receiver has another mode by now, the message stays, and the card shows the new mode. Then decide again.
+4. After **Send it**, tell the asking agent to read the answer. Its turn ended when the message had to wait, and nothing wakes it up.
 
 A held message ends after 30 minutes. The asking agent sees `held` and tells you which session to open.
 
@@ -222,7 +228,8 @@ Always add both. The first line alone lets a session run its own file `./rc-trol
 - A restart of the server forgets all open and held messages. A message that arrived stays in its session, but the asking agent no longer gets the reply. It then says that the outcome is unknown.
 - A chain ends after four messages: you ask A, A asks B, and so on. There is no limit on the number of messages.
 - Nobody can cancel a message after it is in the pane. Press Escape in that session to stop the work.
-- After you use the switch, the configuration file has a section `[agent_messages]`. Version 0.8.0 and older cannot load a file with it. Remove the section before you go back to such a version.
+- A message that is on its way when you turn the switch off can still arrive.
+- After you use the switch, the configuration file has a section `[agent_messages]`. Version 0.9.0 and older cannot load a file with it. Remove the section before you go back to such a version.
 
 ## Watch plan usage
 
