@@ -1015,7 +1015,7 @@ function renderChat() {
   const session = state.selected;
   if (!session) {
     chatInner.innerHTML =
-      '<div class="welcome"><h2>Choose a session</h2><p>Start Claude Code or Codex in tmux on this computer or an SSH machine.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
+      '<div class="welcome"><h2>Choose a session</h2><p>Start Claude Code, Codex or Pi in tmux on this computer or an SSH machine.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
     chatInner.firstElementChild.prepend(face("asleep"));
     ui.chatStructure = "";
     ui.chatToolState = "";
@@ -1668,7 +1668,7 @@ function renderHeader() {
   names.sync(session);
   if (!session) {
     titleEl.textContent = "No session selected";
-    metaEl.textContent = "Claude Code and Codex sessions in tmux appear here.";
+    metaEl.textContent = "Claude Code, Codex and Pi sessions in tmux appear here.";
     hostEl.hidden = true;
     statusEl.className = "status-pill";
     statusEl.textContent = "";

@@ -236,25 +236,57 @@ async (page) => {
   }
 
   // The server can list an agent that this page does not know. Its name is only text.
-  async function checkOtherAgent() {
+  const HELPER = { runtime: "<b>Helper</b>", name: "<b>Helper</b>", kind: "other", logo: "", rename: false };
+  const PI = { runtime: "pi", name: "Pi", kind: "pi", logo: "#i-pi", rename: true };
+  async function checkAgent(agent) {
     const { tab, close } = await open(PHONE, true);
     const server = await withAgents(tab);
-    const name = "<b>Helper</b>";
-    await server.tell("needle", { runtime: name });
+    await server.tell("needle", { runtime: agent.runtime });
     await choose(tab, "needle");
-    await tab.locator("#meta").getByText(`${name} in`).waitFor();
-    const shown = await tab.evaluate(() => ({
-      field: document.querySelector("#composer").placeholder,
-      author: document.querySelector(".turn.assistant .sr-only").textContent,
-      marks: [...document.querySelectorAll('#head-mark, .thread[data-session="needle"] .mark')].map((mark) => mark.className).join(),
-      logos: document.querySelectorAll('#head-mark use, .thread[data-session="needle"] use').length,
-      rename: document.querySelector("#title-edit").disabled,
-    }));
-    const wanted = { field: `Tell ${name} what to do`, author: name, marks: "mark other,mark other", logos: 0, rename: true };
+    await tab.locator("#meta").getByText(`${agent.name} in`).waitFor();
+    const shown = await tab.evaluate(() => {
+      const marks = [...document.querySelectorAll('#head-mark, .thread[data-session="needle"] .mark')];
+      return {
+        field: document.querySelector("#composer").placeholder,
+        author: document.querySelector(".turn.assistant .sr-only").textContent,
+        marks: marks.map((mark) => mark.className).join(),
+        logos: marks.map((mark) => mark.querySelector("use")?.getAttribute("href") || "").join(),
+        rename: !document.querySelector("#title-edit").disabled,
+      };
+    });
+    const twice = (part) => `${part},${part}`;
+    const wanted = {
+      field: `Tell ${agent.name} what to do`, author: agent.name, marks: twice(`mark ${agent.kind}`),
+      logos: twice(agent.logo), rename: agent.rename,
+    };
     for (const [part, value] of Object.entries(wanted)) {
-      expect(shown[part] === value, `an unknown agent has the wrong ${part}: ${shown[part]}`);
+      expect(shown[part] === value, `${agent.name} has the wrong ${part}: ${shown[part]}`);
     }
+    return { tab, server, close };
+  }
+
+  // Pi has its own command for a name, and it writes a tab as four spaces.
+  async function checkPi() {
+    const { tab, server, close } = await checkAgent(PI);
+    const sent = [];
+    await tab.route("**/sessions/needle/messages", async (route) => {
+      sent.push(route.request().postDataJSON().text);
+      await route.fulfill({ json: { ok: true } });
+    });
+    await tab.locator("#title-edit").click();
+    await tab.locator("#title-field").fill("New name");
+    await tab.locator("#title-field").press("Enter");
+    await tab.locator("#composer").fill("a\tb");
+    await tab.locator("#send").click();
+    await tab.locator(".turn.user.pending").getByText("Sent").waitFor();
+    expect(sent.join() === "/name New name,a\tb", `the wrong text was sent: ${sent}`);
+    await server.say("a    b");
+    await tab.locator(".turn.user.pending").waitFor({ state: "detached" });
     await close();
+  }
+
+  async function checkAgents() {
+    await Promise.all([checkAgent(HELPER).then(({ close }) => close()), checkPi()]);
   }
 
   async function enterApp(tab) {
@@ -1506,7 +1538,7 @@ async (page) => {
   async function checkBehaviour() {
     await checkList();
     await checkAnswers();
-    await Promise.all([checkKeys(), checkOtherAgent()]);
+    await Promise.all([checkKeys(), checkAgents()]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await checkLargeScreen();
     return "";
