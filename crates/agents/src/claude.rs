@@ -1,7 +1,10 @@
 //! Claude Code: how it writes a conversation to its transcript.
+mod turns;
+
 use crate::{
     Agent, file_name,
     question::Form,
+    screen::{Cell, Screen},
     timeline::{MAX_QUEUED, Timeline, blocks, images, injected, join, str_at},
     tools,
 };
@@ -40,6 +43,7 @@ impl Agent for Claude {
         "claude"
     }
     fn record(&self, timeline: &mut Timeline, record: &Value, stop: i64) {
+        turns::follow(timeline, record);
         self::record(timeline, record, stop);
     }
     fn runs_as(&self, command: &str) -> bool {
@@ -73,12 +77,56 @@ impl AgentGateway for Claude {
     fn readiness(&self) -> Readiness {
         Readiness::LiveStatus
     }
-    fn draft(&self, _view: &View) -> Draft {
-        Draft::Unreadable
+    fn draft(&self, view: &View) -> Draft {
+        let Some(screen) = Screen::read(view) else {
+            return Draft::Unreadable;
+        };
+        match screen.input_box(['❯', '\u{a0}']) {
+            None => Draft::Unreadable,
+            Some(text) if text.iter().all(Cell::is_blank) => Draft::Empty,
+            Some(text) if screen.is_at_start() && is_hint(text) => Draft::Empty,
+            Some(_) => Draft::Text,
+        }
     }
-    fn shown_rights(&self, _view: &View) -> Option<Rights> {
-        None
+    fn shown_rights(&self, view: &View) -> Option<Rights> {
+        let footer = Screen::read(view)?.footer(FOOTER);
+        let mut shown = MODES
+            .iter()
+            .filter(|(words, _)| footer.iter().any(|row| row.contains(words)));
+        let (_, mode) = shown.next()?;
+        shown.next().is_none().then(|| rights(mode))
     }
+}
+
+/// The rows at the bottom that can name the mode.
+const FOOTER: usize = 8;
+/// The words on the screen and the name of the mode in a transcript.
+const MODES: [(&str, &str); 5] = [
+    ("bypass permissions on", FULL),
+    ("accept edits on", "acceptEdits"),
+    ("plan mode on", "plan"),
+    ("auto mode on", "auto"),
+    ("manual mode on", "default"),
+];
+const FULL: &str = "bypassPermissions";
+fn rights(mode: &str) -> Rights {
+    match mode {
+        FULL => Rights::Full,
+        _ => Rights::Limited(mode.into()),
+    }
+}
+
+/// A hint is dim, and the cursor makes its first letter inverse. A draft of one letter can
+/// look like the start of a hint, so at least one dim letter must follow.
+fn is_hint(text: &[Cell]) -> bool {
+    let Some((first, rest)) = text.split_first() else {
+        return false;
+    };
+    let mut letters = rest.iter().filter(|cell| !cell.is_blank()).peekable();
+    !first.is_blank()
+        && (first.inverse || first.dim)
+        && letters.peek().is_some()
+        && letters.all(|cell| cell.dim)
 }
 
 /// Claude Code wraps a queued mid-turn message in a `<pasted_content>` transport
@@ -200,7 +248,7 @@ fn record(timeline: &mut Timeline, rec: &Value, stop: i64) {
             }
             if !text.trim().is_empty() && !injected(&text, CLAUDE_INJECTED) {
                 let seq = {
-                    let message = timeline.emit("user", "text", &text, ts);
+                    let message = timeline.user_text(&text, ts);
                     message["seq"].as_i64().unwrap_or(0)
                 };
                 if timeline.queued_total < MAX_QUEUED {
@@ -234,7 +282,7 @@ fn record(timeline: &mut Timeline, rec: &Value, stop: i64) {
                     message["updatedAt"] = timeline.stamp.into();
                 }
             } else if !injected(&text, CLAUDE_INJECTED) {
-                let message = timeline.emit("user", "text", &text, ts);
+                let message = timeline.user_text(&text, ts);
                 message["images"] = json!(urls);
             }
         }
@@ -336,6 +384,122 @@ fn user(timeline: &mut Timeline, rec: &Value, content: &Value, ts: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LINE: &str = "\u{1b}[38;5;244m────────────────────";
+    /// The end of a Claude screen, as tmux gives it.
+    fn view(input: &str, column: usize, footer: &str) -> View {
+        let rows = ["plan mode on", "", LINE, input, LINE, footer, "", ""];
+        View {
+            rows: rows.map(String::from).into(),
+            cursor: (column, 3),
+            scrolled: false,
+        }
+    }
+    fn draft(input: &str, column: usize) -> Draft {
+        Claude.draft(&view(input, column, ""))
+    }
+
+    #[test]
+    fn an_empty_box_shows_nothing_or_a_hint() {
+        for empty in [
+            "\x1b[39m❯\u{a0}\x1b[7m \x1b[0m      ",
+            "\x1b[39m❯\u{a0}",
+            // The client lost the focus, or it works.
+            "\x1b[39m❯\u{a0}     ",
+            "\x1b[38;5;248m❯\u{a0}\x1b[7m\x1b[39mP\x1b[0;2mress up to edit queued messages\x1b[0m",
+            "\x1b[39m❯\u{a0}\x1b[2mTry this\x1b[0m",
+        ] {
+            assert_eq!(draft(empty, 2), Draft::Empty, "{empty:?}");
+        }
+        assert_eq!(draft("\x1b[39m❯\u{a0}   \x1b[7m \x1b[0m", 5), Draft::Empty);
+    }
+
+    /// tmux does not repeat a style that the row above left on.
+    #[test]
+    fn a_hint_can_start_in_the_style_of_the_border() {
+        let mut view = view("❯\u{a0}Try this", 2, "");
+        view.rows[2] = "\x1b[2m────────────────────".into();
+        assert_eq!(Claude.draft(&view), Draft::Empty);
+    }
+
+    #[test]
+    fn letters_of_a_person_are_a_draft() {
+        for (text, column) in [
+            ("half\x1b[7m \x1b[0m", 6),
+            ("\x1b[7mh\x1b[0malf", 2),
+            // One letter, with the cursor before it.
+            ("\x1b[7mh\x1b[0m     ", 2),
+            ("half", 2),
+            // A wide letter takes two columns, so the cursor is not at its place in the row.
+            ("寫\x1b[7m \x1b[0m", 4),
+            ("\x1b[7m寫\x1b[0m到一半", 2),
+            ("😀\x1b[7m \x1b[0m", 4),
+            // A hint has the cursor before it.
+            ("\x1b[7mh\x1b[0;2malf", 3),
+            // The rest of a command that the client offers behind the typed letters.
+            ("r\x1b[7mu\x1b[0;2mn the tests\x1b[0m", 3),
+        ] {
+            let row = format!("\x1b[39m❯\u{a0}{text}");
+            assert_eq!(draft(&row, column), Draft::Text, "{row:?}");
+        }
+    }
+
+    #[test]
+    fn another_form_of_the_box_is_never_empty() {
+        for other in ["!\u{a0}", "❯ ", "❯", "", "  1. Yes", "│\u{a0}"] {
+            assert_eq!(draft(other, 2), Draft::Unreadable, "{other:?}");
+        }
+        let empty = || view("❯\u{a0}", 2, "");
+        let mut scrolled = empty();
+        scrolled.scrolled = true;
+        assert_eq!(Claude.draft(&scrolled), Draft::Unreadable);
+        for row in [2, 4] {
+            let mut open = empty();
+            open.rows[row] = "─────────".into();
+            assert_eq!(Claude.draft(&open), Draft::Unreadable, "row {row}");
+        }
+        for row in [0, 7, 99] {
+            let mut lost = empty();
+            lost.cursor.1 = row;
+            assert_eq!(Claude.draft(&lost), Draft::Unreadable, "row {row}");
+        }
+    }
+
+    #[test]
+    fn the_footer_names_the_mode() {
+        let shown = |footer: &str| Claude.shown_rights(&view("❯\u{a0}", 2, footer));
+        let limited = |mode: &str| Some(Rights::Limited(mode.into()));
+        assert_eq!(
+            shown("  ⏵⏵ bypass permissions on (shift+tab)"),
+            Some(Rights::Full)
+        );
+        assert_eq!(shown("  ⏵⏵ accept edits on"), limited("acceptEdits"));
+        assert_eq!(shown("  ⏸ plan mode on"), limited("plan"));
+        let colors = "\x1b[38;5;220mauto\x1b[39m \x1b[38;5;220mmode\x1b[39m \x1b[38;5;220mon";
+        assert_eq!(shown(colors), limited("auto"));
+        assert_eq!(
+            shown("  ⏸ manual mode on · ? for shortcuts"),
+            limited("default")
+        );
+        // A new session draws its box at the top, with empty rows below it.
+        let mut early = view("❯\u{a0}", 2, "plan mode on");
+        early.rows.resize(40, "  ".into());
+        assert_eq!(Claude.shown_rights(&early), limited("plan"));
+        // Words of the conversation above the box do not count.
+        assert_eq!(shown("  ? for shortcuts"), None);
+        assert_eq!(shown("plan mode on, auto mode on"), None);
+        let mut scrolled = view("❯\u{a0}", 2, "plan mode on");
+        scrolled.scrolled = true;
+        assert_eq!(Claude.shown_rights(&scrolled), None);
+    }
+
+    #[test]
+    fn a_long_list_under_the_box_does_not_name_the_mode() {
+        let mut list = view("/\u{a0}", 2, "plan mode on");
+        list.rows
+            .extend((0..8).map(|number| format!("  /{number}")));
+        assert_eq!(Claude.shown_rights(&list), None);
+    }
 
     /// Claude Code runs a command that arrives as a message, so the console refuses none.
     #[test]
