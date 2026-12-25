@@ -38,12 +38,19 @@ export function arrived(key, entry, queued, changed) {
   entry.state = queued ? "queued" : "sent";
   if (queued) return;
   entry.timer = setTimeout(() => {
-    // A slash command never shows up in a conversation, so it has nothing to wait for.
-    if (entry.text.startsWith("/")) take(key, entry.id);
+    // The conversation may never show a command, so there is nothing to wait for.
+    if (/^[/!]/.test(entry.text)) take(key, entry.id);
     else entry.state = "late";
     changed();
   }, WAITS_FOR);
 }
+
+/** The server takes out marks that turn the text, Claude Code each character that nobody sees,
+ *  and Pi writes a tab as four spaces. So only the words of a message count. */
+const words = (text) => String(text || "").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\s+/g, " ").trim();
+
+/** A shell command (`!ls`) shows without its mark. */
+const typed = ({ kind, text }) => words(kind === "shell" ? `!${text}` : text);
 
 /** Takes out each message that the conversation now shows, and gives them back. */
 export function settle(key, messages) {
@@ -51,7 +58,7 @@ export function settle(key, messages) {
   const shows = (entry) => messages.find((message) => {
     if (message.role !== "user" || message.from || message.seq < entry.after || used.has(message.seq)) return false;
     if (entry.attached.length) return (message.images?.length || 0) >= entry.images.length;
-    return String(message.text || "").trim() === entry.text;
+    return typed(message) === words(entry.text);
   });
   const settled = [];
   for (const entry of waiting(key)) {
