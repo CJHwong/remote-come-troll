@@ -1,0 +1,12 @@
+[package]
+name = "rc-troll-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Only pure code lives here. No web, terminal, process or file library.
+[dependencies]
+
+[lints]
+workspace = true

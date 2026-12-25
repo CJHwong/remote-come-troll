@@ -5,7 +5,7 @@ use crate::{
     discovery::{Discovery, Lookup, Session, select_row},
     error::{ApiError, Result},
     files, images,
-    question::Answer,
+    question::read_answer,
     terminal,
     transcripts::Store,
 };
@@ -621,7 +621,7 @@ async fn session_post(
             };
             let answers = v["answers"]
                 .as_array()
-                .and_then(|answers| answers.iter().map(Answer::read).collect())
+                .and_then(|answers| answers.iter().map(read_answer).collect())
                 .ok_or_else(|| ApiError::new(400, "answers", "answers must be a list"))?;
             let request = terminal::AnswerRequest {
                 question: field("questionId")?,

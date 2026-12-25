@@ -1,5 +1,6 @@
 use super::tools;
-use crate::question::Open;
+use crate::question::{public, read_open};
+use rc_troll_core::l1_entities::question::Open;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -430,7 +431,7 @@ impl Timeline {
         self.messages.back_mut().expect("just appended")
     }
     fn tool(&mut self, id: &str, name: &str, input: &Value, ts: &Value) {
-        if let Some(open) = Open::read(id, name, input) {
+        if let Some(open) = read_open(id, name, input) {
             self.question = Some(open);
         }
         let value = tools::make(id, if name.is_empty() { "tool" } else { name }, input);
@@ -800,7 +801,7 @@ impl Timeline {
             .offsets
             .get(&first)
             .is_some_and(|b| b.offset > 0 || b.ordinal > 0);
-        json!({"messages":messages,"toolUpdates":updates,"reset":reset,"nextSeq":latest,"earliestSeq":first,"hasEarlier":earlier,"title":self.title,"question":self.question.as_ref().map(Open::public)})
+        json!({"messages":messages,"toolUpdates":updates,"reset":reset,"nextSeq":latest,"earliestSeq":first,"hasEarlier":earlier,"title":self.title,"question":self.question.as_ref().map(public)})
     }
 }
 

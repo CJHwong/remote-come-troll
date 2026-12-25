@@ -5,10 +5,10 @@ mod tools;
 use crate::{
     discovery::Session,
     error::ApiError,
-    question::Open,
     transport::{Host, remote_path_expr},
 };
 use parser::{Boundary, Timeline};
+use rc_troll_core::l1_entities::question::Open;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::{
