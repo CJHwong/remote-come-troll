@@ -101,6 +101,24 @@ fn a_receiver_that_owes_an_answer_gets_no_second_message() {
     assert_eq!(tasks.claim(TO, &held.id).unwrap_err().code, "busy");
 }
 
+/// Somebody can begin to read a held message, and end after the user let it go.
+#[test]
+fn only_a_release_that_failed_holds_a_message_again() {
+    let tasks = Tasks::<()>::default();
+    let held = task(1, "s1", State::Held("reason"));
+    tasks.add(&held, "r1").unwrap();
+    tasks.claim(TO, &held.id).unwrap();
+    let read = tasks.change(TO, &held.id, held.state.clone(), false);
+    assert_eq!(read.unwrap().state, State::Sent);
+    tasks.put_back(&held);
+    assert_eq!(tasks.claim(TO, &held.id).unwrap().state, State::Sent);
+    // An answer is there, so the text did arrive.
+    let done = State::Done(words("Port 80."));
+    tasks.change(TO, &held.id, done, false).unwrap();
+    tasks.put_back(&held);
+    assert!(tasks.held().is_empty());
+}
+
 #[test]
 fn a_task_belongs_to_one_receiver() {
     let tasks = Tasks::<()>::default();

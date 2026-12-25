@@ -120,6 +120,15 @@ impl<Row> Tasks<Row> {
         entry.change(State::Sent, Instant::now());
         Ok(entry.task.clone())
     }
+    /// The delivery failed before the text reached the pane, so the message waits again. Only
+    /// the release that took it may put it back.
+    pub(super) fn put_back(&self, held: &Task) {
+        let mut entries = self.entries();
+        let entry = find(&mut entries, held.to.address(), &held.id);
+        if let Some(entry) = entry.filter(|entry| entry.task.state == State::Sent) {
+            entry.task.state = held.state.clone();
+        }
+    }
     /// The user throws a held message away.
     pub(super) fn drop_held(&self, to: Address<'_>, id: &TaskId) -> Result<Task, Failure> {
         let mut entries = self.entries();
@@ -135,7 +144,8 @@ impl<Row> Tasks<Row> {
         entry.change(State::Rejected(dropped), Instant::now());
         Ok(entry.task.clone())
     }
-    /// Write down what became of a message. A final state stays as it is.
+    /// Write down what became of a message. A final state stays as it is, and a look that
+    /// began before a release does not hold the message again.
     pub(super) fn change(
         &self,
         to: Address<'_>,
@@ -146,7 +156,9 @@ impl<Row> Tasks<Row> {
         let mut entries = self.entries();
         let entry = find(&mut entries, to, id).ok_or_else(unknown_task)?;
         entry.task.mixed |= mixed;
-        entry.change(state, Instant::now());
+        if !matches!(state, State::Held(_)) {
+            entry.change(state, Instant::now());
+        }
         Ok(entry.task.clone())
     }
     /// The text never reached the pane, so the sender may try again.
