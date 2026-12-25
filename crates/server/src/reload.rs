@@ -177,6 +177,17 @@ mod tests {
         "127.0.0.1:8787".parse().unwrap()
     }
 
+    /// A free port that stays free. macOS and Linux give a listener on port 0 a number
+    /// above 32767, so a test that runs beside this one never gets a port from here.
+    async fn quiet_port() -> u16 {
+        loop {
+            let port = 20_000 + rand::random::<u16>() % 10_000;
+            if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+                return port;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn occupied_port_preserves_runtime_until_a_valid_edit() {
         let root = std::env::temp_dir().join(format!("rct-reload-{:016x}", rand::random::<u64>()));
@@ -267,9 +278,7 @@ mod tests {
         let file = root.join("settings.toml");
         let first = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let old_port = first.local_addr().unwrap().port();
-        let spare = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let new_port = spare.local_addr().unwrap().port();
-        drop(spare);
+        let new_port = quiet_port().await;
         let args = Args::parse_from(["server", "--config", file.to_str().unwrap()]);
         let settings = |port: u16, pipe: &Path| {
             format!(
