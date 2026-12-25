@@ -10,6 +10,7 @@
 //! No other code may guess an agent: `find` returns nothing for a name it does not know.
 mod claude;
 mod codex;
+mod pi;
 pub mod question;
 mod screen;
 pub mod timeline;
@@ -29,6 +30,10 @@ pub trait Agent: AgentGateway {
     }
     /// Whether `command`, as `ps` prints it, is this agent.
     fn runs_as(&self, command: &str) -> bool;
+    /// Whether a session of this agent can have `id`. An event can carry any text.
+    fn takes_id(&self, id: &str) -> bool {
+        is_uuid(id)
+    }
     /// Whether a transcript record is a turn or a tool call. A title or a snapshot is not.
     fn is_activity(&self, record: &Value) -> bool;
     /// Add one transcript record to the timeline. One record can hold several messages.
@@ -43,6 +48,17 @@ impl PartialEq for dyn Agent {
 }
 impl Eq for dyn Agent {}
 
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
+}
+
 fn file_name(command: &str) -> &str {
     std::path::Path::new(command)
         .file_name()
@@ -53,8 +69,9 @@ fn file_name(command: &str) -> &str {
 /// For code that finds the sessions of one agent in its own way.
 pub static CLAUDE: &dyn Agent = &claude::Claude;
 pub static CODEX: &dyn Agent = &codex::Codex;
+pub static PI: &dyn Agent = &pi::Pi;
 
-static AGENTS: [&dyn Agent; 2] = [&claude::Claude, &codex::Codex];
+static AGENTS: [&dyn Agent; 3] = [&claude::Claude, &codex::Codex, &pi::Pi];
 
 pub fn all() -> impl Iterator<Item = &'static dyn Agent> {
     AGENTS.into_iter()
@@ -87,10 +104,24 @@ mod tests {
     }
 
     #[test]
+    fn only_pi_takes_an_id_that_a_person_chose() {
+        let [claude, codex, pi] = ["claude", "codex", "pi"].map(|name| find(name).unwrap());
+        for (id, everywhere) in [
+            ("01a2af18-c098-7375-8e02-0f5ecb52a357", true),
+            ("01A2AF18-c098-7375-8e02-0f5ecb52a357", false),
+            ("my-task", false),
+        ] {
+            assert_eq!(claude.takes_id(id), everywhere, "{id}");
+            assert_eq!(codex.takes_id(id), everywhere, "{id}");
+            assert!(pi.takes_id(id), "{id}");
+        }
+    }
+
+    #[test]
     fn an_unknown_agent_is_never_read_as_another_one() {
         assert_eq!(find("claude").map(|agent| agent.runtime()), Some("claude"));
         assert_eq!(find("codex").map(|agent| agent.runtime()), Some("codex"));
-        for name in ["pi", "Claude", ""] {
+        for name in ["helper", "Claude", ""] {
             assert!(find(name).is_none(), "{name:?} was taken for a known agent");
         }
     }
