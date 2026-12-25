@@ -1,6 +1,5 @@
 //! Text for a terminal, and a message with its attachments.
 use super::failure::{Failure, Kind};
-use std::borrow::Cow;
 
 /// How text reaches the program in the pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,16 +18,22 @@ pub fn valid_input(text: &str, input: Input) -> bool {
             .any(|c| c.is_control() && !(input == Input::Pasted && matches!(c, '\n' | '\r' | '\t')))
 }
 
-/// The text as it goes into the input box. For a last word such as `@notes` or `$name`, a
-/// client can open a list, and the Enter then picks from the list and sends nothing. A space
-/// closes the list. The clients cut it off again.
-pub fn with_closed_list(text: &str) -> Cow<'_, str> {
+/// The text as it goes into the input box, so that the Enter sends it. For a last word such
+/// as `@notes`, `$name` or `:up`, a client can open a list, and the Enter then only picks
+/// from the list. After a last `\`, it only starts a new line. A space at the end avoids
+/// both, and the clients cut it off again.
+pub fn sendable(text: &str) -> String {
+    let mut text = text.replace(turns_the_text, "");
     let last = text.lines().last().unwrap_or_default();
-    if last.contains(['@', '$']) {
-        Cow::Owned(format!("{text} "))
-    } else {
-        Cow::Borrowed(text)
+    if last.contains(['@', '$', ':']) || last.ends_with('\\') {
+        text.push(' ');
     }
+    text
+}
+/// These characters turn the direction of the text around them, and nobody sees them. After a
+/// paste with one of them, Claude Code takes no Enter.
+const fn turns_the_text(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 pub enum Part<Image> {
@@ -103,17 +108,21 @@ mod tests {
     }
 
     #[test]
-    fn a_name_at_the_end_leaves_no_list_open() {
+    fn no_last_word_keeps_a_message_in_the_box() {
         for (text, sent) in [
             ("Look at @notes", "Look at @notes "),
             ("Look at @\"my notes\"", "Look at @\"my notes\" "),
             ("What is $HOME", "What is $HOME "),
             ("看。@notes", "看。@notes "),
+            ("Explain the symbol :up", "Explain the symbol :up "),
             ("Mail @me\nand go on", "Mail @me\nand go on"),
+            (r"It is in C:\temp\", r"It is in C:\temp\ "),
+            ("Call \u{202a}+1 555\u{202c} \u{200e}now", "Call +1 555 now"),
+            ("a \\\nb", "a \\\nb"),
             ("/new", "/new"),
             ("Which port?", "Which port?"),
         ] {
-            assert_eq!(with_closed_list(text), sent);
+            assert_eq!(sendable(text), sent);
         }
     }
 
