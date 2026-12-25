@@ -1932,6 +1932,7 @@ function apply(data) {
   const stick = nearBottom();
   state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
   names.settle(state.sessions, data.selected);
+  clearCall();
   state.tmuxAvailable = data.tmuxAvailable !== false;
   const configError = data.configError || "";
   if (configErrorEl.textContent !== configError) {
@@ -2128,6 +2129,7 @@ window.rcTrollAuthenticate = async (token) => {
   }
   sessionEnded = false;
   showReauth(false);
+  if (calledFor) selectSession(calledFor.id, calledFor.host);
   // Nothing pending is sent again. A send that failed with 401 kept its text.
   startEvents();
   schedule(0);
@@ -2646,6 +2648,29 @@ function goBack() {
   return true;
 }
 window.rcTrollBack = goBack;
+
+/** The session that a tapped notification names. It waits here until the page can show it. */
+let calledFor = null;
+
+function answerCall() {
+  selectSession(calledFor.id, calledFor.host);
+  // The page slept behind the notification. Only a fresh list knows what there is to clear.
+  startEvents();
+}
+
+/** The phone app calls this when a person taps a notification. */
+window.rcTrollOpen = (id, host) => {
+  calledFor = { id: String(id), host: String(host) };
+  if (booted && !sessionEnded) answerCall();
+};
+
+/** A tap on a notification reads the session, as a tap on its row does. */
+function clearCall() {
+  if (!calledFor) return;
+  const { id, host } = calledFor;
+  calledFor = null;
+  void acknowledgeSession(id, host);
+}
 
 function onPanelPop(event) {
   if (dismissingPanelHistory) {
@@ -4227,6 +4252,12 @@ function bind() {
     if (document.hidden) pauseTerminal();
     else if (terminalOffline && navigator.onLine) startEvents();
     else void refreshScreen();
+    // In the background the app watches with a small stream of its own. This one would
+    // spend the battery on a page that nobody sees.
+    if (phoneView && !sessionEnded) {
+      if (document.hidden) stopEvents();
+      else if (!ui.events) startEvents();
+    }
     if (ui.events) return;
     if (document.hidden) clearTimeout(ui.pollTimer);
     else schedule(0);
@@ -4325,7 +4356,8 @@ async function boot() {
   render();
   booted = true;
   startUsage();
-  if ("EventSource" in window) startEvents();
+  if (calledFor) answerCall();
+  else if ("EventSource" in window) startEvents();
   else schedule(0);
 }
 

@@ -146,7 +146,49 @@ fn object(body: &Bytes) -> Result<Value> {
     }
     Ok(v)
 }
+/// How long a finished reply waits before it calls the phone. A person at the computer
+/// reads it in that time. The wait is here and not on the phone, because the phone's own
+/// timers stop while it sleeps, and only a packet wakes it.
+const SETTLE_SECONDS: i64 = 30;
+
+/// When the session last asked for a person, and the place of that record in the log.
+/// Unlike the receipt, a later reminder about the same thing does not change it.
+fn asked(session: &Session) -> Value {
+    match &session.history {
+        Some(event) if !session.newer_status_than(event.phase_time()) => {
+            json!({"at":event.asked,"position":event.ask_position})
+        }
+        _ => json!({"at":session.status_updated_at.unwrap_or_default() / 1000,"position":null}),
+    }
+}
+
+/// What a phone in a pocket has to know about one session. It names the state only.
+/// No message text is in here, so none can reach a lock screen.
+fn brief(session: &Session, now_seconds: i64) -> Value {
+    let mark = asked(session);
+    // A remote clock can run ahead. Its reply then calls at once instead of never.
+    let age = now_seconds - mark["at"].as_i64().unwrap_or_default();
+    let kind = match (session.status.as_str(), session.dot()) {
+        ("needs_you", _) if session.needs_input => "needs",
+        ("needs_you", "failed") => "failed",
+        ("needs_you", _) if (0..SETTLE_SECONDS).contains(&age) => "quiet",
+        ("needs_you", _) => "finished",
+        (_, "working") => "working",
+        _ => "quiet",
+    };
+    let calls = matches!(kind, "needs" | "failed" | "finished");
+    json!({"id":session.session_id,"host":session.host,"title":session.title,"paneId":session.pane_id,
+        "kind":kind,"detail":if kind == "needs" { session.status_detail.as_str() } else { "" },
+        "mark":if calls { mark } else { Value::Null }})
+}
 impl App {
+    async fn brief(&self) -> Value {
+        let runtime = self.runtime.borrow().clone();
+        let sessions = runtime.discovery.console_view().await;
+        let time = now();
+        let rows = sessions.iter().map(|s| brief(s, time / 1000));
+        json!({"sessions":rows.collect::<Vec<_>>(),"serverTime":time})
+    }
     async fn snapshot(&self, id: &str, host: Option<&str>, after: i64, since: i64) -> Value {
         let runtime = self.runtime.borrow().clone();
         let sessions = runtime.discovery.console_view().await;
@@ -264,6 +306,10 @@ async fn events(
         }
     }
     let once = q.get("once").is_some_and(|s| s == "1");
+    // A phone in the background holds this form all day, so it carries only what a
+    // notification shows, and a quiet stream sends little.
+    let brief = q.get("brief").is_some_and(|s| s == "1");
+    let quiet = Duration::from_secs(if brief { 60 } else { 15 });
     let Ok(permit) = a.streams.clone().try_acquire_owned() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -289,7 +335,8 @@ async fn events(
         if !credential.as_ref().is_some_and(|credential| a.trust.still_current(credential)) {
             break;
         }
-        let mut data=tokio::select!{_=stop.changed()=>break,v=a.snapshot(&id,host.as_deref(),after,since)=>v};
+        let read=async{if brief{a.brief().await}else{a.snapshot(&id,host.as_deref(),after,since).await}};
+        let mut data=tokio::select!{_=stop.changed()=>break,v=read=>v};
         since=data.as_object_mut().unwrap().remove("serverTime").and_then(|v|v.as_i64()).unwrap_or(since);
         after=data["selected"]["nextSeq"].as_i64().unwrap_or(after);
         // A snapshot can take seconds on a slow remote. Check again before sending it.
@@ -306,11 +353,7 @@ async fn events(
     };
     (
         [("x-accel-buffering", "no")],
-        Sse::new(stream).keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(15))
-                .text("ping"),
-        ),
+        Sse::new(stream).keep_alive(KeepAlive::new().interval(quiet).text("ping")),
     )
         .into_response()
 }
@@ -1329,6 +1372,154 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         writeln!(log, "{reply}").unwrap();
         assert_eq!(shown().await["dotState"], "attention");
+    }
+
+    /// The phone's background stream names each session's state, and never its text.
+    /// It sends nothing when a change does not alter what a notification shows.
+    #[tokio::test]
+    async fn the_brief_stream_names_states_and_skips_other_changes() {
+        use std::io::Write;
+        use tower::util::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.state_dir = dir.path().into();
+        std::fs::create_dir(dir.path().join("hosts")).unwrap();
+        let day = dir
+            .path()
+            .join("hosts")
+            .join(format!("{}-2099-01-01.jsonl", crate::hostname()));
+        let mut log = std::fs::File::create(day).unwrap();
+        let start = now() / 1000 - 90;
+        let mut event = |name: &str, after: i64, extra: Value| {
+            let mut line =
+                json!({"session":"run","agent":"claude","ts":start + after,"event":name});
+            line.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            writeln!(log, "{line}").unwrap();
+        };
+        event("UserPromptSubmit", 0, json!({"turn":"t"}));
+        let discovery = crate::Discovery::open(cfg.clone(), true);
+        let row = Session {
+            session_id: "run".into(),
+            runtime: "claude".into(),
+            host: "Local".into(),
+            title: "Fix the lamp".into(),
+            pane_id: "%1".into(),
+            agent_pid: 4242,
+            status: "idle".into(),
+            ..Session::default()
+        };
+        discovery.seed(vec![row], &[]).await;
+        let trust = Arc::new(crate::auth::Trust::open(dir.path()).unwrap());
+        let device = {
+            let mut next = trust.snapshot();
+            let token = next.grant(&"d".repeat(64));
+            trust.commit(next).unwrap();
+            token
+        };
+        let mut app = test_app(&cfg, discovery, trust);
+        let (tick, ticks) = watch::channel(0u64);
+        Arc::get_mut(&mut app).unwrap().ticks = ticks;
+        let open = async |token: &str| {
+            router(app.clone())
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/events?brief=1")
+                        .header("host", "127.0.0.1:8788")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        };
+        assert_eq!(open("wrong").await.status(), StatusCode::UNAUTHORIZED);
+        let mut body = open(&device).await.into_body();
+        let mut read = async || {
+            let frame = tokio::time::timeout(Duration::from_millis(600), next_data(&mut body))
+                .await
+                .ok()??;
+            let text = String::from_utf8(frame.to_vec()).unwrap();
+            let data = text.lines().find_map(|line| line.strip_prefix("data: "))?;
+            Some(serde_json::from_str::<Value>(data).unwrap())
+        };
+
+        let first = read().await.expect("the first state");
+        assert_eq!(
+            first["sessions"][0],
+            json!({"id":"run","host":"Local","title":"Fix the lamp","paneId":"%1",
+                "kind":"working","detail":"","mark":null})
+        );
+        assert_eq!(first.as_object().unwrap().len(), 2, "{first}");
+
+        // A tool call changes the page, but not the notification.
+        event("PreToolUse", 1, json!({"turn":"t","tool":"Bash"}));
+        tick.send(1).unwrap();
+        assert_eq!(read().await, None);
+
+        event("Stop", 2, json!({"turn":"t"}));
+        tick.send(2).unwrap();
+        let done = read().await.expect("the finished state");
+        assert_eq!(done["sessions"][0]["kind"], "finished", "{done}");
+        assert_eq!(done["sessions"][0]["mark"]["at"], start + 2);
+
+        // Claude Code repeats itself a minute after each finish. That is not a new call.
+        event(
+            "Notification",
+            62,
+            json!({"turn":"t","notification_type":"idle_prompt"}),
+        );
+        tick.send(3).unwrap();
+        assert_eq!(read().await, None);
+    }
+
+    #[test]
+    fn a_brief_row_tells_a_question_a_failure_and_a_read_session_apart() {
+        let row = |status: &str, dot: &str, needs_input: bool| {
+            let session = Session {
+                status: status.into(),
+                dot_state: dot.into(),
+                status_detail: "permission".into(),
+                needs_input,
+                ..Session::default()
+            };
+            let row = brief(&session, 1000);
+            (
+                row["kind"].as_str().unwrap().to_owned(),
+                row["detail"].as_str().unwrap().to_owned(),
+            )
+        };
+        assert_eq!(
+            row("needs_you", "attention", true),
+            ("needs".into(), "permission".into())
+        );
+        assert_eq!(
+            row("needs_you", "failed", false),
+            ("failed".into(), String::new())
+        );
+        // A question that you have seen does not call again, on any device.
+        assert_eq!(row("idle", "ready", true).0, "quiet");
+        assert_eq!(row("idle", "failed", false).0, "quiet");
+        assert_eq!(row("idle", "interrupted", false).0, "quiet");
+    }
+
+    #[test]
+    fn a_finished_reply_waits_before_it_calls_and_a_question_does_not() {
+        let kind = |needs_input: bool, age: i64| {
+            let session = Session {
+                status: "needs_you".into(),
+                needs_input,
+                status_updated_at: Some(1_000_000),
+                ..Session::default()
+            };
+            brief(&session, 1000 + age)["kind"].clone()
+        };
+        assert_eq!(kind(false, 0), "quiet");
+        assert_eq!(kind(false, SETTLE_SECONDS - 1), "quiet");
+        assert_eq!(kind(false, SETTLE_SECONDS), "finished");
+        assert_eq!(kind(true, 0), "needs");
+        assert_eq!(kind(false, -5), "finished");
     }
 
     /// Plan usage needs a session like every other route, and a phone may read it.

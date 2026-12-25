@@ -64,5 +64,45 @@ async (page) => {
     await dot(opened, "attention").waitFor();
     await page.unroute("**/acknowledge");
   }
+  if (step === "notification") {
+    // A tap can arrive while the page still signs in, before it knows any session.
+    const target = (await selected()) === "first" ? "second" : "first";
+    const other = target === "first" ? "second" : "first";
+    await page.addInitScript((id) => {
+      if (sessionStorage.getItem("called")) return;
+      let open;
+      Object.defineProperty(window, "rcTrollOpen", {
+        get: () => open,
+        set: (value) => {
+          open = value;
+          sessionStorage.setItem("called", id);
+          open(id, "Local");
+        },
+      });
+    }, target);
+    await page.goto("ORIGIN/?view=phone#token=TOKEN");
+    await dot(target, "ready").waitFor({ state: "attached" });
+    expect((await selected()) === target, "an early tap did not open its session");
+    await dot(other, "attention").waitFor({ state: "attached" });
+
+    // Behind other apps the page holds no stream. A tap opens the session and clears it.
+    const show = (state) => page.evaluate((value) => {
+      Object.defineProperty(document, "visibilityState", { value, configurable: true });
+      Object.defineProperty(document, "hidden", { value: value === "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+    await page.waitForTimeout(700);
+    const streams = [];
+    page.on("request", (request) => { if (request.url().includes("/api/events")) streams.push(request); });
+    const closed = page.waitForEvent("requestfailed", (request) => request.url().includes("/api/events"));
+    await show("hidden");
+    await closed;
+    await page.waitForTimeout(1500);
+    expect(streams.length === 0, "the hidden page opened a stream");
+    await page.evaluate((id) => window.rcTrollOpen(id, "Local"), other);
+    await show("visible");
+    await dot(other, "ready").waitFor({ state: "attached" });
+    expect((await selected()) === other, "a tap did not open its session");
+  }
   return `Status clear step ${step} passed.`;
 }
