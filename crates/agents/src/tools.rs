@@ -57,10 +57,10 @@ fn presentation<'a>(name: &'a str, op: &str) -> (&'a str, &'static str) {
         ("exec", "write_stdin") => ("Shell input", "shell"),
         ("exec", "view_image") => ("View image", "image"),
         ("exec", "web__run") => ("Web", "web"),
-        ("Bash" | "BashOutput" | "shell" | "exec", _) => ("Shell", "shell"),
-        ("Read", _) => ("Read", "read"),
-        ("Write" | "Edit" | "MultiEdit" | "NotebookEdit", _) => ("Edit", "edit"),
-        ("Glob" | "Grep", _) => ("Search", "search"),
+        ("Bash" | "BashOutput" | "shell" | "exec" | "bash" | "powershell", _) => ("Shell", "shell"),
+        ("Read" | "read", _) => ("Read", "read"),
+        ("Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "write" | "edit", _) => ("Edit", "edit"),
+        ("Glob" | "Grep" | "grep" | "find" | "ls", _) => ("Search", "search"),
         ("WebFetch" | "WebSearch", _) => ("Web", "web"),
         ("Task" | "Agent", _) => ("Subagent", "agent"),
         ("TodoWrite" | "update_plan", _) => ("Plan", "plan"),
@@ -128,11 +128,15 @@ fn summary(name: &str, op: &str, data: &Value) -> String {
         };
     };
     let keys: &[&str] = match name {
-        "Bash" => &["command"],
+        "Bash" | "bash" | "powershell" => &["command"],
         "BashOutput" => &["bash_id"],
         "Read" | "Write" | "Edit" | "MultiEdit" => &["file_path"],
         "NotebookEdit" => &["notebook_path"],
-        "Glob" | "Grep" => &["pattern", "path"],
+        "Glob" | "Grep" | "grep" | "find" => &["pattern", "path"],
+        "read" | "write" | "edit" => &["path"],
+        // Without a folder it lists the one of the session.
+        "ls" if map.get("path").is_none_or(Value::is_null) => return ".".into(),
+        "ls" => &["path"],
         "Task" | "Agent" => &["description"],
         "WebFetch" => &["url"],
         "WebSearch" => &["query"],
