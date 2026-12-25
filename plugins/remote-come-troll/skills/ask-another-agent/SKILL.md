@@ -1,6 +1,6 @@
 ---
 name: ask-another-agent
-description: Send a message to another running Claude Code or Codex session and get its reply, with the rc-troll command. Use when the user wants another agent involved, or when another session clearly holds what you need. Also read it when a message starts with "[rc-troll".
+description: Send a message to another running Claude Code or Codex session and get its reply, with the rc-troll command. Use when the user wants another agent involved, or when another session clearly holds what you need. It reaches sessions that your own agent list does not show, such as Codex, and replaces typing into tmux. Also read it when a message starts with "[rc-troll".
 ---
 
 # Ask another agent
