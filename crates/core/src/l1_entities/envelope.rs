@@ -65,10 +65,11 @@ impl Envelope {
             plain(&self.host),
         )
     }
-    /// The first line and the text below it. Only the very start of a message counts, so a
-    /// message that quotes such a line stays a message of its writer.
+    /// The first line and the text below it. Only the start of a message counts, so a message
+    /// that quotes such a line stays a message of its writer. Spaces before it do not matter:
+    /// a draft of spaces looks like an empty input box, and the paste then follows it.
     pub fn open(message: &str) -> Option<(Self, &str)> {
-        let (line, text) = message.strip_prefix(START)?.split_once(END)?;
+        let (line, text) = message.trim_start().strip_prefix(START)?.split_once(END)?;
         let (task, line) = line.split_once(", step ")?;
         let (step, line) = line.split_once(&format!(" of {LAST_STEP}: from agent session \""))?;
         let (title, line) = line.split_once("\" (")?;
@@ -111,6 +112,8 @@ mod tests {
         assert_eq!((found, text), (envelope("Fix login"), "Which port?"));
         let returned = message.replace('\n', "\r");
         assert_eq!(Envelope::open(&returned).unwrap().1, "Which port?");
+        let after_spaces = format!("  {message}");
+        assert_eq!(Envelope::open(&after_spaces).unwrap().1, "Which port?");
     }
 
     /// A session can choose its own name. The name must not look like the rest of the line.
@@ -137,7 +140,6 @@ mod tests {
     fn other_text_has_no_sender() {
         let message = envelope("x").seal("text");
         for other in [
-            format!(" {message}"),
             format!("See this: {message}"),
             message.replace("step 1", "step 5"),
             message.replace("step 1", "step 0"),
