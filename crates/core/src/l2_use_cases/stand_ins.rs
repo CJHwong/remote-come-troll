@@ -16,7 +16,10 @@ use crate::l1_entities::{
 };
 use std::{
     pin::{Pin, pin},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
@@ -398,6 +401,8 @@ impl QuestionGateway<()> for Console {
 /// What the transcripts of the two sessions hold.
 pub struct Transcripts {
     pub asker: Standing,
+    /// The list has the asker without its transcript. Only a second look finds it.
+    pub late: AtomicBool,
     pub turns: Mutex<Turns>,
     /// How long the transcript of the receiver has not grown.
     pub quiet: Duration,
@@ -411,6 +416,7 @@ impl Default for Transcripts {
                 step: 0,
                 rights: Rights::Full,
             },
+            late: AtomicBool::new(false),
             turns: Mutex::default(),
             quiet: Duration::ZERO,
             unreadable: "",
@@ -420,16 +426,24 @@ impl Default for Transcripts {
 impl Transcripts {
     fn readable(&self, session: &Session<()>) -> Result<(), Failure> {
         if session.id == self.unreadable {
-            return Err(Failure::new(Kind::Broken, "transcript", "no transcript"));
+            return Err(untold());
         }
         Ok(())
     }
+}
+fn untold() -> Failure {
+    Failure::new(Kind::Broken, "transcript", "no transcript")
 }
 impl ConversationGateway<()> for Transcripts {
     async fn standing(&self, session: &Session<()>) -> Result<Standing, Failure> {
         self.readable(session)?;
         if session.id == ASKER {
-            return Ok(self.asker.clone());
+            let late = self.late.swap(false, Ordering::Relaxed);
+            return if late {
+                Err(untold())
+            } else {
+                Ok(self.asker.clone())
+            };
         }
         let turns = self.turns.lock().unwrap();
         Ok(Standing {

@@ -739,6 +739,20 @@ def a_new_session_can_be_asked(rig):
     asker.heard(f"done\n\n{ANSWER}")
 
 
+def a_new_session_can_ask(kind):
+    """In its first turn the list knows the session, but not its transcript."""
+
+    def check(rig):
+        helper = rig.agent("claude", f"first {kind} helper")
+        helper.on[QUESTION] = lambda turn: ANSWER
+        asker = rig.agent(kind, f"first {kind} asker", first=False)
+        asker.on["Ask the helper"] = asking(helper.address, QUESTION)
+        asker.say("Ask the helper")
+        asker.heard(f"done\n\n{ANSWER}")
+
+    return check
+
+
 def each_token_opens_its_own_part(rig):
     status, listed = rig.call("/api/a2a/agents", token="agent.token", headers={})
     assert status == 200 and "agents" in listed, listed
@@ -814,6 +828,7 @@ CASES = {
     "characters-claude": every_character_arrives("claude"),
     "characters-codex": every_character_arrives("codex"),
     "new-session": a_new_session_can_be_asked,
+    "first-claude": a_new_session_can_ask("claude"),
     "tokens": each_token_opens_its_own_part,
     "list": the_list_names_every_other_agent,
 }

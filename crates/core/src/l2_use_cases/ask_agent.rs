@@ -2,7 +2,8 @@
 //! the user.
 use super::{
     boundaries::{
-        Activity, AgentGateway, ClockGateway, ConversationGateway, Session, TerminalGateway,
+        Activity, AgentGateway, ClockGateway, ConversationGateway, Session, Standing,
+        TerminalGateway,
     },
     open_terminal::{known_agent, online, still_there},
     read_task::work_out,
@@ -232,15 +233,8 @@ where
 
     /// Who asks, what its client lets it do, and the step of the new message.
     async fn sender(&self, from: Address<'_>) -> Result<(Party, u8), Failure> {
-        let session = self.live(from).await?.ok_or_else(|| {
-            Failure::new(
-                Kind::Conflict,
-                "unknown_sender",
-                "The session that sends this message is not in the list of live sessions.",
-            )
-        })?;
+        let (session, standing) = self.standing(from).await?;
         let agent = known_agent(&session)?;
-        let standing = self.conversations.standing(&session).await?;
         if standing.step >= LAST_STEP {
             return Err(Failure::new(
                 Kind::Conflict,
@@ -255,6 +249,22 @@ where
         // A person can change the mode without a record, so the screen wins.
         let rights = agent.shown_rights(&view).unwrap_or(standing.rights);
         Ok((party(&session, agent, rights), standing.step + 1))
+    }
+
+    /// A session gets its transcript with its first message, and the list can be older. So a
+    /// sender without a transcript gets a second look.
+    async fn standing(
+        &self,
+        from: Address<'_>,
+    ) -> Result<(Session<Gateways::Row>, Standing), Failure> {
+        let session = self.live(from).await?.ok_or_else(no_sender)?;
+        if let Ok(standing) = self.conversations.standing(&session).await {
+            return Ok((session, standing));
+        }
+        let session = self.gateways.find_now(from.session, from.host).await?;
+        let session = session.ok_or_else(no_sender)?;
+        let standing = self.conversations.standing(&session).await?;
+        Ok((session, standing))
     }
 
     /// The list can be some seconds old, so a session that it does not have gets a second
@@ -366,6 +376,14 @@ fn reason<Gateways: TerminalGateway>(
         same_agent,
         opens_files,
     ))
+}
+
+fn no_sender() -> Failure {
+    Failure::new(
+        Kind::Conflict,
+        "unknown_sender",
+        "The session that sends this message is not in the list of live sessions.",
+    )
 }
 
 fn no_receiver() -> Failure {
