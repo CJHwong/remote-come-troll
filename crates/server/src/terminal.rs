@@ -336,11 +336,25 @@ fn destination<'a>(config: &'a Config, session: &Session) -> Result<(Host, &'a s
 }
 
 async fn capture(host: &Host, binary: &str, pane: &str, ansi: bool) -> Result<String, ApiError> {
-    let mut args = vec!["capture-pane", "-p"];
-    if ansi {
-        args.push("-e");
+    // The name becomes part of a tmux command below, so it must be nothing but a pane ID.
+    let digits = pane.strip_prefix('%').unwrap_or_default();
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(stale("the tmux pane has no valid ID"));
     }
-    args.extend(["-t", pane, "-S", if ansi { "-40" } else { "-35" }]);
+    // A full-screen program draws on the alternate screen, which has no history. tmux
+    // would put the older shell output above it, so ask for history only without one.
+    // tmux decides within one call, so the program cannot change screens in between.
+    let screen = format!("capture-pane -p {} -t {pane}", if ansi { "-e" } else { "" });
+    let history = format!("{screen} -S {}", if ansi { "-40" } else { "-35" });
+    let args = [
+        "if-shell",
+        "-F",
+        "-t",
+        pane,
+        "#{alternate_on}",
+        &screen,
+        &history,
+    ];
     tmux(host, binary, &args, None).await.map_err(tmux_error)
 }
 
@@ -1485,6 +1499,33 @@ mod tests {
             delivered,
             "the terminal program must receive the exact text"
         );
+        // A full-screen program hides the shell output before it. A plain program keeps it.
+        let full = "echo OLD-SHELL; seq 60; printf '\\033[?1049h\\033[HFULL-SCREEN'; cat";
+        let plain = "echo OLD-SHELL; seq 40; echo PLAIN; cat";
+        for (program, ready, history) in [(full, "FULL-SCREEN", false), (plain, "PLAIN", true)] {
+            let args = [
+                "new-window",
+                "-dP",
+                "-F",
+                "#{pane_id}",
+                "-t",
+                "probe",
+                program,
+            ];
+            let pane = tmux(&host, binary, &args, None).await.unwrap();
+            let mut screen = String::new();
+            for _ in 0..80 {
+                screen = capture(&host, binary, pane.trim(), true).await.unwrap();
+                if screen.contains(ready) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            assert!(screen.contains(ready), "{screen}");
+            assert_eq!(screen.contains("\n12\n"), history, "{screen}");
+        }
+        let injected = capture(&host, binary, "%0 ; kill-server", true).await;
+        assert_eq!(injected.unwrap_err().code, "stale");
         // A program in raw mode can distinguish typed bytes, a bracketed paste and Ctrl+C.
         let record = server.root.join("input-bytes");
         let cmd = format!(
