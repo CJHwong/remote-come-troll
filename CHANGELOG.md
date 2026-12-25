@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- In the phone app, the color sheet, the tool panels and the file reader keep their space above
+  the system bar.
+- In the phone app, the title of the session list no longer has an empty strip above it.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added

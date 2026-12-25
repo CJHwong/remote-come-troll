@@ -225,6 +225,34 @@ async (page) => {
     await close();
   }
 
+  async function enterApp(tab) {
+    await tab.goto("ORIGIN/?view=phone");
+    await tab.locator('.thread[aria-current="true"]').waitFor({ state: "attached" });
+    await tab.locator(".chat .turn").first().waitFor();
+    await tab.waitForTimeout(400);
+  }
+
+  // Android draws its bar over the page. The space under the last button starts above the bar.
+  async function checkSystemBar() {
+    const { tab, close } = await open(PHONE, true);
+    const phone = await tab.context().newCDPSession(tab);
+    await phone.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 37, bottom: 48 } });
+    await showList(tab);
+    // The app keeps its page below the status bar. A browser leaves that to the page.
+    const band = () => tab.locator(".brand").evaluate((name) => name.offsetHeight);
+    expect((await band()) === 137, `the title is ${await band()} px high in a browser`);
+    await enterApp(tab);
+    expect((await band()) === 100, `the title is ${await band()} px high in the app`);
+    await showList(tab);
+    await tab.locator(".side-foot .settings-btn").click();
+    const spare = await tab.locator("#settings-done").evaluate((done) => innerHeight - 48 - done.getBoundingClientRect().bottom);
+    expect(Math.abs(spare - 20) <= 1, `${spare} px are left between Done and the system bar`);
+    const ends = await tab.evaluate(() => ["#files-dialog .panel-content", ".file-screen", "#file-prose"]
+      .map((place) => parseFloat(getComputedStyle(document.querySelector(place)).paddingBottom)));
+    expect(ends.every((space) => space >= 48 + 16), `a text ends at the system bar: ${ends}`);
+    await close();
+  }
+
   // The narrowest phone still shows the name beside the troll, on one line.
   async function checkBrand() {
     const { tab, close } = await open({ width: 320, height: 700 }, true);
@@ -822,7 +850,7 @@ async (page) => {
     await checkList();
     await checkAnswers();
     await checkKeys();
-    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename(), checkBrand()]);
+    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename(), checkBrand(), checkSystemBar()]);
     return "";
   }
 

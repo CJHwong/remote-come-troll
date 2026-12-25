@@ -116,6 +116,9 @@
 
 /* Moss ground, green accents from the app icon, and light surfaces only where you read closely or type. */
 :root {
+  --edge-top: env(safe-area-inset-top, 0px);
+  --edge-left: env(safe-area-inset-left, 0px);
+  --edge-right: env(safe-area-inset-right, 0px);
   --bg: #ecede5;
   --side: #dce0d3;
   --side-current: #f3f4ee;
@@ -242,6 +245,14 @@
   --cast: rgb(0 0 0 / 60%);
   color-scheme: dark;
   }
+}
+
+/* The phone app keeps the page clear of these edges itself, but Android still reports them.
+   Only the bottom belongs to the page. */
+:root.phone-app {
+  --edge-top: 0px;
+  --edge-left: 0px;
+  --edge-right: 0px;
 }
 
 :root[data-theme="dark"] {
@@ -421,7 +432,7 @@ body::-webkit-scrollbar,
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  padding-left: env(safe-area-inset-left, 0px);
+  padding-left: var(--edge-left);
 }
 
 .brand {
@@ -1108,7 +1119,7 @@ body::-webkit-scrollbar,
   gap: 10px;
   min-width: 0;
   min-height: var(--bar);
-  padding: 7px max(var(--main-gutter), env(safe-area-inset-right, 0px)) 7px max(var(--main-gutter), env(safe-area-inset-left, 0px));
+  padding: 7px max(var(--main-gutter), var(--edge-right)) 7px max(var(--main-gutter), var(--edge-left));
   border-bottom: 1px solid var(--line);
 }
 
@@ -1532,13 +1543,13 @@ body::-webkit-scrollbar,
   transition: opacity 0.12s ease;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 26px max(var(--main-gutter), env(safe-area-inset-right, 0px)) 10px max(var(--main-gutter), env(safe-area-inset-left, 0px));
+  padding: 26px max(var(--main-gutter), var(--edge-right)) 10px max(var(--main-gutter), var(--edge-left));
 }
 
 .msg-rail {
   position: absolute;
   top: 16px;
-  right: max(4px, env(safe-area-inset-right, 0px));
+  right: max(4px, var(--edge-right));
   bottom: 16px;
   z-index: 4;
   width: 26px;
@@ -2679,7 +2690,7 @@ a:active {
 /* Composer */
 
 .composer-wrap {
-  padding: 10px max(var(--main-gutter), env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) max(var(--main-gutter), env(safe-area-inset-left, 0px));
+  padding: 10px max(var(--main-gutter), var(--edge-right)) calc(16px + env(safe-area-inset-bottom, 0px)) max(var(--main-gutter), var(--edge-left));
 }
 
 .composer {
@@ -2802,7 +2813,7 @@ a:active {
   max-width: none;
   max-height: none;
   margin: 0;
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  padding: var(--edge-top) var(--edge-right) env(safe-area-inset-bottom, 0px) var(--edge-left);
   border: none;
   color: white;
   background: transparent;
@@ -3048,7 +3059,7 @@ a:active {
 
   .brand {
     align-items: flex-end;
-    height: calc(100px + env(safe-area-inset-top, 0px));
+    height: calc(100px + var(--edge-top));
     padding: 0 18px 16px;
     border-bottom: 2px solid var(--outline);
   }
@@ -3184,7 +3195,7 @@ a:active {
 
 @media (max-width: 599px) and (max-height: 520px) {
   .brand {
-    height: calc(76px + env(safe-area-inset-top, 0px));
+    height: calc(76px + var(--edge-top));
     padding-bottom: 8px;
   }
 
@@ -3365,7 +3376,7 @@ a:active {
 }
 
 #tools-popover {
-  inset: auto max(12px, env(safe-area-inset-right)) auto auto;
+  inset: auto max(12px, var(--edge-right)) auto auto;
   margin: 0;
   min-width: 10rem;
   padding: 4px;
@@ -3541,7 +3552,7 @@ a:active {
   z-index: 40;
   display: grid;
   place-items: center;
-  padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  padding: max(16px, var(--edge-top)) max(16px, var(--edge-right)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, var(--edge-left));
 }
 
 .dialog-overlay {
@@ -3611,7 +3622,7 @@ a:active {
 #terminal-entry {
   background: var(--surface);
   /* The focus ring reaches 4px outside the field, and it must touch nothing. */
-  padding: 12px max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+  padding: 12px max(16px, var(--edge-right)) 0 max(16px, var(--edge-left));
 }
 
 /* The field and the keys are one block, so no line runs between them. */
@@ -3680,7 +3691,7 @@ a:active {
   flex: none;
   align-items: center;
   gap: 6px;
-  padding: 6px max(var(--panel-gutter), env(safe-area-inset-right, 0px)) 6px max(var(--panel-gutter), env(safe-area-inset-left, 0px));
+  padding: 6px max(var(--panel-gutter), var(--edge-right)) 6px max(var(--panel-gutter), var(--edge-left));
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
   scrollbar-width: none;
@@ -3739,7 +3750,7 @@ a:active {
 
   #terminal-entry,
   .screen-foot {
-    padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+    padding-inline: max(12px, var(--edge-left)) max(12px, var(--edge-right));
   }
 
   /* The eight keys share one row, and each stays wide enough for a finger. */
@@ -3830,7 +3841,7 @@ a:active {
     width: 100%;
     max-width: none;
     margin: auto 0 0;
-    padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
     border-width: 2px 0 0;
     border-radius: 16px 16px 0 0;
   }
@@ -4369,8 +4380,8 @@ a:active {
   flex: none;
   gap: 4px;
   border-bottom: 1px solid var(--line);
-  --start: max(var(--panel-gutter), env(safe-area-inset-left));
-  --end: max(var(--panel-gutter), env(safe-area-inset-right));
+  --start: max(var(--panel-gutter), var(--edge-left));
+  --end: max(var(--panel-gutter), var(--edge-right));
   position: relative;
   padding: 0 var(--end) 0 var(--start);
 }
@@ -4416,7 +4427,7 @@ a:active {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 12px 16px max(16px, env(safe-area-inset-bottom));
+  padding: 12px 16px calc(16px + env(safe-area-inset-bottom, 0px));
 }
 
 .session-tool .screen {
@@ -4475,7 +4486,7 @@ a:active {
 .file-screen {
   min-height: 100%;
   margin: 0;
-  padding: 14px 16px max(24px, env(safe-area-inset-bottom, 0px));
+  padding: 14px 16px calc(24px + env(safe-area-inset-bottom, 0px));
   color: var(--ink);
   font: 14px/1.65 var(--font-mono);
   white-space: pre-wrap;
@@ -4510,7 +4521,7 @@ a:active {
 }
 
 .file-prose {
-  padding: 18px max(var(--panel-gutter), env(safe-area-inset-right, 0px)) max(28px, env(safe-area-inset-bottom, 0px)) max(var(--panel-gutter), env(safe-area-inset-left, 0px));
+  padding: 18px max(var(--panel-gutter), var(--edge-right)) calc(28px + env(safe-area-inset-bottom, 0px)) max(var(--panel-gutter), var(--edge-left));
 }
 
 .file-prose img {
@@ -4710,8 +4721,8 @@ a:active {
 
   .file-head {
     --icon-inset: 14px;
-    min-height: calc(var(--bar) + env(safe-area-inset-top, 0px));
-    padding: max(7px, env(safe-area-inset-top, 0px)) max(var(--panel-gutter), env(safe-area-inset-right, 0px)) 7px max(var(--panel-gutter), env(safe-area-inset-left, 0px));
+    min-height: calc(var(--bar) + var(--edge-top));
+    padding: max(7px, var(--edge-top)) max(var(--panel-gutter), var(--edge-right)) 7px max(var(--panel-gutter), var(--edge-left));
   }
 
   /* The phone app positions its WebView below the system status bar. */
