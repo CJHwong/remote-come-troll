@@ -170,8 +170,10 @@ const agentMark = (name) => {
 };
 
 /** The same rules as plain() in envelope.rs, so a listed name equals the name in a message. */
-const nameInMessage = (title) =>
-  [...String(title || "").replace(/[\p{Cc}\s"()[\]]+/gu, " ").trim()].slice(0, 60).join("").trimEnd() || "no name";
+const nameInMessage = (title) => {
+  const readable = String(title || "").replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+  return [...readable.replace(/[\p{Cc}\s"()[\]]+/gu, " ").trim()].slice(0, 60).join("").trimEnd() || "no name";
+};
 
 /** The session that wrote the message. The message has no id of it, so only one clear match counts. */
 function senderOf({ title, agent, host }) {
@@ -1776,6 +1778,13 @@ const question = questionPanel($("#question"), {
   },
 });
 
+/** The server writes its reasons for the agent that asked. These are the ones that you can solve here. */
+const HELD_PROBLEMS = {
+  busy: "This session works on something else. Try again when it is done.",
+  waiting: "This session waits for your answer first.",
+  draft: "This session has text in its input box, or it shows a menu. Look at its terminal first.",
+};
+
 const held = heldPanel($("#held"), {
   agentName: (session) => runtimeLabel(session.runtime),
   offline: () => terminalOffline,
@@ -1794,7 +1803,7 @@ const held = heldPanel($("#held"), {
     const lost = "The server did not answer. Look at the conversation before you try again.";
     try {
       const { response, reply } = await sessionRequest({ id, host }, "held", { task, action }, 45000);
-      return response.ok ? "" : reply?.error || lost;
+      return response.ok ? "" : HELD_PROBLEMS[reply?.code] || reply?.error || lost;
     } catch {
       return lost;
     }
