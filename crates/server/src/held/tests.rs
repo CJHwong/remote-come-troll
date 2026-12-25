@@ -49,3 +49,23 @@ fn a_released_message_that_did_not_arrive_is_an_error_for_the_page() {
     );
     assert_eq!(arrived(task(Progress::Sent)), Ok(()));
 }
+
+#[test]
+fn only_a_row_with_held_messages_gets_their_number() {
+    let place = |host: &str, id: &str| (host.to_owned(), id.to_owned());
+    let held = [
+        place("Local", "s-22"),
+        place("lab", "s-22"),
+        place("Local", "s-22"),
+        place("Local", "gone"),
+    ];
+    let row = |host: &str, id: &str| json!({"host":host,"id":id});
+    let mut rows = [
+        row("Local", "s-22"),
+        row("lab", "s-22"),
+        row("Local", "s-11"),
+    ];
+    mark(&held, &mut rows);
+    let numbers = rows.each_ref().map(|row| row.get("held").cloned());
+    assert_eq!(numbers, [Some(json!(2)), Some(json!(1)), None]);
+}

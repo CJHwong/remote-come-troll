@@ -351,3 +351,73 @@ async fn a_waiting_send_ends_in_time_with_the_newest_known_task() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_paired_phone_may_decide_and_a_wrong_decision_has_its_code() {
+    let entry = entry(true).await;
+    let trust = &entry.app.trust;
+    let phone = {
+        let mut next = trust.snapshot();
+        let token = next.grant(&"d".repeat(64));
+        trust.commit(next).unwrap();
+        format!("Bearer {token}")
+    };
+    let headers = [
+        ("authorization", phone.as_str()),
+        ("origin", "http://127.0.0.1:8788"),
+        ("content-type", "application/json"),
+    ];
+    let path = "/api/sessions/s-22/held";
+    let list = format!("{path}?host=Local");
+    let answer = entry.call("GET", &list, &headers, "").await;
+    assert_eq!(answer, (200, json!({"held":[]})));
+    let task = "3f9a1c20";
+    for (body, status, code) in [
+        (
+            json!({"task":task,"action":"release","expectedHost":"Local"}),
+            404,
+            "not_found",
+        ),
+        (
+            json!({"task":task,"action":"drop","expectedHost":"Local"}),
+            404,
+            "not_found",
+        ),
+        (
+            json!({"task":task,"action":"keep","expectedHost":"Local"}),
+            400,
+            "action",
+        ),
+        (
+            json!({"task":"other","action":"drop","expectedHost":"Local"}),
+            400,
+            "task",
+        ),
+        (json!({"task":task,"action":"drop"}), 400, "host"),
+    ] {
+        let answer = entry.call("POST", path, &headers, &body.to_string()).await;
+        assert_eq!(
+            (answer.0, &answer.1["code"]),
+            (status, &json!(code)),
+            "{body}"
+        );
+    }
+    let log = entry.audit();
+    assert!(log.contains("agents.release#") && log.contains("agents.drop#"));
+    assert!(log.contains("device:dddddddddddd"), "{log}");
+}
+
+/// Every check of the entry passes, and the use case then refuses the sender.
+#[tokio::test]
+async fn a_refused_ask_reaches_the_client_and_the_log_without_its_text() {
+    let entry = entry(true).await;
+    let path = "/api/a2a/Local/s-22/message:send";
+    let (status, body) = entry.ask("POST", path, &send_body(json!({}))).await;
+    assert_eq!((status, reason(&body)), (409, "UNKNOWN_SENDER"));
+    let log = entry.audit();
+    let detail = "code=unknown_sender from=s-11 to=Local/s-22";
+    assert!(
+        log.contains(detail) && !log.contains("secret words"),
+        "{log}"
+    );
+}

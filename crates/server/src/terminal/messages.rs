@@ -152,8 +152,7 @@ pub async fn release(app: &Arc<App>, who: Context, to: Place, id: TaskId) -> Res
 }
 
 pub fn discard(app: &App, who: Context, to: &Place, id: &TaskId) -> Result<Task, Failure> {
-    let runtime = app.runtime.borrow().clone();
-    let result = drop_task(&gateways(&runtime), &app.tasks, to.address(), id);
+    let result = drop_task(&app.tasks, to.address(), id);
     record(app, who, "agents.drop", to, id, &result);
     result
 }

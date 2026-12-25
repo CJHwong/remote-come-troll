@@ -21,10 +21,12 @@ use std::{collections::HashMap, sync::Arc};
 
 /// Write the number of held messages into the rows of their receivers.
 pub fn count(app: &App, rows: &mut [Value]) {
-    if app.agent_messages().is_err() {
-        return;
+    if app.agent_messages().is_ok() {
+        mark(&app.tasks.held(), rows);
     }
-    let held = app.tasks.held();
+}
+
+fn mark(held: &[(String, String)], rows: &mut [Value]) {
     for row in rows {
         let here = |place: &&(String, String)| row["host"] == place.0 && row["id"] == place.1;
         let number = held.iter().filter(here).count();
