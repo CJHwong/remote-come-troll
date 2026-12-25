@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
 ### Added
 
 - **Preview** and **Raw** in the file reader. A Markdown file and an SVG open as a page or a
