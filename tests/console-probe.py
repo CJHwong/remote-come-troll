@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the session list, the question panel and the page layout in a browser.
+"""Check the session list, the question panel, messages between agents and the page layout.
 
 Run after `cargo build --bin rc-troll`:
 
@@ -245,7 +245,7 @@ def check(binary, root):
         )
         token = shared.wait_for_token(home)
         shared.wait_for_listener(port)
-        for part in ("behaviour", "files", "looks"):
+        for part in ("behaviour", "messages", "files", "looks"):
             drive(root, f"http://127.0.0.1:{port}", token, part)
     finally:
         if server:

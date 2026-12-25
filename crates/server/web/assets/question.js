@@ -17,12 +17,12 @@ const UNCERTAIN = "The answer may be incomplete. Check the terminal before you c
 const CHECK = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10.5l3.6 3.6 7.4-8"/></svg>';
 const CARET = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.5l5 5 5-5"/></svg>';
 
-function el(tag, props = {}, ...children) {
+export function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
   node.append(...children.filter(Boolean));
   return node;
 }
-const button = (className, onclick, ...children) => el("button", { type: "button", className, onclick }, ...children);
+export const button = (className, onclick, ...children) => el("button", { type: "button", className, onclick }, ...children);
 const given = (answer) => answer.picked.size > 0 || Boolean(answer.other.trim());
 
 /** A heading shows the words, not the Markdown around them. */
@@ -33,7 +33,8 @@ function words(question, answer) {
   return [...picked, answer.other.trim()].filter(Boolean).join(", ");
 }
 
-/** The panel is a sheet. It follows the finger, then settles open or folded. */
+/** The panel is a sheet. It follows the finger, then settles open or folded. `settle` also gets
+    how far down it ends. */
 function sheet(root, dock, head, settle) {
   const body = () => [...dock.children].filter((part) => part !== head);
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -77,7 +78,7 @@ function sheet(root, dock, head, settle) {
       stop();
       clear();
     };
-    settle(fold);
+    settle(fold, end);
   }
   function grab() {
     const folded = dock.classList.contains("folded");
@@ -122,6 +123,26 @@ function sheet(root, dock, head, settle) {
     }
     dragged = false;
   };
+}
+
+/** It folds to one line, so the reply above it can be read on a small screen. */
+export function foldingDock(root, { title, label, content, foot }, folded, settled) {
+  // A new view can arrive while the old one still slides.
+  for (const slide of root.getAnimations()) slide.cancel();
+  root.style.translate = "";
+  const head = button("dock-head", null, el("span", { textContent: title }));
+  head.insertAdjacentHTML("beforeend", CARET);
+  const body = el("div", { className: "dock-body" }, ...content);
+  const dock = el("section", { className: "dock", ariaLabel: label }, head, body, foot);
+  const settle = (value, down = 0) => {
+    root.classList.toggle("folded", value);
+    head.ariaExpanded = String(!value);
+    settled(value, down);
+  };
+  dock.classList.toggle("folded", folded);
+  settle(folded);
+  sheet(root, dock, head, settle);
+  return dock;
 }
 
 /** `api` holds readScreen, sendKey, sendAnswer, screenHtml, openTerminal, offline, report, newId and agentName. */
@@ -204,31 +225,13 @@ export function questionPanel(root, api) {
     if (now === "keys") void read();
   }
 
-  /** It folds to one line, so the reply above it can be read on a small screen. */
   function frame({ title, content, foot }) {
-    // A new view can arrive while the old one still slides.
-    for (const slide of root.getAnimations()) slide.cancel();
-    root.style.translate = "";
-    const head = button("dock-head", null, el("span", { textContent: plain(title) }));
-    head.insertAdjacentHTML("beforeend", CARET);
-    const dock = el(
-      "section",
-      { className: "dock", ariaLabel: `${api.agentName(session)} needs you` },
-      head,
-      el("div", { className: "dock-body" }, ...content),
-      foot,
-    );
     const id = sessionId();
-    const settle = (value) => {
+    const parts = { title: plain(title), label: `${api.agentName(session)} needs you`, content, foot };
+    return foldingDock(root, parts, folded.has(id), (value) => {
       folded[value ? "add" : "delete"](id);
-      root.classList.toggle("folded", value);
-      head.ariaExpanded = String(!value);
       if (!value && screen) void read();
-    };
-    dock.classList.toggle("folded", folded.has(id));
-    settle(folded.has(id));
-    sheet(root, dock, head, settle);
-    return dock;
+    });
   }
 
   const problem = (text) => text && el("p", { className: "dock-problem", role: "alert", textContent: text });
