@@ -7,7 +7,7 @@ use crate::{
     },
 };
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 const FREE: &str = "mode full\n> ";
 const TO: Address<'static> = Address {
@@ -304,6 +304,15 @@ fn a_session_that_the_list_does_not_have_yet_is_found() {
         ..free()
     });
     assert_eq!(pair.ask("Which port?", 1).unwrap().state, State::Sent);
+}
+
+/// The list has its row from before the message, when there was no transcript.
+#[test]
+fn a_session_can_ask_in_its_first_turn() {
+    let pair = pair(free());
+    pair.transcripts.late.store(true, Ordering::Relaxed);
+    assert_eq!(pair.ask("Which port?", 1).unwrap().state, State::Sent);
+    assert_eq!(pair.console.steps()[..3], ["find", "find now", "view %9"]);
 }
 
 /// "No live session has this address" would be a false answer.
