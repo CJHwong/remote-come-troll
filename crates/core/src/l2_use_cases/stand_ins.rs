@@ -1,13 +1,15 @@
 //! A console with one session on a scripted terminal, and a log of what was done to it.
 use super::boundaries::{
-    AgentGateway, Answering, ClockGateway, QuestionGateway, Readiness, Session, SessionGateway,
-    TerminalGateway,
+    Activity, AgentGateway, Answering, ClockGateway, QuestionGateway, Readiness, Session,
+    SessionGateway, TerminalGateway,
 };
 use crate::l1_entities::{
     dialog::{Dialog, Row},
     failure::{Failure, Kind},
+    input_box::{Draft, View},
     message::Input,
     question::{Choice, Open, Question},
+    rights::Rights,
     safety::Safety,
 };
 use std::{
@@ -79,6 +81,21 @@ impl AgentGateway for Robot {
     }
     fn readiness(&self) -> Readiness {
         self.readiness
+    }
+    /// The last row is the input box: `> ` and the draft.
+    fn draft(&self, view: &View) -> Draft {
+        match view.rows.last().and_then(|row| row.strip_prefix("> ")) {
+            Some("") => Draft::Empty,
+            Some(_) => Draft::Text,
+            None => Draft::Unreadable,
+        }
+    }
+    fn shown_rights(&self, view: &View) -> Option<Rights> {
+        let mode = view.rows.iter().find_map(|row| row.strip_prefix("mode "))?;
+        Some(match mode {
+            "full" => Rights::Full,
+            other => Rights::Limited(other.into()),
+        })
     }
 }
 
@@ -199,9 +216,13 @@ fn gone() -> Failure {
 
 impl SessionGateway for Console {
     type Row = ();
-    async fn find(&self, _id: &str, _host: Option<&str>) -> Result<Session<()>, Failure> {
+    async fn find(&self, id: &str, _host: Option<&str>) -> Result<Session<()>, Failure> {
         self.note("find");
         Ok(Session {
+            id: id.into(),
+            title: "Fix login".into(),
+            folder: "/work".into(),
+            activity: Activity::Idle,
             host: self.host.into(),
             pane: self.pane.into(),
             offline: self.offline,
@@ -209,6 +230,12 @@ impl SessionGateway for Console {
             agent: self.agent.map(|agent| agent as &dyn AgentGateway),
             row: (),
         })
+    }
+    async fn find_now(&self, id: &str, host: &str) -> Result<Session<()>, Failure> {
+        self.find(id, Some(host)).await
+    }
+    async fn list(&self) -> Vec<Session<()>> {
+        self.find("s1", None).await.into_iter().collect()
     }
     async fn confirms_thread(&self, _session: &Session<()>) -> bool {
         self.note("thread");
@@ -249,6 +276,14 @@ impl TerminalGateway for Console {
     async fn verified_look(&self, terminal: &()) -> Result<String, Failure> {
         self.verify_owner(terminal).await?;
         self.look(terminal).await
+    }
+    async fn view(&self, terminal: &()) -> Result<View, Failure> {
+        let screen = self.look(terminal).await?;
+        Ok(View {
+            rows: screen.lines().map(String::from).collect(),
+            cursor: (0, 0),
+            scrolled: false,
+        })
     }
     async fn write(&self, _terminal: &(), text: &str, input: Input) -> Result<(), Failure> {
         let kind = match input {

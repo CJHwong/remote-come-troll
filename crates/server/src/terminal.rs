@@ -10,6 +10,7 @@ use crate::{
 use rc_troll_core::{
     l1_entities::{
         failure::{Failure, Kind},
+        input_box::View,
         message::{Input, valid_input},
         safety::Safety,
     },
@@ -300,12 +301,17 @@ fn destination<'a>(config: &'a Config, session: &Session) -> Result<(Host, &'a s
     Ok((Host::remote(&remote.name, &remote.ssh), &remote.tmux_bin))
 }
 
-async fn capture(host: &Host, binary: &str, pane: &str, ansi: bool) -> Result<String, Failure> {
-    // The name becomes part of a tmux command below, so it must be nothing but a pane ID.
+/// The name becomes part of a tmux command, so it must be nothing but a pane ID.
+fn check_pane(pane: &str) -> Result<(), Failure> {
     let digits = pane.strip_prefix('%').unwrap_or_default();
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(Failure::stale("the tmux pane has no valid ID"));
     }
+    Ok(())
+}
+
+async fn capture(host: &Host, binary: &str, pane: &str, ansi: bool) -> Result<String, Failure> {
+    check_pane(pane)?;
     // A full-screen program draws on the alternate screen, which has no history. tmux
     // would put the older shell output above it, so ask for history only without one.
     // tmux decides within one call, so the program cannot change screens in between.
@@ -321,6 +327,39 @@ async fn capture(host: &Host, binary: &str, pane: &str, ansi: bool) -> Result<St
         &history,
     ];
     tmux(host, binary, &args, None).await.map_err(tmux_error)
+}
+
+/// The visible rows and the cursor. One tmux call gives both, so they fit together.
+async fn view(host: &Host, binary: &str, pane: &str) -> Result<View, Failure> {
+    check_pane(pane)?;
+    let place = "#{cursor_x} #{cursor_y} #{pane_in_mode}";
+    let args = [
+        "display-message",
+        "-p",
+        "-t",
+        pane,
+        place,
+        ";",
+        "capture-pane",
+        "-p",
+        "-e",
+        "-N",
+        "-t",
+        pane,
+    ];
+    let answer = tmux(host, binary, &args, None).await.map_err(tmux_error)?;
+    let shown = answer.split_once('\n').and_then(|(place, screen)| {
+        let numbers: Vec<usize> = place.split(' ').flat_map(str::parse).collect();
+        let [column, row, scrolled] = numbers[..] else {
+            return None;
+        };
+        Some(View {
+            rows: screen.lines().map(String::from).collect(),
+            cursor: (column, row),
+            scrolled: scrolled != 0,
+        })
+    });
+    shown.ok_or_else(|| tmux_error("tmux named no cursor"))
 }
 
 type PaneLocks = std::sync::Mutex<HashMap<(String, String), Weak<AsyncMutex<()>>>>;

@@ -1,5 +1,5 @@
 use super::{Session, SessionGateway};
-use crate::l1_entities::{failure::Failure, message::Input};
+use crate::l1_entities::{failure::Failure, input_box::View, message::Input};
 
 pub trait TerminalGateway: SessionGateway {
     /// One pane on one machine, and the agent that must own it.
@@ -32,6 +32,10 @@ pub trait TerminalGateway: SessionGateway {
         &self,
         terminal: &Self::Terminal,
     ) -> impl Future<Output = Result<String, Failure>> + Send;
+    /// The rows with their color codes and the cursor, all from one moment. It checks no
+    /// owner.
+    fn view(&self, terminal: &Self::Terminal)
+    -> impl Future<Output = Result<View, Failure>> + Send;
     /// Put text in the pane. The failure is `unconfirmed` when the text may be there.
     fn write(
         &self,
