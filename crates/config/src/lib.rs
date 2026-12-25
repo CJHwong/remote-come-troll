@@ -66,8 +66,16 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub connect: ConnectConfig,
     pub safety: SafetyConfig,
+    pub agent_messages: AgentMessagesConfig,
     pub usage: UsageConfig,
     pub remote: Vec<RemoteConfig>,
+}
+/// Whether an agent may send a message to another one. It is off until the owner asks,
+/// because the receiver acts on the message.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentMessagesConfig {
+    pub enabled: bool,
 }
 /// The plan meters this Mac reads, and the ssh machines whose own meters the
 /// web console shows. Both are empty by default: a probe starts a tool, and two
@@ -234,6 +242,7 @@ impl Default for Config {
             agents: AgentsConfig::default(),
             connect: ConnectConfig::default(),
             safety: SafetyConfig::default(),
+            agent_messages: AgentMessagesConfig::default(),
             usage: UsageConfig::default(),
             remote: Vec::new(),
         }
