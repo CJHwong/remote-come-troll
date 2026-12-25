@@ -8,6 +8,8 @@ use rc_troll_core::{
     l1_entities::{
         dialog::Dialog,
         failure::{Failure, Kind},
+        input_box::{Draft, View},
+        rights::Rights,
     },
     l2_use_cases::boundaries::{AgentGateway, Answering, Readiness},
 };
@@ -116,6 +118,12 @@ impl AgentGateway for Codex {
     }
     fn readiness(&self) -> Readiness {
         Readiness::ConfirmedThread
+    }
+    fn draft(&self, _view: &View) -> Draft {
+        Draft::Unreadable
+    }
+    fn shown_rights(&self, _view: &View) -> Option<Rights> {
+        None
     }
 }
 

@@ -1,9 +1,10 @@
 //! What the use cases ask of tmux, discovery and the transcripts.
 use super::*;
 use rc_troll_core::{
-    l1_entities::question::Open,
+    l1_entities::{envelope::TaskId, input_box::View, question::Open},
     l2_use_cases::boundaries::{
-        AgentGateway, ClockGateway, QuestionGateway, Session as Live, SessionGateway,
+        Activity, AgentGateway, ClockGateway, ConversationGateway, QuestionGateway, Seen,
+        Session as Live, SessionGateway, Standing,
     },
 };
 use std::time::{Duration, Instant};
@@ -43,29 +44,56 @@ fn is_uuid(id: &str) -> bool {
         })
 }
 
+fn activity(row: &Session) -> Activity {
+    match row.status.as_str() {
+        "idle" => Activity::Idle,
+        "busy" => Activity::Busy,
+        "needs_you" => Activity::Waiting,
+        _ => Activity::Unknown,
+    }
+}
+
+fn live(row: Session) -> Live<Session> {
+    Live {
+        id: row.session_id.clone(),
+        title: row.title.clone(),
+        folder: row.cwd.clone(),
+        activity: activity(&row),
+        host: row.host.clone(),
+        pane: row.pane_id.clone(),
+        offline: row.connection == "offline",
+        needs_input: row.needs_input,
+        agent: rc_troll_agents::find(&row.runtime).map(|agent| agent as &dyn AgentGateway),
+        row,
+    }
+}
+
+fn found(lookup: Lookup) -> Result<Live<Session>, Failure> {
+    match lookup {
+        Lookup::Found(session) => Ok(live(*session)),
+        Lookup::Ambiguous => Err(Failure::new(
+            Kind::Conflict,
+            "host",
+            "Two machines have this session. Open it from the session list again.",
+        )),
+        Lookup::Missing => Err(Failure::stale("this session is no longer live")),
+    }
+}
+
 impl SessionGateway for Gateways<'_> {
     type Row = Session;
 
     async fn find(&self, id: &str, host: Option<&str>) -> Result<Live<Session>, Failure> {
-        let row = match self.discovery.lookup(id, host, false).await {
-            Lookup::Found(session) => *session,
-            Lookup::Ambiguous => {
-                return Err(Failure::new(
-                    Kind::Conflict,
-                    "host",
-                    "Two machines have this session. Open it from the session list again.",
-                ));
-            }
-            Lookup::Missing => return Err(Failure::stale("this session is no longer live")),
-        };
-        Ok(Live {
-            host: row.host.clone(),
-            pane: row.pane_id.clone(),
-            offline: row.connection == "offline",
-            needs_input: row.needs_input,
-            agent: rc_troll_agents::find(&row.runtime).map(|agent| agent as &dyn AgentGateway),
-            row,
-        })
+        found(self.discovery.lookup(id, host, false).await)
+    }
+
+    async fn find_now(&self, id: &str, host: &str) -> Result<Live<Session>, Failure> {
+        found(self.discovery.lookup(id, Some(host), true).await)
+    }
+
+    async fn list(&self) -> Vec<Live<Session>> {
+        let rows = self.discovery.console_view().await;
+        rows.into_iter().map(live).collect()
     }
 
     async fn confirms_thread(&self, session: &Live<Session>) -> bool {
@@ -107,6 +135,9 @@ impl<'a> TerminalGateway for Gateways<'a> {
         let (owner, screen) = tokio::join!(self.verify_owner(terminal), self.look(terminal));
         owner?;
         screen
+    }
+    async fn view(&self, terminal: &Terminal<'a>) -> Result<View, Failure> {
+        view(&terminal.host, terminal.binary, terminal.pane()).await
     }
     async fn write(
         &self,
@@ -156,5 +187,22 @@ impl ClockGateway for Gateways<'_> {
 impl QuestionGateway<Session> for Store {
     async fn question(&self, session: &Live<Session>) -> Result<Option<Open>, Failure> {
         Store::question(self, &session.row).await
+    }
+}
+
+impl ConversationGateway<Session> for Store {
+    async fn standing(&self, session: &Live<Session>) -> Result<Standing, Failure> {
+        self.turns(&session.row, |turns, _| Standing {
+            step: turns.step(),
+            rights: turns.rights.clone(),
+        })
+        .await
+    }
+    async fn seen(&self, session: &Live<Session>, task: &TaskId) -> Result<Seen, Failure> {
+        self.turns(&session.row, |turns, quiet| Seen {
+            course: turns.find(task).cloned(),
+            quiet,
+        })
+        .await
     }
 }

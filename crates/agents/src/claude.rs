@@ -6,7 +6,12 @@ use crate::{
     tools,
 };
 use rc_troll_core::{
-    l1_entities::{dialog::Dialog, failure::Failure},
+    l1_entities::{
+        dialog::Dialog,
+        failure::Failure,
+        input_box::{Draft, View},
+        rights::Rights,
+    },
     l2_use_cases::boundaries::{AgentGateway, Answering, Readiness},
 };
 use serde_json::{Value, json};
@@ -67,6 +72,12 @@ impl AgentGateway for Claude {
     }
     fn readiness(&self) -> Readiness {
         Readiness::LiveStatus
+    }
+    fn draft(&self, _view: &View) -> Draft {
+        Draft::Unreadable
+    }
+    fn shown_rights(&self, _view: &View) -> Option<Rights> {
+        None
     }
 }
 

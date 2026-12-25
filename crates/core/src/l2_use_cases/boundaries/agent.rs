@@ -1,4 +1,9 @@
-use crate::l1_entities::{dialog::Dialog, failure::Failure};
+use crate::l1_entities::{
+    dialog::Dialog,
+    failure::Failure,
+    input_box::{Draft, View},
+    rights::Rights,
+};
 
 /// How one coding agent takes messages and answers.
 pub trait AgentGateway: Send + Sync {
@@ -12,6 +17,11 @@ pub trait AgentGateway: Send + Sync {
     /// The same for text that arrives as one paste beside a message.
     fn refuses_paste(&self, text: &str) -> Option<Failure>;
     fn readiness(&self) -> Readiness;
+    /// Whether a person left text in the input box.
+    fn draft(&self, view: &View) -> Draft;
+    /// What the client lets its agent do, if the screen names it. A transcript can be older
+    /// than the screen, because a person may change the mode without a message.
+    fn shown_rights(&self, view: &View) -> Option<Rights>;
 }
 
 /// How a client takes an answer that is not in the list, and how a set of answers ends.

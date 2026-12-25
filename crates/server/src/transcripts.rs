@@ -10,6 +10,7 @@ use rc_troll_agents::{
 use rc_troll_core::l1_entities::{
     failure::{Failure, Kind},
     question::Open,
+    turns::Turns,
 };
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -413,6 +414,9 @@ pub struct Store {
     sessions: Mutex<HashMap<Key, Entry>>,
     clock: AtomicU64,
 }
+fn unread(message: &str) -> Failure {
+    Failure::new(Kind::Broken, "transcript", message)
+}
 impl Store {
     fn key(s: &Session) -> Key {
         (s.host.clone(), s.runtime.clone(), s.session_id.clone())
@@ -500,20 +504,34 @@ impl Store {
     }
     /// The open question as the transcript has it now, never from the cache.
     pub async fn question(&self, s: &Session) -> Result<Option<Open>, Failure> {
-        let unread = |_| {
-            Failure::new(
-                Kind::Broken,
-                "transcript",
-                "Could not read the session's transcript.",
-            )
-        };
+        let question = self.read(s, |timeline| timeline.question.clone()).await?;
+        Ok(question.flatten())
+    }
+    /// The turns as the transcript has them now, and how long it has not grown.
+    pub async fn turns<Answer>(
+        &self,
+        s: &Session,
+        look: impl FnOnce(&Turns, Duration) -> Answer + Send,
+    ) -> Result<Answer, Failure> {
+        let answer = self
+            .read(s, |timeline| look(&timeline.turns, timeline.quiet()))
+            .await?;
+        answer.ok_or_else(|| unread("This session has no transcript yet."))
+    }
+    /// Read what is new, then look. Nothing when the session has no transcript.
+    async fn read<Answer>(
+        &self,
+        s: &Session,
+        look: impl FnOnce(&Timeline) -> Answer + Send,
+    ) -> Result<Option<Answer>, Failure> {
         let Some((entry, usage)) = self.tailer(s) else {
             return Ok(None);
         };
         let mut tailer = entry.lock().await;
-        tailer.refresh().await.map_err(unread)?;
+        let read = tailer.refresh().await;
+        read.map_err(|_| unread("Could not read the session's transcript."))?;
         self.account(s, &usage, tailer.timeline.bytes());
-        Ok(tailer.timeline.question.clone())
+        Ok(Some(look(&tailer.timeline)))
     }
     pub async fn earlier(&self, s: &Session, before: i64, limit: usize) -> Option<Value> {
         let (entry, usage) = self.tailer(s)?;

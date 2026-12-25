@@ -4,10 +4,10 @@ use crate::{
     question::{public, read_open},
     tools,
 };
-use rc_troll_core::l1_entities::question::Open;
+use rc_troll_core::l1_entities::{question::Open, turns::Turns};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_MESSAGES: usize = 800;
 /// The largest record the parser hands to serde_json, complete or waiting
@@ -134,6 +134,9 @@ pub struct Timeline {
     pub(crate) pending_bash: Option<i64>,
     /// The question the agent waits on. Its result, or a new message, closes it.
     pub question: Option<Open>,
+    pub turns: Turns,
+    /// When the transcript last grew.
+    grew: Instant,
     pub(crate) stamp: i64,
 }
 impl Timeline {
@@ -153,8 +156,14 @@ impl Timeline {
             queued_total: 0,
             pending_bash: None,
             question: None,
+            turns: Turns::default(),
+            grew: Instant::now(),
             stamp: 0,
         }
+    }
+    /// How long the transcript has not grown.
+    pub fn quiet(&self) -> Duration {
+        self.grew.elapsed()
     }
     fn remember_offset(&mut self, seq: i64, boundary: Boundary) {
         self.offsets.insert(seq, boundary);
@@ -185,6 +194,9 @@ impl Timeline {
     /// the selected message inside the boundary record when paging backward.
     pub fn feed_until(&mut self, data: &[u8], start: u64, boundary: Option<Boundary>) {
         self.stamp = now_ms();
+        if !data.is_empty() {
+            self.grew = Instant::now();
+        }
         let Some((mut bytes, mut position)) = self.skip_tail(data, start) else {
             return;
         };
