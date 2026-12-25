@@ -27,6 +27,10 @@ All notable changes to this project are recorded here. The format follows
 
 - A Claude Code session stays in the list after you press Escape in it. It left the list some
   seconds later and came back only with its next message.
+- A flick over the shared tmux sidebar no longer blocks the keyboard for seconds on a busy Mac.
+  tmux started one process for each of about 300 wheel ticks, and the sidebar used one in ten.
+  tmux now drops most of the other ticks itself. An update with `--restart` changes a running
+  server.
 
 ## [0.8.0] - 2026-12-25
 

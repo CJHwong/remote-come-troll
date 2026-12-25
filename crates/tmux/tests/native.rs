@@ -1831,33 +1831,79 @@ fn a_dead_tmux_server_leaves_no_shared_socket() {
 fn shared_wheel_burst_does_not_block_keys() {
     let (sandbox, mut client, _contents) = wheel_session(true);
     client.drain(Duration::from_millis(200));
-    let sidebar = sandbox.tmux(&[
-        "display-message",
-        "-p",
-        "-t",
-        "wheel:",
-        "#{@window_sidebar_pane}",
-    ]);
-    let top: u16 = sandbox
-        .tmux(&["display-message", "-p", "-t", &sidebar, "#{pane_top}"])
-        .parse()
-        .unwrap();
-    let left: u16 = sandbox
-        .tmux(&["display-message", "-p", "-t", &sidebar, "#{pane_left}"])
-        .parse()
-        .unwrap();
-    let tick = format!("\x1b[<64;{};{}M", left + 6, top + 7).into_bytes();
-    for _ in 0..300 {
-        client.send(&tick);
-        std::thread::sleep(Duration::from_millis(4));
-    }
+    let tick = wheel_tick(&sandbox, &client, WHEEL_UP);
+    flick(&mut client, &tick, 300);
     client.send(b"\x1b[23~");
     let sent = std::time::Instant::now();
     client.wait("a key after a wheel burst runs at once", || {
         sandbox.tmux(&["show-option", "-qv", "-t", "wheel", "@wheel_test_drained"]) == "1"
     });
     let lag = sent.elapsed();
+    println!("key after a wheel burst: {lag:?}");
     assert!(lag < Duration::from_millis(1000), "the key waited {lag:?}");
+}
+
+/// Each helper costs the tmux server a fork, so tmux must drop most ticks itself.
+/// The scroll lasts three seconds, because a limit can wear off: a pause that ends
+/// with the clock second adds one timer per second, and more ticks pass each time.
+#[test]
+fn a_long_wheel_scroll_starts_few_helpers_and_reverses_at_once() {
+    let (sandbox, mut client, _contents) = wheel_session(true);
+    let log = log_helper_starts(&sandbox, &["WheelUpPane", "WheelDownPane"]);
+    let starts = |input: &str| fs::read_to_string(&log).unwrap().matches(input).count();
+    let up = wheel_tick(&sandbox, &client, WHEEL_UP);
+    let down = wheel_tick(&sandbox, &client, WHEEL_DOWN);
+    let started = std::time::Instant::now();
+    flick(&mut client, &up, 750);
+    client.send(&down);
+    client.wait("one tick in the other direction starts a helper", || {
+        starts("wheel-down:") == 1
+    });
+    // tmux pauses for 50 ms after each tick that passes.
+    let limit = started.elapsed().as_millis() as usize / 50 + 2;
+    let helpers = starts("wheel-up:");
+    println!("helpers for 750 wheel ticks: {helpers} (limit {limit})");
+    assert!(
+        (1..=limit).contains(&helpers),
+        "{helpers} helpers for 750 ticks, the limit is {limit}"
+    );
+}
+
+/// The timer that ends a wheel pause runs in the queue of the client that
+/// scrolled, and tmux drops that queue when the client leaves. The pause must
+/// still end for the next client.
+#[test]
+fn the_wheel_works_after_a_client_left_in_the_middle_of_a_burst() {
+    let (sandbox, mut client, contents) = wheel_session(true);
+    let tick = wheel_tick(&sandbox, &client, WHEEL_DOWN);
+    let mut bursts = 0;
+    // Only a client that leaves during a pause proves something.
+    while !sandbox
+        .tmux(&["show-environment", "-h", "-t", "wheel"])
+        .contains("RC_TROLL_WHEEL_DOWN=")
+    {
+        assert!(bursts < 20, "no client left during a wheel pause");
+        bursts += 1;
+        flick(&mut client, &tick, 30);
+        drop(client);
+        std::thread::sleep(Duration::from_millis(200));
+        client = Client::attach(&sandbox, "wheel");
+    }
+    sandbox.tmux(&["select-window", "-t", &contents[0]]);
+    let started = std::time::Instant::now();
+    while sandbox.tmux(&["display-message", "-p", "-t", "wheel:", "#{pane_id}"]) == contents[0] {
+        assert!(
+            started.elapsed() < SETTLE,
+            "the wheel stays dead\n{}",
+            failure_state(&sandbox.socket)
+        );
+        client.send(&tick);
+        client.drain(Duration::from_millis(150));
+    }
+    println!(
+        "the wheel works again after {:?} (bursts: {bursts})",
+        started.elapsed()
+    );
 }
 
 /// tmux resizes the rail with the terminal and back between two renderer polls.
@@ -2131,6 +2177,65 @@ fn separate_rail_keeps_its_width_through_resizes() {
     client.wait("the separate rail returns to 28 columns", || {
         rail(&sandbox).1 == "28"
     });
+}
+
+const WHEEL_UP: u8 = 64;
+const WHEEL_DOWN: u8 = 65;
+
+/// One wheel tick over the current sidebar, as a terminal reports it.
+fn wheel_tick(sandbox: &Sandbox, client: &Client, button: u8) -> Vec<u8> {
+    let sidebar = sandbox.tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        "wheel:",
+        "#{@window_sidebar_pane}",
+    ]);
+    let (left, top) = client.origin(sandbox, &sidebar);
+    format!("\x1b[<{button};{};{}M", left + 6, top + 7).into_bytes()
+}
+
+/// Send ticks as fast as a trackpad flick does.
+fn flick(client: &mut Client, tick: &[u8], ticks: usize) {
+    for _ in 0..ticks {
+        client.send(tick);
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+/// Put a script in front of the helper of these bindings. The script writes the
+/// arguments of each start as one line of the returned file.
+fn log_helper_starts(sandbox: &Sandbox, keys: &[&str]) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let log = sandbox.root.join("helper-starts");
+    fs::write(&log, "").unwrap();
+    let script = sandbox.root.join("logged-helper");
+    let body = format!(
+        "#!/bin/sh\necho \"$*\" >> {}\nexec {} \"$@\"\n",
+        quote(log.to_str().unwrap()),
+        quote(binary())
+    );
+    fs::write(&script, body).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    // tmux 3.7c prints nothing when list-keys gets a key name.
+    let bindings: String = sandbox
+        .tmux(&["list-keys", "-T", "root"])
+        .lines()
+        .filter(|line| {
+            let key = line.split_whitespace().nth(3);
+            key.is_some_and(|key| keys.contains(&key))
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(bindings.matches(binary()).count(), keys.len(), "{bindings}");
+    let config = sandbox.root.join("logged-bindings.conf");
+    fs::write(
+        &config,
+        bindings.replace(binary(), script.to_str().unwrap()),
+    )
+    .unwrap();
+    sandbox.tmux(&["source-file", config.to_str().unwrap()]);
+    log
 }
 
 fn wheel_session(shared: bool) -> (Sandbox, Client, Vec<String>) {

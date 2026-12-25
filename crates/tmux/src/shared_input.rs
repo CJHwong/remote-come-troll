@@ -220,6 +220,32 @@ fn is_wheel(key: &str) -> bool {
     matches!(key, "WheelUpPane" | "WheelDownPane")
 }
 
+/// Run `send` for a wheel tick, then drop the ticks of the next 50 ms.
+///
+/// A trackpad flick sends about 300 ticks in 1.2 s, and the service acts on one
+/// per 100 ms. One helper per tick keeps the tmux server of a busy Mac in `fork`
+/// for seconds, and 300 at once reach its limit of 256 open files. So tmux drops
+/// the ticks itself: `mark` shows that a tick passed, and a timer removes it.
+///
+/// - The mark holds the clock second of that tick and counts until the end of the
+///   next second. The timer runs in the queue of the client that scrolled, and
+///   tmux drops that queue when the client leaves. A mark without an age would
+///   then stop the wheel for good. "Not the current second" is not enough: at each
+///   new second a tick would pass beside the running timer and start one more.
+/// - The mark is a hidden variable of the session. A change of an option, also of
+///   a user option, redraws every client. A mark for the whole server would let a
+///   scroll in one session stop the wheel in another one.
+/// - tmux parses the braces with the branch, so `send` needs no more escapes.
+fn pause_after(mark: &str, send: &str) -> String {
+    let now = "#{T:#{l:%s}}";
+    format!(
+        "if-shell -F '#{{e|>|:#{{e|-|:{now},#{{{mark}}}}},1}}' {{ \
+         set-environment -hF {mark} '{now}' ; \
+         run-shell -b -d 0.05 -C {{ set-environment -u {mark} }} ; \
+         {send} }}"
+    )
+}
+
 fn install_binding(
     options: &Options,
     binary: &str,
@@ -279,6 +305,10 @@ fn install_binding(
             "set-option -s @sidebar_dragging 1 ; set-option -pF -t = @sidebar_drag_row '#{{mouse_y}}' ; {branch}"
         ),
         "MouseDragEnd1Pane" => format!("set-option -s @sidebar_dragging 0 ; {branch}"),
+        // Each direction has its own mark, because the service accepts a change
+        // of direction at once.
+        "WheelUpPane" => pause_after("RC_TROLL_WHEEL_UP", &branch),
+        "WheelDownPane" => pause_after("RC_TROLL_WHEEL_DOWN", &branch),
         _ => branch,
     };
     let condition = condition(key);
@@ -324,6 +354,21 @@ fn quote_for_branch(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_wheel_tick_that_passes_pauses_the_next_ones_inside_tmux() {
+        assert_eq!(
+            pause_after(
+                "RC_TROLL_WHEEL_UP",
+                r#"run-shell -b "'/bin/agent' 'a \"b\"'""#
+            ),
+            concat!(
+                "if-shell -F '#{e|>|:#{e|-|:#{T:#{l:%s}},#{RC_TROLL_WHEEL_UP}},1}' ",
+                "{ set-environment -hF RC_TROLL_WHEEL_UP '#{T:#{l:%s}}' ; ",
+                "run-shell -b -d 0.05 -C { set-environment -u RC_TROLL_WHEEL_UP } ; ",
+                r#"run-shell -b "'/bin/agent' 'a \"b\"'" }"#
+            )
+        );
+    }
     #[test]
     fn fallback_branches_keep_literal_semicolons() {
         assert_eq!(
