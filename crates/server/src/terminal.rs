@@ -427,17 +427,18 @@ async fn lock_pane(host: &str, pane: &str) -> OwnedMutexGuard<()> {
     lock.lock_owned().await
 }
 
-/// End the view of older rows that a person left open in the pane. While it is open, tmux keeps
-/// each key for itself, and it pastes several lines as if a person typed them one by one.
-fn end_history(pane: &str) -> [String; 6] {
-    let end = format!("send-keys -X -t {pane} cancel");
-    ["if-shell", "-F", "-t", pane, "#{pane_in_mode}", &end].map(String::from)
+/// Close every view that a person left open in the pane: older rows, a list of keys, the clock.
+/// They can lie on top of each other. While one is open, tmux keeps each key for itself, and it
+/// pastes several lines as if a person typed them one by one.
+fn close_views(pane: &str) -> [String; 6] {
+    let close = format!("copy-mode -q -t {pane}");
+    ["if-shell", "-F", "-t", pane, "#{pane_in_mode}", &close].map(String::from)
 }
 
 async fn press_key(host: &Host, binary: &str, pane: &str, key: &str) -> Result<(), String> {
     check_pane(pane).map_err(|error| error.message)?;
-    let end = end_history(pane);
-    let mut args: Vec<&str> = end.iter().map(String::as_str).collect();
+    let close = close_views(pane);
+    let mut args: Vec<&str> = close.iter().map(String::as_str).collect();
     args.extend([";", "send-keys", "-t", pane, key]);
     tmux(host, binary, &args, None).await.map(|_| ())
 }
@@ -456,24 +457,28 @@ async fn write_text(
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     );
-    let end = end_history(pane);
-    let mut args = vec!["load-buffer", "-b", &buffer, "-", ";"];
-    args.extend(end.iter().map(String::as_str));
+    let args = ["load-buffer", "-b", &buffer, "-"];
     let loaded = tmux(host, binary, &args, Some(text.as_bytes())).await;
     if let Err(message) = loaded {
+        // A remote host can lose the connection after it saved the text.
         let _ = tmux(host, binary, &["delete-buffer", "-b", &buffer], None).await;
         return Err(tmux_error(message));
     }
+    let close = close_views(pane);
+    let paste = |flags: &[&'static str]| {
+        let mut args: Vec<_> = close.iter().map(String::as_str).collect();
+        args.extend([";", "paste-buffer"]);
+        args.extend(flags);
+        args.extend(["-d", "-b", &buffer, "-t", pane]);
+        args
+    };
     // Keep input off the shell command line. In typed mode tmux sends raw literal bytes.
-    let mut args = vec!["paste-buffer"];
-    if mode != Input::Typed {
-        args.push("-p");
-    }
-    if mode != Input::Message {
-        args.push("-r");
-    }
-    args.extend(["-d", "-b", &buffer, "-t", pane]);
-    let sent = tmux_attempt(host, binary, &args, None).await;
+    let flags: &[_] = match mode {
+        Input::Typed => &["-r"],
+        Input::Pasted => &["-p", "-r"],
+        Input::Message => &["-p"],
+    };
+    let sent = tmux_attempt(host, binary, &paste(flags), None).await;
     if let Err(first) = sent {
         // Compatibility for chat on older tmux. Never retry an ambiguous transport failure.
         let unsupported = first.refused
@@ -481,14 +486,9 @@ async fn write_text(
                 || first.message.contains("unknown option")
                 || first.message.contains("usage:"));
         let result = if mode == Input::Message && !text.contains('\n') && unsupported {
-            tmux_attempt(
-                host,
-                binary,
-                &["paste-buffer", "-d", "-b", &buffer, "-t", pane],
-                None,
-            )
-            .await
-            .map(|_| ())
+            tmux_attempt(host, binary, &paste(&[]), None)
+                .await
+                .map(|_| ())
         } else {
             Err(first)
         };
@@ -890,7 +890,7 @@ mod tests {
             let path = dir.path().join(name);
             fs::write(
                 &path,
-                format!("#!/bin/sh\ncase \"$1\" in load-buffer) cat >/dev/null; exit 0;; paste-buffer) {paste};; *) exit 0;; esac\n"),
+                format!("#!/bin/sh\ncase \"$1\" in load-buffer) cat >/dev/null; exit 0;; if-shell) {paste};; *) exit 0;; esac\n"),
             )
             .unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1062,20 +1062,20 @@ mod tests {
         }
         let typed = "literal ; $(echo BAD) 終";
         let pasted = "a\nb\r\nTab\t.";
-        // A person looks at older rows of the pane before each step, and forgets it.
-        let scroll = async || {
-            let args = ["copy-mode", "-t", raw_id];
+        // A person leaves two views open before each step, one on top of the other.
+        let open_views = async || {
+            let args = ["copy-mode", "-t", raw_id, ";", "clock-mode", "-t", raw_id];
             tmux(&host, binary, &args, None).await.unwrap();
         };
-        scroll().await;
+        open_views().await;
         write_text(&host, binary, raw_id, typed, Input::Typed)
             .await
             .unwrap();
-        scroll().await;
+        open_views().await;
         write_text(&host, binary, raw_id, pasted, Input::Pasted)
             .await
             .unwrap();
-        scroll().await;
+        open_views().await;
         press_key(&host, binary, raw_id, special_key("C-c").unwrap())
             .await
             .unwrap();
