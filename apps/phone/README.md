@@ -30,6 +30,7 @@ The app asks for two permissions on the first connection: to show notifications,
 
 - The app keeps its private connection open while it is behind other apps. It uses no push service, so nothing about a session passes through Google.
 - Alerts come from the connected computer and the machines it watches.
+- A message from another agent that [waits for you](../../docs/guides.md#release-a-held-message) makes an alert too.
 - A notification holds the session name and its state. The lock screen never shows message text.
 - Swipe the app away to stop the connection and the alerts.
 - The app writes when each alert came, how old it was, and the battery level to `Android/data/com.hoss.remote_come_troll_phone/files/alerts.log`. The log holds no names and no text.

@@ -22,7 +22,8 @@ class SessionState {
   /// Names the question or the reply that calls. The same mark never calls twice.
   final String mark;
 
-  /// When it was asked, in seconds, by the clock of the session's computer.
+  /// When it was asked, in seconds, by the clock of the session's computer. A message from
+  /// another agent has no time here.
   final int askedAt;
 
   String get key => '$host/$id';
@@ -137,8 +138,11 @@ class Alerts {
   }
 
   String _call(SessionState session) => switch (session.kind) {
-    Kind.needs =>
-      session.detail == 'permission' ? 'Asks for permission' : 'Has a question',
+    Kind.needs => switch (session.detail) {
+      'permission' => 'Asks for permission',
+      'message' => 'A message from another agent waits for you',
+      _ => 'Has a question',
+    },
     Kind.failed => 'Failed',
     _ => 'Finished',
   };

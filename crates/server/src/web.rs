@@ -204,8 +204,9 @@ impl App {
         let runtime = self.runtime.borrow().clone();
         let sessions = runtime.discovery.console_view().await;
         let time = now();
-        let rows = sessions.iter().map(|s| brief(s, time / 1000));
-        json!({"sessions":rows.collect::<Vec<_>>(),"serverTime":time})
+        let mut rows: Vec<_> = sessions.iter().map(|s| brief(s, time / 1000)).collect();
+        held::call(self, &mut rows);
+        json!({"sessions":rows,"serverTime":time})
     }
     async fn snapshot(&self, id: &str, host: Option<&str>, after: i64, since: i64) -> Value {
         let runtime = self.runtime.borrow().clone();
