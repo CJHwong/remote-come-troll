@@ -179,6 +179,15 @@ impl Screen {
             .map(|(_, text)| text)
             .collect()
     }
+    /// The first row with text under the lowest border.
+    pub fn below_the_border(&self) -> String {
+        let border = (0..self.rows.len()).rfind(|row| self.is_border(*row));
+        let rows = border.map_or(&[][..], |border| &self.rows[border + 1..]);
+        let mut texts = rows.iter().map(|row| letters(row));
+        texts
+            .find(|text| !text.trim().is_empty())
+            .unwrap_or_default()
+    }
 }
 pub(crate) fn letters(cells: &[Cell]) -> String {
     cells.iter().map(|cell| cell.letter).collect()
