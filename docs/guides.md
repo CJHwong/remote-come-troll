@@ -175,11 +175,18 @@ An agent in one tmux pane can send a message to an agent in another pane and get
 
 This is off until you turn it on. The agent that gets the message acts on it with its own rights.
 
-1. Choose **Settings → Advanced** and turn on **Let agents send messages to each other**. The server must run.
-2. In **Settings → Integrations**, update the plugin of each agent. The plugin brings the skill `ask-another-agent`, which teaches an agent the commands. Open a new session, or run `/reload-plugins` in Claude Code and `/reload` in Pi.
-3. Tell an agent whom to ask, for example: "Ask the agent in the api folder which port it uses."
+1. Choose **Settings → Advanced** and turn on **Let agents send messages to each other**. The server must run. Without the app, write `enabled = true` under `[agent_messages]` in the configuration file.
+2. In **Settings → Integrations**, open **Details** of each agent and choose **Install Plugin** or **Update Plugin**. The plugin brings the skill `ask-another-agent`, which teaches an agent the commands.
+3. Load the plugin in each agent:
+   - Claude Code: open a new session, or run `/reload-plugins`.
+   - Codex: open a new session. If it says **Hooks need review**, review the hooks of Remote Come Troll and trust them. Without that, the session is not in the list, so it can neither ask nor answer. If it runs in a sandbox and will ask, [allow the commands](#allow-the-commands-in-a-codex-sandbox) first.
+   - Pi: open a new session, or run `/reload`.
+4. Run `rc-troll agents` in a terminal. Go on when it lists both sessions.
+5. Tell an agent whom to ask, for example: "Ask the agent in the api folder which port it uses."
 
-The agent then runs these commands. You can run `rc-troll agents` yourself too.
+The agents need the command `rc-troll` in their PATH. Homebrew puts it there. If you built the app yourself, link `~/.local/state/rc-troll/bin/rc-troll` into a folder of your PATH.
+
+The asking agent then runs these commands.
 
 ```console
 $ rc-troll agents
@@ -193,13 +200,15 @@ done
 It uses port 4310.
 ```
 
+Often the message waits for you first, for example when Claude Code must ask you before its commands and writes to Codex. The agent then names the session to open. See [Release a held message](#release-a-held-message).
+
 The first line of the message tells the receiver which session asks, and that the message is not from you and approves nothing. A session that works, waits for you, shows a menu, or has text in its input box refuses the message. The [reference](reference.md#messages-between-agents) lists every state and exit code.
 
 ### Release a held message
 
 Some messages wait for you as **held**. A message goes at once only in two cases:
 
-- The asking session has full access.
+- The asking session has full access. A Pi session always has it, because Pi asks for no permission.
 - Both sessions run the same program in the same mode. Between two Claude Code sessions, the text must also name no file with `@`, because Claude Code opens such a file without a question.
 
 Every other message is held. For example, a session that must ask you before each command writes to a session that never asks. Without the hold, the first one could get around your permission prompts. A message is also held if the server cannot read one of the two modes. This happens when a pane is too small to show it.
@@ -212,6 +221,10 @@ The session list marks the receiving session, and the phone makes an alert.
 4. After **Send it**, tell the asking agent to read the answer. Its turn ended when the message had to wait, and nothing wakes it up.
 
 A held message ends after 30 minutes. The asking agent sees `held` and tells you which session to open.
+
+### Allow the commands in Claude Code
+
+In its manual mode, Claude Code asks you before each of the three commands. The prompt for `rc-troll ask` shows the text of the message. To stop these prompts in a project, choose **Yes, and don't ask again** once for each command. A message to an agent that may do more still waits for you as **held**.
 
 ### Allow the commands in a Codex sandbox
 
@@ -231,7 +244,7 @@ Always add both. The first line alone lets a session run its own file `./rc-trol
 - A restart of the server forgets all open and held messages. A message that arrived stays in its session, but the asking agent no longer gets the reply. It then says that the outcome is unknown.
 - A chain ends after four messages: you ask A, A asks B, and so on. There is no limit on the number of messages.
 - Nobody can cancel a message after it is in the pane. Press Escape in that session to stop the work.
-- A message that is on its way when you turn the switch off can still arrive.
+- After you turn the switch off, an agent that already has a message finishes its work, but the asking agent gets no reply. A message that is on its way can still arrive. A held message only hides: it comes back if you turn the switch on within its 30 minutes. Press **Drop it** first if you do not want it.
 - After you use the switch, the configuration file has a section `[agent_messages]`. Version 0.9.0 and older cannot load a file with it. Remove the section before you go back to such a version.
 
 ## Watch plan usage
