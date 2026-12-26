@@ -414,8 +414,7 @@ mod tests {
     const FAST: Pace = Pace {
         every: Duration::from_millis(5),
         at_most: Duration::from_millis(1000),
-        without_server: Duration::from_millis(60),
-        same_words: Duration::from_millis(60),
+        ..PACE
     };
 
     /// Give the result for each look, counted from 1.
@@ -429,6 +428,18 @@ mod tests {
             result(looks)
         });
         (result, looks, started.elapsed())
+    }
+
+    /// The second at which a wait gives its result to the caller. `result` tells what each look
+    /// sees. The time is not real, so a slow machine changes nothing.
+    fn ends_at(result: impl Fn(u64) -> Result<Task, Problem>) -> Option<u64> {
+        let start = Instant::now();
+        let mut watch = Watch::new(start);
+        let mut looks = (0..PACE.at_most.as_secs()).step_by(PACE.every.as_secs() as usize);
+        looks.find(|second| {
+            let now = start + Duration::from_secs(*second);
+            watch.ends(&PACE, &result(*second), now)
+        })
     }
 
     #[test]
@@ -461,35 +472,27 @@ mod tests {
     /// A development server in the background can keep a turn open for hours.
     #[test]
     fn a_wait_gives_up_early_only_when_the_words_stay_the_same() {
-        let (result, _, took) = waited(|_| says("The server runs."));
-        assert_eq!(result.unwrap().words, "The server runs.");
-        assert!(
-            took >= FAST.same_words && took < FAST.at_most / 2,
-            "{took:?}"
-        );
-        let (_, _, took) = waited(|look| says(&format!("Step {look}")));
-        assert!(took >= FAST.at_most - 2 * FAST.every, "{took:?}");
+        assert_eq!(ends_at(|_| says("The server runs.")), Some(120));
+        assert_eq!(ends_at(|_| says("")), None);
+        assert_eq!(ends_at(|second| says(&format!("Step {second}"))), None);
+        let slow = |second| says(&format!("Step {}", second / 117));
+        assert_eq!(ends_at(slow), None);
     }
 
     #[test]
     fn a_wait_survives_a_restart_of_the_server_but_not_a_refusal() {
-        let (result, looks, _) = waited(|look| match look {
-            1 | 5 => task(State::Working),
-            2..=6 => lost(),
-            _ => task(State::Done),
-        });
-        assert_eq!((result.unwrap().state, looks), (State::Done, 7));
-        let (result, _, took) = waited(|_| lost());
-        assert_eq!(result.unwrap_err().code, "server");
-        assert!(
-            took >= FAST.without_server && took < FAST.at_most / 2,
-            "{took:?}"
-        );
-        let (result, looks, _) = waited(|look| match look {
-            1 => task(State::Working),
+        let two_restarts = |second| match second {
+            3..60 | 63..120 => lost(),
+            150.. => task(State::Done),
+            _ => task(State::Working),
+        };
+        assert_eq!(ends_at(two_restarts), Some(150));
+        assert_eq!(ends_at(|_| lost()), Some(60));
+        let refused = |second| match second {
+            0 => task(State::Working),
             _ => Err(Problem::new("not_found", "Unknown.")),
-        });
-        assert_eq!((result.unwrap_err().code.as_str(), looks), ("not_found", 2));
+        };
+        assert_eq!(ends_at(refused), Some(3));
     }
 
     #[test]
