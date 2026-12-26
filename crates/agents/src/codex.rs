@@ -121,9 +121,8 @@ impl AgentGateway for Codex {
         Readiness::ConfirmedThread
     }
     fn draft(&self, view: &View) -> Draft {
-        let screen = Screen::read(view);
-        let text = screen.as_ref().and_then(|s| s.input_box(['›', ' ']));
-        let (Some(screen), Some(text)) = (&screen, text) else {
+        let screen = Screen::of(view);
+        let Some(text) = screen.input_box(['›', ' ']) else {
             return Draft::Unreadable;
         };
         let mut visible = text.iter().filter(|cell| !cell.is_blank()).peekable();

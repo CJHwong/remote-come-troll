@@ -2539,6 +2539,7 @@ async function sendMessage() {
   const timeout = setTimeout(() => controller.abort(), 30000);
   ui.sending.add(draftKey);
   hideSendError();
+  if (terminalView) terminalView.refusal = "";
   const attached = attachments.take(draftKey);
   const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
   const pastes = count - images.length;
@@ -2574,7 +2575,11 @@ async function sendMessage() {
     entry.reason = error.message;
     const here = selectionKey() === draftKey;
     if (!here) toast(`A message to ${session.title || "another session"} was not confirmed. Open that session to see it.`, "negative");
-    else if (unsure || ["permission_prompt", "thread_unknown", "status_unavailable"].includes(error.code)) openScreen();
+    else if (unsure || ["permission_prompt", "thread_unknown", "status_unavailable"].includes(error.code)) {
+      openScreen();
+      // On a phone the terminal covers the message, so the reason stands there too.
+      if (terminalView) terminalView.refusal = outbox.noteOf(entry);
+    }
   } finally {
     clearTimeout(timeout);
     ui.sending.delete(draftKey);
@@ -3016,7 +3021,7 @@ function startTerminal() {
     return;
   }
   terminalView = { target, text: null, prompt: "", timer: null, read: null, ready: false,
-    queue: [], flush: null, sending: false, notice: "" };
+    queue: [], flush: null, sending: false, notice: "", refusal: "" };
   screenText.textContent = "Reading the terminal";
   screenWarning.hidden = true;
   screenKeys.hidden = true;
@@ -3076,22 +3081,25 @@ function terminalReadingOffset(previousLines, scrollTop) {
 /** A pane that is not full ends in empty rows. They push a short prompt out of a small view. */
 const trimScreen = (text) => text.replace(/(?:\s|\x1b\[[0-9;]*m)+$/, "");
 
+/** One line over the terminal: a problem with your keys, an open prompt, or why a message was not sent. */
+function showScreenWarning(view) {
+  const prompt = view.prompt && "A prompt is open. Read it before choosing a key.";
+  const words = view.notice || prompt || view.refusal;
+  screenWarning.querySelector("span").textContent = words;
+  screenWarning.hidden = !words;
+}
+
 function showTerminal(view, data) {
   const follow = view.text === null || screenText.scrollHeight - screenText.scrollTop - screenText.clientHeight < 2;
   const { scrollTop, scrollLeft } = screenText;
   view.prompt = data.prompt || "";
   view.ready = !terminalOffline && !terminalWrites.has(view.target.id);
   keyboard.setReady(view.ready);
-  screenWarning.hidden = !view.prompt && !view.notice;
+  showScreenWarning(view);
   screenKeys.hidden = false;
   for (const button of screenKeys.querySelectorAll("button")) {
     button.classList.toggle("is-empty", button.hasAttribute("data-prompt-key") && !view.prompt);
     button.disabled = !view.ready;
-  }
-  if (view.notice) {
-    screenWarning.querySelector("span").textContent = view.notice;
-  } else if (view.prompt) {
-    screenWarning.querySelector("span").textContent = "A prompt is open. Read it before choosing a key.";
   }
   if (view.text !== data.text) {
     const previousLines = follow ? null : screenText.textContent.split("\n");
@@ -3159,9 +3167,9 @@ function discardTerminalInput(view) {
 function queueTerminalInput(input) {
   const view = terminalView;
   if (!canTypeIn(view)) return;
-  if (view.notice) {
-    view.notice = "";
-    screenWarning.hidden = !view.prompt;
+  if (view.notice || view.refusal) {
+    view.notice = view.refusal = "";
+    showScreenWarning(view);
   }
   const last = view.queue.at(-1);
   if (input.kind === "text" && last?.kind === "text" && last.text.length + input.text.length <= 2048) {
@@ -3170,8 +3178,7 @@ function queueTerminalInput(input) {
     if (view.queue.length >= 256) {
       discardTerminalInput(view);
       view.notice = "Some keys were too fast for the connection. Check the terminal before you go on.";
-      screenWarning.querySelector("span").textContent = view.notice;
-      screenWarning.hidden = false;
+      showScreenWarning(view);
       screenKeys.hidden = true;
       void refreshScreen();
       return;
@@ -3211,8 +3218,7 @@ async function flushTerminalInput(view) {
       discardTerminalInput(view);
       view.notice = controller.signal.aborted || error instanceof TypeError
         ? "Your keys may not have arrived. Check the terminal before you type again." : error.message;
-      screenWarning.querySelector("span").textContent = view.notice;
-      screenWarning.hidden = false;
+      showScreenWarning(view);
       screenKeys.hidden = true;
     }
   } finally {

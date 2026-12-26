@@ -14,7 +14,7 @@ pub use crate::l1_entities::task::Address;
 use crate::l1_entities::{
     envelope::{Envelope, LAST_STEP, TaskId},
     failure::{Failure, Kind},
-    input_box::Draft,
+    input_box::{Draft, View},
     message::{check_message, visible},
     rights::{Rights, hold_reason},
     safety::Safety,
@@ -162,8 +162,11 @@ where
             return Ok(first);
         }
         let delivery = self.delivery(&pane, &text);
-        let to = self.check(&delivery).await?;
+        let (to, view) = self.check(&delivery).await.map_err(for_the_sender)?;
         let reason = reason(&from, &to, &delivery)?;
+        if reason.is_none() {
+            shows_the_newest_rows(&view)?;
+        }
         let now = self.gateways.now();
         let task = Task {
             id: id.clone(),
@@ -193,7 +196,7 @@ where
         let text = sealed(&held.id, held.step, &held.from, &held.text);
         let pane = self.open(held.to.address()).await?;
         let delivery = self.delivery(&pane, &text);
-        let to = self.check(&delivery).await?;
+        let (to, _) = self.check(&delivery).await?;
         // Two devices can show the same message, and one of them can be out of date.
         if to.rights.name() != seen
             && let Some(reason) = reason(&held.from, &to, &delivery)?
@@ -317,18 +320,18 @@ where
     }
 
     /// The receiver is free, nobody writes in its input box, and it owes no answer.
-    async fn check(&self, delivery: &Delivery<'_, Gateways>) -> Result<Party, Failure> {
+    async fn check(&self, delivery: &Delivery<'_, Gateways>) -> Result<(Party, View), Failure> {
         let session = delivery.session;
         let agent = known_agent(session)?;
         free(session.activity)?;
         self.follow_open_tasks(session).await?;
         let recorded = self.recorded_rights(session).await;
-        delivery.check().await.map_err(waiting_for_a_choice)?;
+        delivery.check().await?;
         // This is the last look before the paste. A person can begin to type at any time.
         let view = self.gateways.view(delivery.terminal).await?;
         empty(agent.draft(&view))?;
         let rights = agent.shown_rights(&view).unwrap_or(recorded);
-        Ok(party(session, agent, rights))
+        Ok((party(session, agent, rights), view))
     }
 
     /// Nobody may have asked for an answer that is there. The receiver is free then.
@@ -404,17 +407,30 @@ fn free(activity: Activity) -> Result<(), Failure> {
     Err(Failure::new(Kind::Conflict, code, message))
 }
 
-/// For the sender, an open prompt is the same as a session that waits for its user.
-fn waiting_for_a_choice(failure: Failure) -> Failure {
+/// The reason tells a person which key to press. The sender must not press it there itself.
+fn for_the_sender(failure: Failure) -> Failure {
     if failure.code != "permission_prompt" {
         return failure;
     }
     Failure::new(
         Kind::Conflict,
         "waiting",
-        "The other agent waits for its user.",
+        "The other agent waits for its user, or its terminal shows something else.",
     )
     .with_detail(failure.detail)
+}
+
+/// A message ends the view of older rows in its pane. The user may do that, but no agent does
+/// it to a person who reads there.
+fn shows_the_newest_rows(view: &View) -> Result<(), Failure> {
+    if !view.scrolled {
+        return Ok(());
+    }
+    Err(Failure::new(
+        Kind::Conflict,
+        "busy",
+        "Somebody looks at older rows in the terminal of the other agent.",
+    ))
 }
 
 fn empty(draft: Draft) -> Result<(), Failure> {

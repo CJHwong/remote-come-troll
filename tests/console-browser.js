@@ -557,6 +557,32 @@ async (page) => {
     await close();
   }
 
+  // On a phone the terminal covers the message, so it says why the message was not sent.
+  async function checkRefusal() {
+    const { tab, close } = await open(PHONE, true);
+    await choose(tab, "done-1");
+    // The shared fixture shows a permission prompt in every pane. A stopped job leaves a shell.
+    let reads = 0;
+    await tab.route("**/sessions/done-1/screen?*", (route) => {
+      return route.fulfill({ json: { text: ++reads === 1 ? "$ " : "refreshed\n$ " } });
+    });
+    const reason = "This agent does not read its terminal now.";
+    const refused = { status: 409, json: { error: reason, code: "permission_prompt" } };
+    await tab.route("**/sessions/done-1/messages", (route) => route.fulfill(refused));
+    await tab.locator("#composer").fill("Hello");
+    await tab.locator("#send").click();
+    const warning = tab.locator("#screen-warning");
+    await warning.waitFor();
+    const words = (await warning.innerText()).trim();
+    expect(words === `Not sent. ${reason}`, `the terminal says: ${words}`);
+    // A read of the terminal keeps it, and the first key takes it away.
+    await tab.locator("#screen-text").filter({ hasText: "refreshed" }).waitFor();
+    expect(await warning.isVisible() && (await warning.innerText()).trim() === words, "the refusal changed on refresh");
+    await tab.locator('#screen-keys [data-key="Escape"]').click();
+    await warning.waitFor({ state: "hidden" });
+    await close();
+  }
+
   async function checkSheet() {
     const { tab, close } = await open(PHONE, true);
     await choose(tab, "asks");
@@ -1560,7 +1586,7 @@ async (page) => {
     await checkList();
     await checkAnswers();
     await Promise.all([checkKeys(), checkAgents()]);
-    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
+    await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await checkLargeScreen();
     return "";
   }

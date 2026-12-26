@@ -185,8 +185,22 @@ fn a_receiver_that_is_not_free_gets_nothing() {
             "waiting",
         ),
         (screen("Do you want to run it?\n> "), "waiting"),
+        (
+            Console {
+                stopped: true,
+                ..free()
+            },
+            "waiting",
+        ),
         (screen("mode full\n> half a sentence"), "draft"),
         (screen("mode full"), "draft"),
+        (
+            Console {
+                scrolled: true,
+                ..free()
+            },
+            "busy",
+        ),
         (
             Console {
                 offline: true,
@@ -413,6 +427,33 @@ fn a_held_message_goes_once_when_the_user_lets_it() {
     assert_eq!(pair.console.writes().len(), 2);
     pair.answers("Port 80.");
     assert!(matches!(pair.read(1).state, State::Done(_)));
+}
+
+/// The message ends the view of older rows. The user pressed the button, so that is fine.
+#[test]
+fn a_held_message_goes_while_somebody_looks_at_older_rows() {
+    let pair = held(Console {
+        scrolled: true,
+        ..free()
+    });
+    assert_eq!(pair.release(1).unwrap().state, State::Sent);
+}
+
+/// The user can press the key that the reason names. The sender must not, so it reads another one.
+#[test]
+fn only_the_user_reads_how_to_free_the_terminal() {
+    let reason = "the shell reads the pane";
+    let mut pair = held(free());
+    pair.console.stopped = true;
+    let refused = pair.release(1).unwrap_err();
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        ("permission_prompt", reason)
+    );
+    assert!(matches!(pair.read(1).state, State::Held(_)));
+    let refused = pair.ask("Which port?", 2).unwrap_err();
+    assert_eq!(refused.code, "waiting");
+    assert!(!refused.message.contains(reason), "{}", refused.message);
 }
 
 /// The first device learned the new mode. The second one still shows the old card.
