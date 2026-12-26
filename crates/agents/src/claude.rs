@@ -42,6 +42,9 @@ impl Agent for Claude {
     fn runtime(&self) -> &'static str {
         "claude"
     }
+    fn editor_file(&self) -> &'static str {
+        "/claude-prompt-"
+    }
     fn record(&self, timeline: &mut Timeline, record: &Value, stop: i64) {
         turns::follow(timeline, record);
         self::record(timeline, record, stop);

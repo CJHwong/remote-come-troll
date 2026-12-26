@@ -311,8 +311,7 @@ The server looks at the terminal before it sends a message from the page or the 
 | Older rows, because somebody scrolled the tmux pane back | The pane goes to its newest rows, and the message goes out. |
 | A menu, a question, a search, or the older messages of the agent | The page says so and opens **Terminal**. Close the view there, for example with Escape, and send again. |
 | The shell, because somebody pressed Ctrl+Z in the agent | The page says so and opens **Terminal**. Type `fg` there and send again. |
-
-There is one gap. While a message is open in your own editor (Ctrl+G in the agent), a new message goes into that editor. Close the editor first.
+| Your own editor, because somebody pressed Ctrl+G in the agent | The page says so and opens **Terminal**. Save and close the editor, and send again. |
 
 ## Paste text
 

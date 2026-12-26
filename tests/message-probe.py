@@ -322,6 +322,7 @@ class Rig:
             "TERM": "xterm-256color",
             "LANG": "en_US.UTF-8",
             "SHELL": "/bin/sh",
+            "EDITOR": "vim -u NONE",
             "TMUX_TMPDIR": str(self.root),
             # Pi asks for a new version at each start.
             "PI_OFFLINE": "1",
@@ -775,6 +776,28 @@ def an_open_menu_gets_no_key(kind):
             status, reply = helper.post("Hello")
             assert (status, reply["code"]) == (409, "permission_prompt"), reply
             assert helper.screen() == before, helper.screen()
+
+    return check
+
+
+def an_open_editor_gets_no_text(kind):
+    """Ctrl+G opens the message of the user in an editor, which takes a text as commands."""
+
+    def check(rig):
+        asker, helper = rig.pair(f"editor {kind}", "claude", kind)
+        helper.key("C-g")
+        until("the editor", lambda: "~\n~\n~" in helper.screen())
+        before = helper.screen()
+        status, reply = helper.post("Hello")
+        assert (status, reply["code"]) == (409, "permission_prompt"), reply
+        assert "Ctrl+G" in reply["error"], reply
+        asked = asker.ask(helper, QUESTION, "--no-queue")
+        assert asked.returncode == 1 and "error waiting:" in asked.stderr, asked
+        assert helper.screen() == before, helper.screen()
+        helper.enter(":q")
+        until("no editor", lambda: "~\n~\n~" not in helper.screen())
+        helper.write("Hello again")
+        helper.got("Hello again")
 
     return check
 
@@ -1259,6 +1282,9 @@ CASES = {
     "menu-claude": an_open_menu_gets_no_key("claude"),
     "menu-codex": an_open_menu_gets_no_key("codex"),
     "menu-pi": an_open_menu_gets_no_key("pi"),
+    "editor-claude": an_open_editor_gets_no_text("claude"),
+    "editor-codex": an_open_editor_gets_no_text("codex"),
+    "editor-pi": an_open_editor_gets_no_text("pi"),
     "waiting-claude": the_user_of_the_helper_is_asked_first("claude"),
     "waiting-pi": the_user_of_the_helper_is_asked_first("pi"),
     "lines-pi": a_dialog_with_several_lines_gets_no_text,

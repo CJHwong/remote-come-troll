@@ -37,6 +37,9 @@ impl Agent for Pi {
     fn runtime(&self) -> &'static str {
         "pi"
     }
+    fn editor_file(&self) -> &'static str {
+        "/pi-editor-"
+    }
     fn runs_as(&self, command: &str) -> bool {
         file_name(command) == "pi"
     }

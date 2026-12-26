@@ -212,6 +212,28 @@ pub async fn process_table(host: &Host) -> Result<HashMap<i32, Proc>, String> {
         .collect())
 }
 
+/// Every process with its whole command line. The columns of `process_table` cannot hold it,
+/// because an argument can have spaces.
+async fn command_lines(host: &Host) -> Result<Vec<(i32, String)>, String> {
+    let ps = host
+        .run(&["ps", "-ax", "-ww", "-o", "pid=,args="], None, 10)
+        .await?;
+    if !ps.status.success() {
+        return Err(format!(
+            "could not read command lines: {}",
+            String::from_utf8_lossy(&ps.stderr).trim()
+        ));
+    }
+    let line = |line: &str| {
+        let (pid, command) = line.trim_start().split_once(' ')?;
+        Some((pid.parse().ok()?, command.trim().to_owned()))
+    };
+    Ok(String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter_map(line)
+        .collect())
+}
+
 pub fn is_descendant(table: &HashMap<i32, Proc>, mut pid: i32, ancestor: i32) -> bool {
     for _ in 0..24 {
         if pid <= 0 {
@@ -287,6 +309,43 @@ async fn verify_owner(host: &Host, binary: &str, session: &Session) -> Result<Pr
     let (panes, procs) =
         tokio::try_join!(list_panes(host, binary), process_table(host)).map_err(tmux_error)?;
     checked_owner(&session.pane_id, session, &panes, &procs).cloned()
+}
+
+/// The same, and fail also when another program takes the text.
+async fn verify_reader(host: &Host, binary: &str, session: &Session) -> Result<(), Failure> {
+    let (panes, procs, commands) = tokio::try_join!(
+        list_panes(host, binary),
+        process_table(host),
+        command_lines(host)
+    )
+    .map_err(tmux_error)?;
+    let agent = checked_owner(&session.pane_id, session, &panes, &procs)?;
+    reads_the_pane(agent)?;
+    has_no_editor(session, &procs, &commands)
+}
+
+/// Fail while the user writes a message in an editor that the agent opened. The editor is in the
+/// same process group, so only its file tells it from the other children of the agent. It would
+/// take the text as commands.
+fn has_no_editor(
+    session: &Session,
+    procs: &HashMap<i32, Proc>,
+    commands: &[(i32, String)],
+) -> Result<(), Failure> {
+    let Some(agent) = rc_troll_agents::find(&session.runtime) else {
+        return Ok(());
+    };
+    let is_open = |(pid, command): &(i32, String)| {
+        agent.is_editor(command) && is_descendant(procs, *pid, session.agent_pid)
+    };
+    if !commands.iter().any(is_open) {
+        return Ok(());
+    }
+    Err(Failure::new(
+        Kind::Conflict,
+        "permission_prompt",
+        "A message is open in an editor in this terminal (Ctrl+G). Save and close the editor there first.",
+    ))
 }
 
 /// Fail if another program reads the pane: the shell after Ctrl+Z, or the agent that started this
@@ -823,6 +882,42 @@ mod tests {
             "stale"
         );
         assert!(checked_owner("%1", &row(201, None, ""), &panes, &procs).is_err());
+    }
+
+    #[test]
+    fn an_open_editor_of_this_agent_takes_no_message() {
+        let process = |pid, ppid| {
+            let stat = "S+".into();
+            let process = Proc {
+                pid,
+                ppid,
+                stat,
+                ..Default::default()
+            };
+            (pid, process)
+        };
+        // A shell can stand between the agent (200) and its editor. 300 is another agent.
+        let procs = HashMap::from([
+            process(200, 100),
+            process(201, 200),
+            process(202, 201),
+            process(300, 100),
+            process(301, 300),
+        ]);
+        let session = Session {
+            runtime: "claude".into(),
+            agent_pid: 200,
+            ..Default::default()
+        };
+        let check = |pid, command: &str| {
+            let refused = has_no_editor(&session, &procs, &[(pid, command.into())]);
+            refused.map_err(|failure| failure.code)
+        };
+        let editor = "vim /tmp/claude-host-501/claude-prompt-22e8.md";
+        assert_eq!(check(201, editor), Err("permission_prompt"));
+        assert_eq!(check(202, editor), Err("permission_prompt"));
+        assert_eq!(check(301, editor), Ok(()));
+        assert_eq!(check(201, "caffeinate -i -t 300"), Ok(()));
     }
 
     /// T10. The scanned start time is exact. A new process in the same pane with the same
