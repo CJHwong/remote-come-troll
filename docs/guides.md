@@ -155,13 +155,13 @@ The panel shows the question that Claude Code or Codex asks, with its choices. P
 
 The server checks that the same question is still open, and then presses the keys in the agent's own dialog. If the question has changed, or someone moved it at the terminal, nothing is sent and the panel says so. If the server cannot confirm the answer, the panel opens **Terminal** and does not send it again.
 
-A permission prompt has no choices here. The panel shows the end of the terminal and the keys to answer it. **Terminal keys** shows the same view for a question. Press the title, or pull it down, to fold the panel and read the reply above it.
+A permission prompt has no choices here, and neither has a dialog of a Pi extension. The panel shows the end of the terminal and the keys to answer it. **Terminal keys** shows the same view for a question. Press the title, or pull it down, to fold the panel and read the reply above it.
 
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 
-Markdown, SVG and HTML files have a **Preview** and a **Raw** button in the file reader. The reader remembers your last choice for each kind, and a link to a line always opens the text. An HTML preview starts with its scripts off. **Run scripts** turns them on for that file until you close it. The preview loads nothing from the internet and no other files, so a page with its styles or pictures in separate files shows without them.
+Markdown, SVG and HTML files open in **Preview**. **Raw** shows the text of the open file, and a link to a line always opens the text. An HTML preview starts with its scripts off. **Run scripts** turns them on for that file until you close it. The preview loads nothing from the internet and no other files, so a page with its styles or pictures in separate files shows without them.
 
-To rename a session, tap its name at the top of the page, write the new one and press Enter. Escape keeps the old name. The page sends `/rename` to the agent, so the name also changes there. This is off while the agent waits for an answer or a permission. `/rename` with a name is the only slash command that the message box sends to Codex.
+To rename a session, tap its name at the top of the page, write the new one and press Enter. Escape keeps the old name. The page sends `/rename` to Claude Code and Codex, and `/name` to Pi, so the name also changes there. This is off while the agent waits for an answer or a permission. The message box sends only one slash command to Codex, `/rename` with a name. To Pi it sends `/name` with a name and `/skill:NAME`.
 
 Tap or click the field below the terminal to type: each key goes to the terminal while the field has the focus. On desktop, a click on the terminal output does the same. With a keyboard, move to the terminal output and press Enter. The toolbar includes Esc, Tab, arrows, Enter and a one-shot Ctrl modifier. A terminal paste inserts text without pressing Enter. Check the pane after a connection error before retrying.
 
@@ -370,14 +370,13 @@ On a fresh Mac, Guided Setup finds the available command-line tools. You can reo
 
 **Recent events** means the machine recorded an event from that agent in the minute before the displayed check time. **Quiet** means the last event was older. An idle agent can be quiet. **Possible gap** means that session has a timestamped turn or tool record in the last two minutes and its last matching hook is missing or more than 90 seconds behind the write. A long-running tool can cause a temporary gap. **Renderer active** means a shared tmux renderer process was running. A warning about two hook sources identifies a profile with both direct settings hooks and an enabled plugin. These can record an event twice.
 
-To install from the command line, point `rct` at the app you built. The first command after the assignment inspects the machine. Run the install command for each agent you use.
+To install from the command line, use `rc-troll`, which Homebrew installs. If you built the app yourself, write `".build/Remote Come Troll.app/Contents/MacOS/rc-troll"` in its place. The first command only inspects the machine. Run the install command for each agent you use.
 
 ```sh
-rct=".build/Remote Come Troll.app/Contents/MacOS/rc-troll"
-"$rct" setup
-"$rct" setup --component claude --apply
-"$rct" setup --component codex --apply
-"$rct" setup --component pi --apply
+rc-troll setup
+rc-troll setup --component claude --apply
+rc-troll setup --component codex --apply
+rc-troll setup --component pi --apply
 ```
 
 Claude Code and Codex use the same [plugin manifest](../plugins/remote-come-troll/.claude-plugin/plugin.json) and [hook definitions](../plugins/remote-come-troll/hooks/hooks.json). Review commands with `/hooks` in each Codex profile. Start a fresh Claude Code session or run `/reload-plugins`.
@@ -393,9 +392,15 @@ codex plugin add remote-come-troll@rc-troll
 pi install "$market/plugins/remote-come-troll"
 ```
 
-Pi reads the recorder from that folder, so an update needs no new install. Start a new session, or run `/reload` in Pi. If you turned the recorder off in `pi config`, only the install action turns it on again.
+Pi reads the recorder from that folder, so an update needs no new install. Start a new session, or run `/reload` in Pi. Pi then lists `recorder.ts` under **Extensions** and `ask-another-agent` under **Skills**, and the session is in the web console. If you turned the recorder off in `pi config`, only the install action turns it on again.
 
 If you keep the settings of Pi in another folder, run `rc-troll setup --component pi --apply` in a shell that has `PI_CODING_AGENT_DIR`. The app does not see a variable of your shell, so its settings window still reports on `~/.pi/agent` and does not show this install.
+
+To remove the recorder and the skill from Pi, run the next command. Then run `/reload` in each open session, or close it. Until you close it, its row can stay in the list with the last state.
+
+```sh
+pi remove "$HOME/.local/state/rc-troll/marketplace/plugins/remote-come-troll"
+```
 
 These limits apply to Pi:
 
@@ -403,7 +408,7 @@ These limits apply to Pi:
 - A session shows its state but no conversation when Pi keeps it outside of its own `sessions` folder. This is the case with `sessionDir`, `--session-dir` and `PI_CODING_AGENT_SESSION_DIR`. Such a session cannot ask another agent, because the server checks the sender in its transcript.
 - Ctrl+V does not paste an image into Pi over SSH.
 - After a restart of tmux, nothing starts Pi again in its pane.
-- The state "waits for you" can be missing when an extension draws its own window.
+- The state "waits for you" can be missing when an extension draws its own window. A message from the page then goes into that window, and Pi never gets it. If your message is not in the conversation, open **Terminal**, close the window and send the message again.
 
 For the older skills-directory or `@agents` plugin, choose **Migrate Plugin** or add `--migrate` to the agent install command. The installer checks each profile and updates each shared settings and plugin directory pair once.
 
