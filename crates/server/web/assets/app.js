@@ -97,7 +97,7 @@ const ui = {
   earliest: 0,
   hasEarlier: false,
   earlierLoading: false,
-  renderedSessionId: null,
+  renderedSessionKey: null,
   renderedMessages: [],
   renderedTurnCount: 0,
   messagesSessionId: null,
@@ -822,8 +822,10 @@ function finishSessionLoading() {
   mainEl.removeAttribute("aria-busy");
 }
 
-function messageFingerprint(message) {
-  return `${message.seq}:${message.kind}:${message.text ? message.text.length : 0}:${message.images ? message.images.length : 0}:${message.tool ? `${message.tool.label || message.tool.name}:${message.tool.summary || ""}:${message.tool.status || ""}:${message.tool.output ? message.tool.output.length : 0}` : ""}:${message.output ? message.output.length : 0}:${message.failed ? 1 : 0}`;
+// Stream updates replace message objects. Compare the actual fields when a
+// reset or a tool update supplies a new object at an existing sequence.
+function sameMessage(before, after) {
+  return before === after || JSON.stringify(before) === JSON.stringify(after);
 }
 
 function turnMarker(index) {
@@ -849,9 +851,9 @@ function findTurnMarker(index) {
   return null;
 }
 
-function finishChatUpdate(session, fingerprints, turnCount) {
-  ui.renderedSessionId = session.id;
-  ui.renderedMessages = fingerprints;
+function finishChatUpdate(session, snapshot, turnCount) {
+  ui.renderedSessionKey = sessionKey(session.id, session.host);
+  ui.renderedMessages = snapshot;
   ui.renderedTurnCount = turnCount;
   applyCachedFileChecks();
   scheduleFileChecks();
@@ -873,7 +875,7 @@ function finishChatUpdate(session, fingerprints, turnCount) {
 
 // Streaming appends one message at a time. Rebuild only the tail instead of the
 // whole transcript, so layout stays small enough to hold 60 fps.
-function replaceChatTail(startTurn, turns, runtime, openKeys, session, fingerprints) {
+function replaceChatTail(startTurn, turns, runtime, openKeys, session, snapshot) {
   const start = findTurnMarker(startTurn);
   if (!start) return false;
   let node = start;
@@ -891,7 +893,7 @@ function replaceChatTail(startTurn, turns, runtime, openKeys, session, fingerpri
   for (const details of chatInner.querySelectorAll("details[data-key]")) {
     if (openKeys.has(details.dataset.key)) details.open = true;
   }
-  finishChatUpdate(session, fingerprints, turns.length);
+  finishChatUpdate(session, snapshot, turns.length);
   return true;
 }
 
@@ -942,7 +944,7 @@ function appendItemsToBody(body, messages) {
   flush();
 }
 
-function appendChatItems(messages, runtime, turnCount, session, fingerprints) {
+function appendChatItems(messages, runtime, turnCount, session, snapshot) {
   if (messages.some((message) => message.role === "user" && message.kind !== "tool")) return false;
   if (messages.some((message) => /<teammate-message\b/i.test(String(message.text || "")))) return false;
   const marker = findTurnMarker(turnCount - 1);
@@ -972,11 +974,11 @@ function appendChatItems(messages, runtime, turnCount, session, fingerprints) {
     else chatInner.insertAdjacentHTML("beforeend", html);
   }
   highlightCodeBlocks();
-  finishChatUpdate(session, fingerprints, turnCount);
+  finishChatUpdate(session, snapshot, turnCount);
   return true;
 }
 
-function appendNewTurns(startTurn, turns, runtime, session, fingerprints) {
+function appendNewTurns(startTurn, turns, runtime, session, snapshot) {
   const html = turns
     .slice(startTurn)
     .map((turn, offset) => turnMarker(startTurn + offset) + renderTurn(turn, runtime))
@@ -984,7 +986,7 @@ function appendNewTurns(startTurn, turns, runtime, session, fingerprints) {
   removeWaitingTurns();
   chatInner.insertAdjacentHTML("beforeend", html + waitingTurnsHtml());
   highlightCodeBlocks();
-  finishChatUpdate(session, fingerprints, turns.length);
+  finishChatUpdate(session, snapshot, turns.length);
   return true;
 }
 
@@ -1001,11 +1003,11 @@ function syncPendingTurn(session) {
 
 /** The shape of a conversation, while the first messages of a session are on their way. */
 function showSkeleton() {
-  if (ui.renderedSessionId === null && chatInner.firstElementChild?.className === "skeleton") return;
+  if (ui.renderedSessionKey === null && chatInner.firstElementChild?.className === "skeleton") return;
   chatInner.innerHTML = '<div class="skeleton" aria-label="Loading the conversation"><i></i><i></i><i></i><i></i></div>';
   ui.chatStructure = "";
   ui.chatToolState = "";
-  ui.renderedSessionId = null;
+  ui.renderedSessionKey = null;
   ui.renderedMessages = [];
   ui.renderedTurnCount = 0;
   syncMessageRail();
@@ -1021,7 +1023,7 @@ function renderChat() {
     ui.chatStructure = "";
     ui.chatToolState = "";
     ui.railSignature = "";
-    ui.renderedSessionId = null;
+    ui.renderedSessionKey = null;
     ui.renderedMessages = [];
     ui.renderedTurnCount = 0;
     msgRail.hidden = true;
@@ -1033,20 +1035,21 @@ function renderChat() {
     showSkeleton();
     return;
   }
-  const sameSession = ui.renderedSessionId === session.id;
+  const sameSession = ui.renderedSessionKey === sessionKey(session.id, session.host);
   const forced = sameSession && !ui.chatStructure;
-  const fingerprints = ui.messages.map(messageFingerprint);
+  const snapshot = ui.messages.slice();
+  const samePrefix = sameSession && snapshot.length >= ui.renderedMessages.length
+    && ui.renderedMessages.every((message, index) => sameMessage(message, snapshot[index]));
   const structure = [
     session.id,
     hostOffline(session),
     outbox.waiting(selectionKey()).map((entry) => `${entry.id}:${entry.state}`).join(),
-    fingerprints.join(","),
   ].join("|");
   const toolStates = ui.messages
     .filter((message) => message.kind === "tool" && message.tool)
     .map((message) => `${message.seq}:${message.tool.status || ""}`)
     .join(",");
-  if (structure === ui.chatStructure && sameSession) {
+  if (structure === ui.chatStructure && samePrefix && snapshot.length === ui.renderedMessages.length) {
     let patched = false;
     if (toolStates !== ui.chatToolState) {
       ui.chatToolState = toolStates;
@@ -1072,11 +1075,7 @@ function renderChat() {
     ? new Set([...chatInner.querySelectorAll("details[open][data-key]")].map((el) => el.dataset.key))
     : new Set();
   const turns = buildTurns(ui.messages);
-  const appended =
-    sameSession &&
-    ui.renderedMessages.length > 0 &&
-    fingerprints.length >= ui.renderedMessages.length &&
-    ui.renderedMessages.every((value, index) => value === fingerprints[index]);
+  const appended = samePrefix && ui.renderedMessages.length > 0;
   if (!forced && appended && ui.renderedTurnCount > 0 && ui.renderedTurnCount <= turns.length) {
     const fresh = ui.messages.slice(ui.renderedMessages.length);
     if (!fresh.length) {
@@ -1086,18 +1085,18 @@ function renderChat() {
     const first = fresh[0];
     const teammateFirst = !first.from && /<teammate-message\b/i.test(String(first.text || ""));
     const userFirst = first.role === "user" && first.kind !== "tool" && !teammateFirst;
-    if (!userFirst && !teammateFirst && appendChatItems(fresh, runtime, turns.length, session, fingerprints)) {
+    if (!userFirst && !teammateFirst && appendChatItems(fresh, runtime, turns.length, session, snapshot)) {
       return;
     }
     if (
       userFirst &&
       turns.length > ui.renderedTurnCount &&
-      appendNewTurns(ui.renderedTurnCount, turns, runtime, session, fingerprints)
+      appendNewTurns(ui.renderedTurnCount, turns, runtime, session, snapshot)
     ) {
       return;
     }
     const startTurn = Math.max(0, ui.renderedTurnCount - 1);
-    if (replaceChatTail(startTurn, turns, runtime, openKeys, session, fingerprints)) {
+    if (replaceChatTail(startTurn, turns, runtime, openKeys, session, snapshot)) {
       return;
     }
   }
@@ -1113,8 +1112,8 @@ function renderChat() {
   for (const details of chatInner.querySelectorAll("details[data-key]")) {
     if (openKeys.has(details.dataset.key)) details.open = true;
   }
-  ui.renderedSessionId = session.id;
-  ui.renderedMessages = fingerprints;
+  ui.renderedSessionKey = sessionKey(session.id, session.host);
+  ui.renderedMessages = snapshot;
   ui.renderedTurnCount = turns.length;
   applyCachedFileChecks();
   scheduleFileChecks();
@@ -1190,15 +1189,15 @@ function userTurnAbove() {
 
 function updateJumpUser() {
   const turn = state.selected ? userTurnAbove() : null;
+  // A host switch or transcript reset can reuse the same session and sequence.
+  // Only a turn still on the page can reuse its preview while scrolling.
+  if (turn && turn === jumpTurn) return;
   jumpTurn = turn;
   if (!turn) {
     jumpUserBtn.hidden = true;
     return;
   }
   jumpUserBtn.hidden = false;
-  const seq = `${state.selected.id}:${turn.dataset.seq || ""}`;
-  if (jumpUserBtn.dataset.seq === seq) return;
-  jumpUserBtn.dataset.seq = seq;
   const node = turn.querySelector(".user-text") || turn.querySelector(".bubble");
   const text = (node?.textContent || "").replace(/\s+/g, " ").trim();
   jumpUserText.textContent = text || turn.querySelector(".user-images")?.ariaLabel || "Your message";
@@ -1810,7 +1809,7 @@ const held = heldPanel($("#held"), {
 /** A message that waits stands above the message box. A question of the session comes first. */
 function renderHeld() {
   // After a switch the last conversation stays for two frames, and so does its card.
-  if (ui.renderedSessionId && ui.renderedSessionId !== ui.selectedId) return;
+  if (ui.renderedSessionKey && ui.renderedSessionKey !== selectionKey()) return;
   const row = state.sessions.find(sameSelection);
   held.update(needsTerminalInput(row) ? null : row);
 }
@@ -2073,7 +2072,11 @@ function applyMessages(selected) {
     if (index >= 0) ui.messages[index] = update;
   }
   ui.after = typeof selected.nextSeq === "number" ? selected.nextSeq : ui.after;
-  for (const entry of outbox.settle(key, ui.messages)) attachments.release(entry.attached);
+  settleOutbox(key, ui.messages);
+}
+
+function settleOutbox(key, messages) {
+  for (const entry of outbox.settle(key, messages)) attachments.release(entry.attached);
 }
 
 function apply(data) {
@@ -2546,7 +2549,7 @@ async function sendMessage() {
   const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
   const pastes = count - images.length;
   const summary = pastes > 1 ? pastes + " text pastes" : pastes ? "Pasted text" : "";
-  const entry = outbox.post(draftKey, { text: text.trim(), shown: text.trim() || summary, images, attached, after: ui.after });
+  const entry = outbox.post(draftKey, { requestId, text: text.trim(), shown: text.trim() || summary, images, attached, after: ui.after });
   composerEl.value = "";
   ui.drafts.delete(draftKey);
   resizeComposer();
@@ -2562,12 +2565,15 @@ async function sendMessage() {
       body: count ? attachments.body(payload, attached) : JSON.stringify(payload),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.ok !== true) {
+    if (!response.ok || data.ok !== true || (data.requestId != null && data.requestId !== entry.requestId)) {
       const error = new Error(data.error || (response.ok ? "" : `HTTP ${response.status}`));
       error.code = response.ok ? "unconfirmed" : data.code;
       throw error;
     }
     outbox.arrived(draftKey, entry, data.queued === true, refreshOutbox);
+    // An echo can arrive before the HTTP response, even as the user switches hosts.
+    const transcript = ui.messagesSessionId === draftKey ? ui.messages : recent.get(draftKey)?.messages;
+    if (transcript) settleOutbox(draftKey, transcript);
     if (!ui.events) schedule(250);
   } catch (error) {
     // Nothing retries on its own. An uncertain or partial delivery needs a look at the

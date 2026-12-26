@@ -35,7 +35,7 @@ async (page) => {
           const data = {
             sessions: rows, remoteLoading: [], remoteErrors: {},
             selected: selected ? { ...selected, nextSeq: 1, reset: true, messages: [
-              { role: "assistant", seq: 1, text: "Transcript of " + selected.title + (window.badgeFile ? ". Wrote `" + window.badgeFile + "`." : ""), kind: "text" },
+              { role: "assistant", seq: 1, text: (selected.host === "Local" ? "red" : "sky") + (window.badgeFile ? ". Wrote `" + window.badgeFile + "`." : ""), kind: "text" },
             ] } : null,
           };
           this.dispatchEvent(new MessageEvent("state", { data: JSON.stringify(data) }));
@@ -85,6 +85,8 @@ async (page) => {
     await rowNamed("Office copy").click();
     await tab.waitForFunction(() => document.querySelector("#title")?.textContent === "Office copy");
 
+    const transcript = tab.locator("#chat-inner .turn.assistant");
+    await transcript.getByText("sky", { exact: true }).waitFor();
     const current = await tab.locator('.thread[aria-current="true"]').allInnerTexts();
     check(current.length === 1 && current[0].includes("Office copy"), `Highlight on ${JSON.stringify(current)}`);
     check(await tab.locator("#title").textContent() === "Office copy", "Header shows the other host's title");
@@ -92,11 +94,65 @@ async (page) => {
     await tab.locator("#composer").fill("office draft");
     await rowNamed("Local copy").click();
     await tab.waitForFunction(() => document.querySelector("#title")?.textContent === "Local copy");
+    await transcript.getByText("red", { exact: true }).waitFor();
     check(await tab.locator("#composer").inputValue() === "", "Office draft shown on the Local session");
     await tab.locator("#composer").fill("local draft");
     await rowNamed("Office copy").click();
     await tab.waitForFunction(() => document.querySelector("#title")?.textContent === "Office copy");
+    await transcript.getByText("sky", { exact: true }).waitFor();
+    check(!(await transcript.getByText("red", { exact: true }).count()), "Local text stayed in the Office conversation");
+    // A reset can reuse the same sequence number, kind and text length.
+    await tab.evaluate(() => {
+      const source = window.eventSources.findLast(s => !s.closed && s.target.host === "office");
+      const row = window.fixtureRows.find(r => r.host === "office");
+      const selected = { ...row, reset: true, nextSeq: 1,
+        messages: [{ role: "assistant", seq: 1, kind: "text", text: "sun" }] };
+      source.dispatchEvent(new MessageEvent("state", { data: JSON.stringify({
+        sessions: window.fixtureRows, remoteLoading: [], remoteErrors: {}, selected,
+      }) }));
+    });
+    await transcript.getByText("sun", { exact: true }).waitFor();
     check(await tab.locator("#composer").inputValue() === "office draft", "Office draft lost on return");
+
+    // The transcript reaches the page before its HTTP acknowledgement.
+    // Switch hosts while that response is in flight.
+    let finishSend;
+    const ack = new Promise(resolve => { finishSend = resolve; });
+    let sent;
+    await tab.route("**/sessions/dup/messages", async route => {
+      sent = route.request().postDataJSON();
+      await ack;
+      await route.fulfill({ json: { ok: true, requestId: sent.requestId } });
+    });
+    await tab.locator("#send").click();
+    await waitUntil(() => Boolean(sent), "No send request");
+    check(sent.expectedHost === "office" && sent.requestId, "Send lost its host or request ID");
+    const pending = tab.locator(".turn.user.pending");
+    await pending.waitFor();
+    await tab.evaluate(() => {
+      const source = window.eventSources.findLast(s => !s.closed && s.target.host === "office");
+      const row = window.fixtureRows.find(r => r.host === "office");
+      const selected = { ...row, reset: false, nextSeq: 3,
+        messages: [{ role: "user", seq: 2, kind: "text", text: "office draft" }] };
+      source.dispatchEvent(new MessageEvent("state", { data: JSON.stringify({
+        sessions: window.fixtureRows, remoteLoading: [], remoteErrors: {}, selected,
+      }) }));
+    });
+    await tab.locator(".turn.user:not(.pending)").getByText("office draft").waitFor();
+    check(await pending.count() === 1, "An unconfirmed send disappeared");
+    await rowNamed("Local copy").click();
+    await transcript.getByText("red", { exact: true }).waitFor();
+    check(await pending.count() === 0, "Local inherited the pending Office send");
+    finishSend();
+    await tab.waitForFunction(async () => {
+      const app = document.querySelector('script[type="module"][src$="/app.js"]');
+      const outbox = await import(new URL("outbox.js", app.src).href);
+      return !outbox.waiting("office\ndup").length;
+    });
+    check(await tab.locator("#composer").inputValue() === "local draft", "Office response changed the Local draft");
+    await rowNamed("Office copy").click();
+    await transcript.getByText("sky", { exact: true }).waitFor();
+    check(await pending.count() === 0, "Office lost its acknowledged echo while Local was open");
 
     // A live update adds a file that the prefetch did not check. Its badge check
     // stays in flight. Then the Office session gets a new file, and that check must run.
@@ -112,10 +168,38 @@ async (page) => {
     await pushFile("office", "late.md", 2, 3);
     await waitUntil(() => requests.some(request => request.host === "office" && request.paths.includes("late.md")),
       `The Office badge check waited on the Local check: ${JSON.stringify(requests)}`);
+    // A reset or a different host can reuse the same user sequence. The preview
+    // above a long answer must belong to the turn now on the page.
+    const preview = async (host, text) => {
+      await tab.evaluate(([host, text]) => {
+        const source = window.eventSources.findLast(s => !s.closed && s.target.host === host);
+        const row = window.fixtureRows.find(r => r.host === host);
+        const selected = { ...row, reset: true, nextSeq: 2, messages: [
+          { role: "user", seq: 1, kind: "text", text },
+          { role: "assistant", seq: 2, kind: "text", text: "A long answer.\n\n".repeat(80) },
+        ] };
+        source.dispatchEvent(new MessageEvent("state", { data: JSON.stringify({
+          sessions: window.fixtureRows, remoteLoading: [], remoteErrors: {}, selected,
+        }) }));
+      }, [host, text]);
+      await tab.locator(".turn.user .user-text").filter({ hasText: text }).waitFor();
+      await tab.evaluate(() => {
+        const chat = document.querySelector("#chat");
+        chat.scrollTop = chat.scrollHeight;
+        chat.dispatchEvent(new Event("scroll"));
+      });
+      await tab.locator("#jump-user").waitFor();
+      check(await tab.locator("#jump-user-text").textContent() === text, `Stale jump preview for ${host}: ${text}`);
+    };
+    await preview("office", "office one");
+    await preview("office", "office two");
+    await rowNamed("Local copy").click();
+    await tab.waitForFunction(() => document.querySelector("#title")?.textContent === "Local copy");
+    await preview("Local", "local copy");
     check(errors.length === 0, errors.join("\n"));
   } finally {
     releaseHeld();
     await context.close();
   }
-  return "Same session id on two hosts: highlight, header and drafts follow the host";
+  return "Same session id on two hosts: transcript, highlight, header and drafts follow the host";
 }
