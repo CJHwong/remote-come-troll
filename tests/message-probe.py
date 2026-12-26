@@ -112,7 +112,7 @@ def asking(address, text):
 class Agent:
     """One real client in its own tmux window, and the model behind it."""
 
-    def __init__(self, rig, kind, name, options, first=True):
+    def __init__(self, rig, kind, name, options, first=True, in_shell=False):
         self.rig, self.kind, self.name = rig, kind, name
         # What the agent does when the words that start a turn contain the key.
         self.on = {}
@@ -120,7 +120,10 @@ class Agent:
         command = [*self.client(), *options, *([f"I am {name}"] if first else [])]
         window = ("-n", name, "-c", str(rig.work))
         report = ("-P", "-F", "#{pane_id}")
-        self.pane = rig.tmux("new-window", "-d", *report, *window, *command).strip()
+        program = ("bash", "--norc", "-i") if in_shell else command
+        self.pane = rig.tmux("new-window", "-d", *report, *window, *program).strip()
+        if in_shell:
+            self.enter(shlex.join(command))
         self.session = until(f"{name} in the list", self.row, 60)["id"]
         self.address = f"Local/{self.session}"
         if first:
@@ -180,6 +183,11 @@ class Agent:
 
     def key(self, name):
         self.rig.tmux("send-keys", "-t", self.pane, name)
+
+    def enter(self, line):
+        """Type a line for the shell of this pane."""
+        self.rig.tmux("send-keys", "-t", self.pane, "-l", line)
+        self.key("Enter")
 
     def say(self, text):
         self.type(text)
@@ -242,6 +250,12 @@ class Agent:
         """The user of the page sends a message to this agent."""
         path = f"/api/sessions/{self.session}/messages"
         return self.rig.call(path, {"text": text, "expectedHost": "Local"})
+
+    def terminal(self, action, **values):
+        """What the terminal of the page sends: `keys` or `input`."""
+        values |= {"expectedHost": "Local", "expectedPaneId": self.pane}
+        status, reply = self.rig.call(f"/api/sessions/{self.session}/{action}", values)
+        assert status == 200, reply
 
     def attach(self, text, *pastes):
         """The same with texts that the page shows as cards."""
@@ -449,8 +463,8 @@ class Rig:
         assert result.returncode == 0, result.stderr
         return result.stdout
 
-    def agent(self, kind, name, options=FULL, first=True):
-        agent = Agent(self, kind, name, options[kind], first)
+    def agent(self, kind, name, options=FULL, first=True, in_shell=False):
+        agent = Agent(self, kind, name, options[kind], first, in_shell)
         self.agents.append(agent)
         return agent
 
@@ -541,6 +555,8 @@ def held_until_the_user_decides(kind, receiver="claude"):
         assert not any(QUESTION in turn.said for turn in helper.model.turns), (
             "it arrived"
         )
+        # The user presses the button, so the message may end the view of older rows.
+        rig.tmux("copy-mode", "-t", helper.pane)
         status, reply = helper.decide(card, "release")
         assert status == 200, reply
         helper.got(QUESTION)
@@ -729,19 +745,86 @@ def an_open_menu_gets_no_key(kind):
     return check
 
 
-def an_old_message_stays_the_last_one(rig):
-    """Two times Escape shows the messages of Codex, and an Enter goes back to one of them."""
-    helper = rig.agent("codex", "browse")
-    for _ in range(2):
-        helper.key("Escape")
-        time.sleep(0.5)
-    until("the old messages", lambda: "esc back" in helper.screen())
-    status, reply = helper.post("Hello")
+def another_view_takes_no_message(kind, words, *keys, at_work=False):
+    """A text gets lost there, or the Enter takes an old message. The page says so."""
+
+    def check(rig):
+        agent = rig.agent(kind, f"another view {kind} {len(keys)} {at_work}")
+        if at_work:
+            slow = Shell("sleep 8")
+            agent.on["Take your time"] = lambda turn: "Done." if turn.results else slow
+            agent.write("Take your time")
+            until("the work", lambda: not agent.is_free())
+        for key in keys:
+            agent.key(key)
+            time.sleep(0.5)
+        until("the view", lambda: words in agent.screen())
+        status, reply = agent.post("Hello")
+        assert (status, reply["code"]) == (409, "permission_prompt"), reply
+        agent.key("Escape")
+        until("the input box", lambda: words not in agent.screen())
+        until("the agent is free", agent.is_free)
+        agent.write("Hello")
+        agent.got("Hello")
+
+    return check
+
+
+def a_stopped_agent_gets_no_message(kind):
+    """After Ctrl+Z the shell reads the pane, and it would run the message as a command."""
+
+    def check(rig):
+        agent = rig.agent(kind, f"stopped {kind}", in_shell=True)
+        agent.key("C-z")
+        until("the shell", lambda: agent.screen().rstrip().endswith("$"))
+        # `bg` lets Codex work on, but the shell keeps the pane. `fg` brings each agent back, and
+        # the user can type both from the page.
+        for command in ("bg", "fg"):
+            status, reply = agent.post("touch made-up")
+            assert (status, reply["code"]) == (409, "permission_prompt"), reply
+            assert "touch" not in agent.screen(), agent.screen()
+            agent.terminal("input", kind="text", text=command)
+            agent.terminal("keys", key="Enter")
+            time.sleep(1)
+        until("the agent", lambda: not agent.screen().rstrip().endswith(("$", "fg")))
+        time.sleep(2)
+        agent.write("Hello again")
+        agent.got("Hello again")
+
+    return check
+
+
+def a_run_without_a_screen_gets_no_message(rig):
+    """It has a row and the pane of the agent that started it. That agent would get the text."""
+    agent = rig.agent("claude", "starts a run")
+    agent.on["A slow answer"] = lambda turn: time.sleep(10) or "Ready."
+    command = shlex.join([*agent.client(), "-p", "A slow answer"])
+    start = Shell(f"{command} </dev/null")
+    agent.on["Start it"] = lambda turn: "Done." if turn.results else start
+    agent.write("Start it")
+
+    def row_of_the_run():
+        rows = rig.call("/api/state")[1]["sessions"]
+        rows = [row for row in rows if row["paneId"] == agent.pane]
+        return next((row for row in rows if row["id"] != agent.session), None)
+
+    run = until("the row of the run", row_of_the_run)
+    message = {"text": "Hello run", "expectedHost": "Local"}
+    status, reply = rig.call(f"/api/sessions/{run['id']}/messages", message)
     assert (status, reply["code"]) == (409, "permission_prompt"), reply
-    helper.key("Escape")
-    until("the input box", lambda: "esc back" not in helper.screen())
-    helper.write("Hello")
-    helper.got("Hello")
+    assert "Hello run" not in agent.screen(), agent.screen()
+
+
+def an_agent_ends_no_view_of_a_person(rig):
+    asker, helper = rig.pair("reading", "claude", "claude")
+    rig.tmux("copy-mode", "-t", helper.pane)
+    result = asker.ask(helper)
+    assert "error busy: Somebody looks at older rows" in result.stderr, result
+    views = rig.tmux("display-message", "-p", "-t", helper.pane, "#{pane_in_mode}")
+    assert views.strip() == "1", views
+    rig.tmux("copy-mode", "-q", "-t", helper.pane)
+    sent(asker.ask(helper))
+    helper.got(QUESTION)
 
 
 def a_scrolled_pane_gets_the_whole_message(kind):
@@ -749,9 +832,14 @@ def a_scrolled_pane_gets_the_whole_message(kind):
 
     def check(rig):
         agent = rig.agent(kind, f"scrolled {kind}")
-        for text in ("Hello again", "Two lines\nin one message"):
+        # A second view can lie on the first one.
+        for text, *more in (
+            ("Hello again",),
+            ("Two lines\nin one message", "clock-mode"),
+        ):
             until("the agent is free", agent.is_free)
-            rig.tmux("copy-mode", "-t", agent.pane)
+            for view in ("copy-mode", *more):
+                rig.tmux(view, "-t", agent.pane)
             agent.write(text)
             first = text.splitlines()[0]
             assert agent.got(first) == text, agent.got(first)
@@ -1140,7 +1228,19 @@ CASES = {
     "lines-pi": a_dialog_with_several_lines_gets_no_text,
     "wake-pi": an_extension_changes_no_answer,
     "dots-pi": a_name_with_a_dot_is_a_session_too,
-    "browse": an_old_message_stays_the_last_one,
+    "browse": another_view_takes_no_message("codex", "esc back", "Escape", "Escape"),
+    "search": another_view_takes_no_message("codex", "reverse-i-search:", "C-r"),
+    "transcript": another_view_takes_no_message(
+        "claude", "Showing detailed transcript", "C-o"
+    ),
+    "transcript-at-work": another_view_takes_no_message(
+        "claude", "Showing detailed transcript", "C-o", at_work=True
+    ),
+    "no-screen": a_run_without_a_screen_gets_no_message,
+    "stopped-claude": a_stopped_agent_gets_no_message("claude"),
+    "stopped-codex": a_stopped_agent_gets_no_message("codex"),
+    "stopped-pi": a_stopped_agent_gets_no_message("pi"),
+    "reading": an_agent_ends_no_view_of_a_person,
     "scrolled-claude": a_scrolled_pane_gets_the_whole_message("claude"),
     "scrolled-codex": a_scrolled_pane_gets_the_whole_message("codex"),
     "scrolled-pi": a_scrolled_pane_gets_the_whole_message("pi"),
