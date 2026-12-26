@@ -6,6 +6,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A message no longer goes to the shell after somebody pressed Ctrl+Z in the agent. The shell ran
+  the text as a command. The page now asks for `fg` first.
+- A message to a session that another agent runs without a screen, such as `claude -p`, no longer
+  goes to that other agent. It is refused now.
+- A message no longer gets lost while Claude Code shows its transcript (Ctrl+O), or while Codex
+  searches the older messages (Ctrl+R). The page said that it was sent. It now asks you to close
+  the view first.
+- A message arrives whole also when two tmux views are open in the pane, such as the list of keys on
+  top of the older rows.
+- **Send it** for a held message works while somebody looks at older rows in the terminal of the
+  receiver. If it cannot go out, the card now names the reason, such as an open menu.
+- On a phone, **Terminal** covered the reason why a message was not sent. It now shows the reason too.
+
 ## [0.10.0] - 2026-12-26
 
 ### Added
