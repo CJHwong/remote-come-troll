@@ -92,9 +92,7 @@ impl AgentGateway for Claude {
         Readiness::LiveStatus
     }
     fn draft(&self, view: &View) -> Draft {
-        let Some(screen) = Screen::read(view) else {
-            return Draft::Unreadable;
-        };
+        let screen = Screen::of(view);
         match screen.input_box(['❯', '\u{a0}']) {
             None => Draft::Unreadable,
             Some(text) if text.iter().all(Cell::is_blank) => Draft::Empty,
@@ -111,7 +109,7 @@ impl AgentGateway for Claude {
         !screen.is_in_a_box() && TRANSCRIPT.iter().any(is_transcript)
     }
     fn shown_rights(&self, view: &View) -> Option<Rights> {
-        let screen = Screen::read(view)?;
+        let screen = Screen::of(view);
         let footer = screen.footer(FOOTER);
         let mut shown = MODES
             .iter()
@@ -433,6 +431,16 @@ mod tests {
         assert_eq!(draft("\x1b[39m❯\u{a0}   \x1b[7m \x1b[0m", 5), Draft::Empty);
     }
 
+    /// The picture holds the newest rows then too.
+    #[test]
+    fn a_person_who_looks_at_older_rows_hides_nothing() {
+        let mut view = view("❯\u{a0}", 2, "plan mode on");
+        view.scrolled = true;
+        assert_eq!(Claude.draft(&view), Draft::Empty);
+        let plan = Rights::Limited("plan".into());
+        assert_eq!(Claude.shown_rights(&view), Some(plan));
+    }
+
     /// tmux does not repeat a style that the row above left on.
     #[test]
     fn a_hint_can_start_in_the_style_of_the_border() {
@@ -469,9 +477,6 @@ mod tests {
             assert_eq!(draft(other, 2), Draft::Unreadable, "{other:?}");
         }
         let empty = || view("❯\u{a0}", 2, "");
-        let mut scrolled = empty();
-        scrolled.scrolled = true;
-        assert_eq!(Claude.draft(&scrolled), Draft::Unreadable);
         for row in [2, 4] {
             let mut open = empty();
             open.rows[row] = "─────────".into();
@@ -552,9 +557,6 @@ mod tests {
         for cut in ["  ⏵⏵ bypass", "  ⏸ plan mo", "  ⏵⏵ new mode on"] {
             assert_eq!(shown(cut), Some(Rights::Unknown), "{cut:?}");
         }
-        let mut scrolled = view("❯\u{a0}", 2, "plan mode on");
-        scrolled.scrolled = true;
-        assert_eq!(Claude.shown_rights(&scrolled), None);
     }
 
     #[test]

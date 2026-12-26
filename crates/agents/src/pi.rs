@@ -98,7 +98,7 @@ impl AgentGateway for Pi {
         Readiness::ConfirmedThread
     }
     fn draft(&self, view: &View) -> Draft {
-        Screen::read(view).map_or(Draft::Unreadable, |screen| screen::draft(&screen))
+        screen::draft(&Screen::of(view))
     }
     /// An extension of the user can hide every event of a dialog, so only the screen tells it.
     fn shows_menu(&self, view: &View) -> bool {

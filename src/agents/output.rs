@@ -161,7 +161,7 @@ fn next_step(code: &str) -> &'static str {
         "unknown_agent" => "Pick another session from `rc-troll agents`.",
         "chain_limit" => "Do not pass it on. Answer with what you have.",
         "busy" => "Try again later, or go on without it.",
-        "waiting" => "Tell the user which session waits for an answer.",
+        "waiting" => "Tell the user to look at that session.",
         "draft" => "Tell the user to look at the input box of that session.",
         "too_large" => "Write the text into a file and send the path.",
         "full" => "Wait until some open messages end.",

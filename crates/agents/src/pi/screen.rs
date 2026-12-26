@@ -268,11 +268,14 @@ mod tests {
         assert_eq!(read(&[RULE, EMPTY, RULE], (0, 9)).0, Draft::Unreadable);
     }
 
-    /// The message of a user ends the view of older rows, so a menu behind it still counts.
+    /// The picture holds the newest rows then too.
     #[test]
-    fn a_menu_is_seen_while_a_person_looks_at_older_rows() {
+    fn a_person_who_looks_at_older_rows_hides_nothing() {
         let list = [RULE, " → alpha", RULE, FOOTER];
-        for (rows, menu) in [(&list[..], true), (&[RULE, EMPTY, RULE], false)] {
+        for (rows, draft, menu) in [
+            (&list[..], Draft::Unreadable, true),
+            (&[RULE, EMPTY, RULE], Draft::Empty, false),
+        ] {
             let view = View {
                 rows: rows.iter().map(|row| (*row).into()).collect(),
                 cursor: (0, 1),
@@ -280,7 +283,7 @@ mod tests {
             };
             let pi = find("pi").unwrap();
             assert_eq!(pi.shows_menu(&view), menu);
-            assert_eq!(pi.draft(&view), Draft::Unreadable);
+            assert_eq!(pi.draft(&view), draft);
         }
     }
 }
