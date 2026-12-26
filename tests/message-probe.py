@@ -724,6 +724,34 @@ def a_draft_stays_as_it_is(kind):
     return check
 
 
+def a_queued_question_waits_for_the_draft(rig):
+    """Two Codex clients, one draft, a cancellation and a retry with the same id."""
+    asker, helper = rig.pair("queued", "codex", "codex")
+    draft = "Keep this draft"
+    helper.type(draft)
+    sender = {SENDER[asker.kind]: asker.session}
+
+    def queue(text, request):
+        result = asker.ask(helper, text, "--request-id", request)
+        assert result.returncode == 0 and " queued\n" in result.stdout, result
+        return result.stdout.split()[0]
+
+    withdrawn = "Withdraw this question"
+    first = queue(withdrawn, "withdraw")
+    canceled = rig.run("task", first, "--cancel", env=sender)
+    assert canceled.stdout == "canceled\n", canceled
+    address = queue(QUESTION, "repeat")
+    assert queue(QUESTION, "repeat") == address
+    assert draft in helper.screen()
+    helper.key("Enter")
+    assert helper.got(draft).strip() == draft
+    answer = rig.run("task", address, "--wait", env=sender)
+    assert answer.stdout.startswith(f"done\n\n{ANSWER}"), answer
+    received = [turn.said for turn in helper.model.turns]
+    assert not any(withdrawn in text for text in received)
+    assert sum(QUESTION in text for text in received) == 1
+
+
 def an_open_menu_gets_no_key(kind):
     """A letter is a command there. In the hook list of Codex, `t` means "trust all"."""
     command, title = {
@@ -1226,6 +1254,7 @@ CASES = {
     "busy-pi": a_busy_agent_is_left_alone("pi"),
     "draft-claude": a_draft_stays_as_it_is("claude"),
     "draft-codex": a_draft_stays_as_it_is("codex"),
+    "queued-codex": a_queued_question_waits_for_the_draft,
     "draft-pi": a_draft_stays_as_it_is("pi"),
     "menu-claude": an_open_menu_gets_no_key("claude"),
     "menu-codex": an_open_menu_gets_no_key("codex"),
