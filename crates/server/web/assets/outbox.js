@@ -2,6 +2,8 @@
 // A message says how far it got, right below its own text.
 const WAITS_FOR = 45000;
 const lists = new Map();
+// A transcript snapshot can repeat the same echo across many updates.
+const consumed = new Map();
 
 const NOTES = {
   sending: "Sending",
@@ -28,13 +30,17 @@ export function take(key, id) {
   const entry = waiting(key).find((message) => message.id === id);
   const rest = waiting(key).filter((message) => message !== entry);
   if (rest.length) lists.set(key, rest);
-  else lists.delete(key);
+  else {
+    lists.delete(key);
+    consumed.delete(key);
+  }
   if (entry) clearTimeout(entry.timer);
   return entry;
 }
 
 /** The server has the message. `changed` runs when the conversation stays silent about it. */
 export function arrived(key, entry, queued, changed) {
+  if (!waiting(key).includes(entry)) return;
   entry.state = queued ? "queued" : "sent";
   if (queued) return;
   entry.timer = setTimeout(() => {
@@ -55,13 +61,27 @@ const typed = ({ kind, text }) => words(kind === "shell" ? `!${text}` : text);
 /** Pi takes a picture only as a file, so the conversation has nothing but its mark. */
 const pictures = ({ images, text }) => images?.length || String(text || "").split(/\[Image #\d+\]/).length - 1;
 
+// Terminal transcripts usually have no request id. Compare the complete
+// ordered paste and caption. A picture count alone cannot identify a send.
+function echoes(entry, message) {
+  if (message.requestId != null) return message.requestId === entry.requestId;
+  if (entry.state === "sending") return false;
+  if (!entry.attached.length) return !message.images?.length && typed(message) === words(entry.text);
+  if (pictures(message) !== entry.images.length) return false;
+  if (entry.images.length && entry.state === "unsure") return false;
+  const pastes = entry.attached.filter((part) => part.kind === "paste").map((part) => part.text);
+  const text = entry.images.length ? typed(message).replace(/\[Image #\d+\]/g, " ") : typed(message);
+  return words(text) === words([...pastes, entry.text].join("\n"));
+}
+
 /** Takes out each message that the conversation now shows, and gives them back. */
 export function settle(key, messages) {
-  const used = new Set();
+  const used = consumed.get(key) || new Set();
+  // nextSeq is the last visible sequence. The row at that position predates this send.
   const shows = (entry) => messages.find((message) => {
-    if (message.role !== "user" || message.from || message.seq < entry.after || used.has(message.seq)) return false;
-    if (entry.attached.length) return pictures(message) >= entry.images.length;
-    return typed(message) === words(entry.text);
+    if (message.role !== "user" || message.from || !Number.isSafeInteger(message.seq)
+        || message.seq <= entry.after || used.has(message.seq)) return false;
+    return echoes(entry, message);
   });
   const settled = [];
   for (const entry of waiting(key)) {
@@ -70,10 +90,12 @@ export function settle(key, messages) {
     used.add(match.seq);
     settled.push(take(key, entry.id));
   }
+  if (used.size && lists.has(key)) consumed.set(key, used);
   return settled;
 }
 
 /** The conversation started over, so its old positions mean nothing. */
 export function restart(key) {
+  consumed.delete(key);
   for (const entry of waiting(key)) entry.after = 0;
 }
