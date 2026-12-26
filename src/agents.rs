@@ -16,6 +16,19 @@ use std::{
 /// The server refuses a longer text in any case. This only bounds what is read.
 const MOST_INPUT: u64 = 1 << 20;
 
+/// A client with many skills does not name each of them to its model.
+const NOTE: &str = "The user lets agent sessions ask each other. If the user wants another session \
+    involved, or if one clearly holds what you need, use the skill \
+    remote-come-troll:ask-another-agent.";
+
+/// What the model of a new session reads while the switch is on.
+pub fn note() -> Option<&'static str> {
+    let config = rc_troll_config::Config::load(None);
+    config
+        .is_ok_and(|config| config.agent_messages.enabled)
+        .then_some(NOTE)
+}
+
 /// Where the server is. The same options select it for `rc-troll serve` and `doctor`.
 #[derive(Args)]
 struct Place {

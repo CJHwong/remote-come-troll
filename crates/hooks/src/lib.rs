@@ -357,7 +357,9 @@ fn agent_for(payload: &Payload) -> &'static str {
     }
 }
 
-fn capture(agent: &str, input: impl Read) -> io::Result<()> {
+/// Whether the recorded event starts a session that a person sees in a tmux pane. The web console
+/// shows no other one, so only this one can ask.
+fn capture(agent: &str, input: impl Read) -> io::Result<bool> {
     let payload = serde_json::from_reader::<_, Payload>(BufReader::new(input))?;
     let agent = if agent == "auto" {
         agent_for(&payload)
@@ -369,16 +371,25 @@ fn capture(agent: &str, input: impl Read) -> io::Result<()> {
     // SAFETY: getppid has no preconditions.
     let parent = unsafe { libc::getppid() };
     let pid = variable("AGENT_HOOK_AGENT_PID").map_or_else(|| parent, |s| s.parse().unwrap_or(0));
-    if let Some(record) = hook_record(agent, payload, ts, pid) {
-        append(&state_directory()?, &hostname()?, &day, &record)?;
-    }
-    Ok(())
+    let Some(record) = hook_record(agent, payload, ts, pid) else {
+        return Ok(false);
+    };
+    append(&state_directory()?, &hostname()?, &day, &record)?;
+    let in_a_pane = record["tmux"].is_string() && record["tty"].is_string();
+    Ok(record["event"] == "SessionStart" && in_a_pane)
 }
 
 /// Report the neutral hook decision even for malformed input, storage errors and suppressed subagent calls.
-pub fn hook(agent: &str) {
-    let _ = capture(agent, io::stdin().lock());
-    let _ = io::stdout().lock().write_all(b"{}\n");
+/// The model of a new session also reads the note, if there is one.
+pub fn hook(agent: &str, note: impl FnOnce() -> Option<&'static str>) {
+    let starts = capture(agent, io::stdin().lock()).unwrap_or(false);
+    let reply = match starts.then(note).flatten() {
+        Some(text) => json!({
+            "hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":text}
+        }),
+        None => json!({}),
+    };
+    let _ = writeln!(io::stdout().lock(), "{reply}");
 }
 
 /// The end bridge is an ordinary command. Its caller reports any diagnostic and exits with status 2.

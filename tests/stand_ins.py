@@ -117,7 +117,10 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         size = int(self.headers.get("content-length") or 0)
-        body = json.loads(self.rfile.read(size) or b"{}")
+        raw = self.rfile.read(size) or b"{}"
+        body = json.loads(raw)
+        if body.get("tools"):
+            self.server.last = raw.decode()
         if "messages" in body and "count_tokens" not in self.path:
             self.claude(body)
         elif "input" in body:
@@ -280,11 +283,11 @@ def codex_call(name, given):
 
 
 def serve(brain):
-    """One model on a free port of loopback. `turns` holds each turn that it was asked, and
-    `usage` is what it says about the length of the conversation."""
+    """One model on a free port of loopback. `turns` holds each turn that it was asked, `last` is
+    all that it read last, and `usage` is what it says about the length of the conversation."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     server.daemon_threads = True
-    server.brain, server.turns, server.closed = brain, [], 0
+    server.brain, server.turns, server.last, server.closed = brain, [], "", 0
     server.usage = USAGE
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
