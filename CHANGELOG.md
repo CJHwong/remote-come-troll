@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-26
+
 ### Added
 
 - Agents can ask each other. An agent sends a message to another Claude Code or Codex session with
