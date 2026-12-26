@@ -149,7 +149,7 @@ If the index is missing or unreadable, the hook still writes the event without a
 | `rc-troll setup [--remote HOST] [--json]` | Inspect installed and available builds, live session hook health, profiles, compatibility and tmux. |
 | `rc-troll setup --component update --apply` | Install this build and refresh an installed sidebar if it differs. |
 | `rc-troll setup --component repair --apply` | Repair the runtime, restart an installed sidebar and recover verified missing compatibility files. |
-| `rc-troll setup --component runtime\|claude\|codex\|tmux --apply` | Deploy one integration locally or with `--remote HOST`. Add `--migrate` to replace an old plugin. |
+| `rc-troll setup --component runtime\|claude\|codex\|pi\|tmux --apply` | Deploy one integration locally or with `--remote HOST`. Add `--migrate` to replace an old plugin. |
 | `rc-troll usage [--json] [ollama\|codex\|claude]` | Read plan usage on this machine: the 5-hour and weekly meters of each tool. The Claude read takes about 10 seconds and uses no tokens. It reads the profile the terminal uses, while the app always reads the default profile. Settings, Integrations, Plan usage saves the tracked tools to `usage.providers`. The web console shows them under the session list. To add an ssh machine with its own account, name it in `usage.machines`, for example `machines = ["avery"]` under `[usage]`. |
 | `rc-troll agents` | List the other agent sessions, one per line. See [Messages between agents](#messages-between-agents). |
 | `rc-troll ask HOST/SESSION 'TEXT'` | Send a message from this agent session to another one. `-` reads the text from standard input. |
