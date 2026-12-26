@@ -6,7 +6,7 @@ pub struct View {
     pub rows: Vec<String>,
     /// The column and the row of the cursor. Both count from 0.
     pub cursor: (usize, usize),
-    /// The terminal shows older rows, so the picture is not what the client draws now.
+    /// A person looks at older rows of the pane. The picture still holds the newest ones.
     pub scrolled: bool,
 }
 

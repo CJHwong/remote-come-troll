@@ -169,9 +169,7 @@ impl<'a> TerminalGateway for Gateways<'a> {
         .await
     }
     async fn press(&self, terminal: &Terminal<'a>, key: &str) -> Result<(), String> {
-        let args = ["send-keys", "-t", terminal.pane(), key];
-        tmux(&terminal.host, terminal.binary, &args, None).await?;
-        Ok(())
+        press_key(&terminal.host, terminal.binary, terminal.pane(), key).await
     }
     async fn store_image(
         &self,
