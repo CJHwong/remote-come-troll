@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Let real agents ask sessions on another machine that the server reaches only by ssh.
 
-Run after `cargo build --bin rc-troll`, with Claude Code and Codex installed:
+Run after `cargo build --bin rc-troll`, with Claude Code and Codex installed. Pi is optional:
 
     python3 tests/remote-message-probe.py target/debug/rc-troll [CASE ...]
 
@@ -10,6 +10,7 @@ server. A stand-in for ssh runs each command there, so nothing leaves this compu
 """
 
 import importlib.util
+import shutil
 import signal
 import sys
 import time
@@ -191,6 +192,9 @@ CASES = {
     "codex-to-claude": one_answer("codex", "claude"),
     "held-claude-to-codex": held_until_the_user_decides("claude", "codex"),
     "held-codex-to-claude": held_until_the_user_decides("codex", "claude"),
+    "claude-to-pi": one_answer("claude", "pi"),
+    "pi-to-codex": one_answer("pi", "codex"),
+    "held-claude-to-pi": held_until_the_user_decides("claude", "pi"),
     "busy": a_busy_session_is_left_alone,
     "closed": a_closed_session_gives_no_answer,
     # This one cuts the line for all, so it is the last one.
@@ -214,6 +218,9 @@ def main():
     unknown = [name for name in names if name not in CASES]
     if unknown:
         sys.exit(f"no such case: {', '.join(unknown)}")
+    if not shutil.which("pi"):
+        print("skip  the cases of Pi: it is not installed", flush=True)
+        names = [name for name in names if "pi" not in name.split("-")]
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     probe.Agent.row = own_row
     binary = Path(sys.argv[1]).resolve()
