@@ -215,7 +215,7 @@ impl ConversationGateway<Session> for Store {
             Failure::new(
                 Kind::Broken,
                 "transcript",
-                "This session has no transcript yet.",
+                "The server does not find the conversation of the session that asks.",
             )
         })
     }
