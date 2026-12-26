@@ -145,6 +145,12 @@ impl Screen {
             .eq(mark)
             .then_some(rest)
     }
+    /// The cursor stands in an input box of any height.
+    pub fn is_in_a_box(&self) -> bool {
+        let row = self.cursor.1;
+        let has_border = |mut rows: std::ops::Range<usize>| rows.any(|row| self.is_border(row));
+        has_border(0..row) && has_border(row + 1..self.rows.len())
+    }
     /// The cursor stands before the first character of the box.
     pub fn is_at_start(&self) -> bool {
         self.cursor.0 == FIRST
