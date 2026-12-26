@@ -1097,7 +1097,9 @@ async (page) => {
     // The conversation of the open session shows one more message of its user.
     server.say = (text, kind = "text") => tab.evaluate((shown) => {
       const { selected } = window.lastState;
-      const seq = selected.nextSeq + 1;
+      // As on the server, no two messages share a number. A real update can set nextSeq back here.
+      const seq = Math.max(selected.nextSeq, window.lastSaid || 0) + 1;
+      window.lastSaid = seq;
       window.tell({ ...selected, messages: [{ seq, role: "user", ...shown }], toolUpdates: [], reset: false, nextSeq: seq });
     }, { text, kind });
     server.hold = (id, list) => {
