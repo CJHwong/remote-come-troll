@@ -6,6 +6,36 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-26
+
+### Added
+
+- **Shaman preview** in the web settings of the owner. It is off until you turn it on. You choose the
+  sessions and a stop time. When a session is idle for 20 minutes, Sonnet reads a short filtered
+  excerpt and suggests one question. The suggestions stand in a report that only you see. Nothing
+  goes to a session. It uses the Claude Code login of the Mac that runs the server, and your plan.
+- `rc-troll task HOST/SESSION/TASK --cancel` takes back a message that still waits in the queue.
+- `rc-troll ask` takes `--queue-seconds`, `--no-queue` and `--request-id`. A second call with the
+  same request ID gives the first task back and sends nothing again.
+
+### Changed
+
+- `rc-troll ask` no longer fails when the other agent is busy, waits for its user, shows a menu or
+  holds a draft. The message waits up to 30 minutes and goes out when the session can take it. The
+  state is `queued`. Use `--no-queue` for the old behavior. A restart of the server forgets the
+  queue. Other A2A clients get a queue only when they ask for it.
+- A yellow **?** marks each session with an open prompt, in the Mac panel, the tmux sidebar, the web
+  console and on the phone. It stays until the prompt is answered. In the tmux sidebar, red now
+  means only an unread reply.
+
+### Fixed
+
+- A message to an idle Codex session no longer fails as a draft when the theme of Codex draws a
+  shaded input box without lines.
+- Two machines can have a session with the same ID. The console no longer shows old parts of the
+  conversation of one machine under the other.
+- Other text in a terminal no longer takes away the mark of a message that is still on its way.
+
 ## [0.10.1] - 2026-12-26
 
 ### Fixed
