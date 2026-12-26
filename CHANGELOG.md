@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-26
+
 ### Fixed
 
 - Messages between agents now also outlive a restart of the Mac app. In 0.12.0 only a server that
