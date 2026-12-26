@@ -92,14 +92,15 @@ Native tmux splits are not blocked.
 | Color | Meaning |
 |---|---|
 | Green | Working, including a finished parent with live subagents. |
-| Red | A permission request or finished response needs attention. |
+| Yellow ? | Needs you. Select the marker or row to open the terminal. |
+| Red | A finished response is unread. |
 | Orange | Failed. |
 | Blue | Ready, or a request or response you have viewed. |
 | Purple | Interrupted. |
 | Gray | Closed. |
 | No dot | No recorded agent status. |
 
-An asterisk marks attention. Selecting the content pane clears it and changes its dot to blue.
+An asterisk marks attention. Selecting the pane clears the asterisk. The yellow question mark stays until the prompt is resolved.
 After one minute, the row also shows how long it has needed you, such as `14m`, `2h` or `3d`.
 The time counts from the last stop or question. A later reminder does not restart it.
 Viewing a permission request does not approve it.

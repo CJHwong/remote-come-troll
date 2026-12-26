@@ -74,6 +74,8 @@ impl Problem {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum State {
+    Queued,
+    Canceled,
     Held,
     #[default]
     Sent,
@@ -87,6 +89,7 @@ pub enum State {
 impl State {
     fn read(name: &str) -> Option<Self> {
         Some(match name {
+            "TASK_STATE_CANCELED" => Self::Canceled,
             "TASK_STATE_AUTH_REQUIRED" => Self::Held,
             "TASK_STATE_SUBMITTED" => Self::Sent,
             "TASK_STATE_WORKING" => Self::Working,
@@ -152,7 +155,10 @@ fn words(parts: &Value) -> String {
 
 fn read_task(value: &Value) -> Option<Task> {
     let status = &value["status"];
-    let state = State::read(status["state"].as_str()?)?;
+    let mut state = State::read(status["state"].as_str()?)?;
+    if state == State::Sent && value["metadata"]["queued"] == true {
+        state = State::Queued;
+    }
     let id = value["id"].as_str().filter(|id| is_task_id(id))?;
     let artifact = &value["artifacts"][0];
     let words = if state == State::Done {
@@ -251,6 +257,7 @@ impl Server {
         sender: &str,
         request: &str,
         text: &str,
+        seconds: u64,
     ) -> Result<Task, Problem> {
         let body = json!({
             "message": {
@@ -258,7 +265,7 @@ impl Server {
                 "role": "ROLE_USER",
                 "parts": [{"text": text}],
                 "extensions": [SENDER],
-                "metadata": {SENDER: {"session": sender}},
+                "metadata": {SENDER: {"session": sender,"queueSeconds":seconds}},
             },
             "configuration": {"returnImmediately": true},
         });
@@ -277,6 +284,15 @@ impl Server {
             })
     }
 
+    pub fn cancel(&self, address: &TaskAddress, sender: &str) -> Result<Task, Problem> {
+        let path = format!("{}/tasks/{}:cancel", agent_path(&address.to), address.task);
+        let answer = self.call(
+            "POST",
+            &path,
+            Some(&json!({"metadata":{SENDER:{"session":sender}}})),
+        )?;
+        read_task(&answer).ok_or_else(|| Problem::no_clear_answer("no task in the answer"))
+    }
     pub fn task(&self, address: &TaskAddress) -> Result<Task, Problem> {
         let path = format!("{}/tasks/{}", agent_path(&address.to), address.task);
         let answer = self.call("GET", &path, None).map_err(forgotten)?;
@@ -451,7 +467,7 @@ mod tests {
     fn a_task_with_a_strange_state_or_mark_is_no_task() {
         let task = |id: &str, state: &str| read_task(&json!({"id":id,"status":{"state":state}}));
         assert!(task("3f9a1c20", "TASK_STATE_SUBMITTED").is_some());
-        assert!(task("3f9a1c20", "TASK_STATE_CANCELED").is_none());
+        assert!(task("3f9a1c20", "TASK_STATE_UNKNOWN").is_none());
         assert!(task("3f9a\n1c2", "TASK_STATE_SUBMITTED").is_none());
     }
 }

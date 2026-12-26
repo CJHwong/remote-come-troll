@@ -526,7 +526,7 @@ impl Store {
         }
     }
     /// Read what is new, then look. Nothing when the session has no transcript.
-    async fn read<Answer>(
+    pub(crate) async fn read<Answer>(
         &self,
         s: &Session,
         look: impl FnOnce(&Timeline) -> Answer + Send,

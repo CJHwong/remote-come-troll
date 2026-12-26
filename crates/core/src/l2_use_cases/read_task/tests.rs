@@ -24,7 +24,7 @@ fn code(state: &State) -> &'static str {
         State::Working(Some(_)) => "working, with words",
         State::Waiting(_) => "waiting",
         State::Done(_) => "done",
-        State::Held(_) | State::Rejected(_) => "other",
+        State::Queued(_) | State::Canceled | State::Held(_) | State::Rejected(_) => "other",
     }
 }
 

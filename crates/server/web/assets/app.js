@@ -3,6 +3,7 @@ import { attachmentDrafts } from "./attachments.js";
 import { ansiHtml } from "./terminal-colors.js";
 import { agentClass, agentIcon, agentKind, agentMark, agentName, renameCommand } from "./agents.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
+import { shamanSettings } from "./shaman.js";
 import { startUsage } from "./usage.js";
 import { connection } from "./connection.js";
 import * as outbox from "./outbox.js";
@@ -1497,7 +1498,8 @@ function threadMark(session, offline) {
   mark.setAttribute("aria-hidden", "true");
   mark.innerHTML = agentIcon(session.runtime);
   const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
-  if (dot.classList.contains("attention")) dot.title = "Clear the unread status";
+  if (asksYou(session)) dot.title = "Open the question or terminal";
+  else if (dot.classList.contains("attention")) dot.title = "Clear the unread status";
   mark.append(dot);
   return { mark, dot };
 }
@@ -1531,7 +1533,7 @@ function threadRow(session, offline) {
   // clears the row when it opens the session.
   button.addEventListener("click", (event) => {
     acknowledgeSession(session.id, session.host);
-    const clears = dot.classList.contains("attention") && event.target === dot;
+    const clears = !asksYou(session) && dot.classList.contains("attention") && event.target === dot;
     if (!clears) selectSession(session.id, session.host);
   });
   const main = el("span", "thread-main");
@@ -4199,10 +4201,12 @@ chatInner.addEventListener("animationend", (event) => {
 });
 
 function bindSettings() {
+  const showShaman = shamanSettings(settingsDialog, state);
   for (const button of document.querySelectorAll(".settings-btn")) {
     button.addEventListener("click", () => {
       renderSettings();
       settingsDialog.showModal();
+      showShaman();
     });
   }
   settingsDialog.addEventListener("click", (event) => {

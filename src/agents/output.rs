@@ -18,6 +18,8 @@ const THIS_MAC: &str = "Local";
 impl State {
     fn word(self) -> &'static str {
         match self {
+            Self::Queued => "queued",
+            Self::Canceled => "canceled",
             Self::Held => "held",
             Self::Sent => "sent",
             Self::Working => "working",
@@ -112,11 +114,11 @@ pub fn asked(to: &SessionAddress, task: &Task, place: &[String]) -> (String, i32
     let address = format!("{}/{}/{}", line(&to.host), line(&to.session), task.id);
     let mut text = format!("{address} {}\n", state_line(task));
     let code = match task.state {
-        State::Sent | State::Working | State::Done => DONE,
+        State::Queued | State::Sent | State::Working | State::Done | State::Canceled => DONE,
         State::Held | State::Waiting => PERSON_NEEDED,
         State::Failed | State::Rejected => FAILED,
     };
-    if code != FAILED {
+    if code != FAILED && task.state != State::Canceled {
         let place = place.iter().map(|word| format!(" {}", shell_word(word)));
         text += &format!(
             "rc-troll task {} --wait{}\n",
@@ -129,8 +131,8 @@ pub fn asked(to: &SessionAddress, task: &Task, place: &[String]) -> (String, i32
 
 pub fn task(task: &Task) -> (String, i32) {
     let code = match task.state {
-        State::Done => DONE,
-        State::Sent | State::Working => NOT_FINISHED,
+        State::Done | State::Canceled => DONE,
+        State::Queued | State::Sent | State::Working => NOT_FINISHED,
         State::Held | State::Waiting => PERSON_NEEDED,
         State::Failed | State::Rejected => FAILED,
     };

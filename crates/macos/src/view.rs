@@ -416,11 +416,20 @@ pub(crate) fn check_row_text(mtm: MainThreadMarker, target: &NSObject, sample: &
 }
 
 fn dot(parent: &NSView, row: &Row, top: f64, mtm: MainThreadMarker) {
-    let dot = NSView::initWithFrame(NSView::alloc(mtm), rect(14., top + 12., 6., 6.));
+    let size = if row.accent == Accent::Yellow {
+        12.
+    } else {
+        6.
+    };
+    let dot = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        rect(17. - size / 2., top + 15. - size / 2., size, size),
+    );
     dot.setWantsLayer(true);
     parent.addSubview(&dot);
     let Some(layer) = dot.layer() else { return };
     let color = match row.accent {
+        Accent::Yellow => NSColor::systemYellowColor(),
         Accent::Red => NSColor::systemRedColor(),
         Accent::Blue => NSColor::systemBlueColor(),
         Accent::Green => NSColor::systemGreenColor(),
@@ -428,8 +437,20 @@ fn dot(parent: &NSView, row: &Row, top: f64, mtm: MainThreadMarker) {
         Accent::Purple => NSColor::systemPurpleColor(),
         Accent::Secondary => NSColor::secondaryLabelColor(),
     };
-    layer.setCornerRadius(3.);
+    layer.setCornerRadius(size / 2.);
     layer.setBackgroundColor(Some(&color.CGColor()));
+    if row.accent == Accent::Yellow {
+        let label = Style::StrongDetail.field("?", mtm);
+        label.setTextColor(Some(&NSColor::blackColor()));
+        let size = label.intrinsicContentSize();
+        label.setFrame(rect(
+            17. - size.width / 2.,
+            top + 15. - size.height / 2.,
+            size.width,
+            size.height,
+        ));
+        parent.addSubview(&label);
+    }
     if row.working {
         let animation =
             CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("opacity")));

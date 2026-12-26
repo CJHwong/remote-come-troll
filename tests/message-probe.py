@@ -95,12 +95,15 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def asking(address, text):
+def asking(address, text, immediate=False):
     """What the skill tells an agent: ask, then run the command that the output names."""
 
     def step(turn):
         if not turn.results:
-            return Shell(f"rc-troll ask {shlex.quote(address)} {shlex.quote(text)}")
+            option = "--no-queue " if immediate else ""
+            return Shell(
+                f"rc-troll ask {option}{shlex.quote(address)} {shlex.quote(text)}"
+            )
         follow = re.search(r"rc-troll task \S+ --wait", turn.results[0])
         if follow and len(turn.results) == 1 and " held\n" not in turn.results[0]:
             return Shell(follow[0])
@@ -222,10 +225,10 @@ class Agent:
 
         until(f"{self.name} says {words!r}", found)
 
-    def ask(self, helper, text=QUESTION):
+    def ask(self, helper, text=QUESTION, *options):
         """Ask in the name of this agent, but no agent waits for the answer."""
         env = {SENDER[self.kind]: self.session}
-        return self.rig.run("ask", helper.address, text, env=env)
+        return self.rig.run("ask", *options, helper.address, text, env=env)
 
     def messages(self):
         path = f"/api/state?session={self.session}&host=Local"
@@ -695,6 +698,7 @@ def a_busy_agent_is_left_alone(kind):
         )
         helper.say("Work")
         until("the helper works", lambda: helper.row()["status"] == "busy")
+        asker.on["Ask the helper"] = asking(helper.address, QUESTION, immediate=True)
         asker.say("Ask the helper")
         asker.heard("error busy:")
         until("the end of the work", helper.is_free)
@@ -709,6 +713,7 @@ def a_draft_stays_as_it_is(kind):
     def check(rig):
         asker, helper = rig.pair(f"draft {kind}", "claude", kind)
         helper.type("half a sentence")
+        asker.on["Ask the helper"] = asking(helper.address, QUESTION, immediate=True)
         asker.say("Ask the helper")
         asker.heard("error draft:")
         assert "half a sentence" in helper.screen(), helper.screen()
@@ -717,6 +722,34 @@ def a_draft_stays_as_it_is(kind):
         )
 
     return check
+
+
+def a_queued_question_waits_for_the_draft(rig):
+    """Two Codex clients, one draft, a cancellation and a retry with the same id."""
+    asker, helper = rig.pair("queued", "codex", "codex")
+    draft = "Keep this draft"
+    helper.type(draft)
+    sender = {SENDER[asker.kind]: asker.session}
+
+    def queue(text, request):
+        result = asker.ask(helper, text, "--request-id", request)
+        assert result.returncode == 0 and " queued\n" in result.stdout, result
+        return result.stdout.split()[0]
+
+    withdrawn = "Withdraw this question"
+    first = queue(withdrawn, "withdraw")
+    canceled = rig.run("task", first, "--cancel", env=sender)
+    assert canceled.stdout == "canceled\n", canceled
+    address = queue(QUESTION, "repeat")
+    assert queue(QUESTION, "repeat") == address
+    assert draft in helper.screen()
+    helper.key("Enter")
+    assert helper.got(draft).strip() == draft
+    answer = rig.run("task", address, "--wait", env=sender)
+    assert answer.stdout.startswith(f"done\n\n{ANSWER}"), answer
+    received = [turn.said for turn in helper.model.turns]
+    assert not any(withdrawn in text for text in received)
+    assert sum(QUESTION in text for text in received) == 1
 
 
 def an_open_menu_gets_no_key(kind):
@@ -732,6 +765,7 @@ def an_open_menu_gets_no_key(kind):
         helper.say(command)
         until("the menu", lambda: title in helper.screen())
         before = helper.screen()
+        asker.on["Ask the helper"] = asking(helper.address, QUESTION, immediate=True)
         asker.say("Ask the helper")
         asker.heard("error waiting:")
         # The page gets the same check, and it tells its user about the menu.
@@ -818,7 +852,7 @@ def a_run_without_a_screen_gets_no_message(rig):
 def an_agent_ends_no_view_of_a_person(rig):
     asker, helper = rig.pair("reading", "claude", "claude")
     rig.tmux("copy-mode", "-t", helper.pane)
-    result = asker.ask(helper)
+    result = asker.ask(helper, QUESTION, "--no-queue")
     assert "error busy: Somebody looks at older rows" in result.stderr, result
     views = rig.tmux("display-message", "-p", "-t", helper.pane, "#{pane_in_mode}")
     assert views.strip() == "1", views
@@ -930,6 +964,7 @@ def a_dialog_with_several_lines_gets_no_text(rig):
         time.sleep(0.3)
     until("the dialog", lambda: "submit" in helper.screen())
     before = helper.screen()
+    asker.on["Ask the helper"] = asking(helper.address, QUESTION, immediate=True)
     asker.say("Ask the helper")
     asker.heard("error waiting:")
     status, reply = helper.post("Hello")
@@ -1219,6 +1254,7 @@ CASES = {
     "busy-pi": a_busy_agent_is_left_alone("pi"),
     "draft-claude": a_draft_stays_as_it_is("claude"),
     "draft-codex": a_draft_stays_as_it_is("codex"),
+    "queued-codex": a_queued_question_waits_for_the_draft,
     "draft-pi": a_draft_stays_as_it_is("pi"),
     "menu-claude": an_open_menu_gets_no_key("claude"),
     "menu-codex": an_open_menu_gets_no_key("codex"),

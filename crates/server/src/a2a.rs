@@ -117,7 +117,7 @@ async fn send(app: &Shared, to: Place, headers: &HeaderMap, body: &[u8]) -> Answ
     wire::check_media_type(kind.and_then(|kind| kind.to_str().ok()))?;
     let (question, waits) = wire::question(body, to.clone())?;
     let mut task = messages::ask(app, question).await?;
-    if waits {
+    if waits && !matches!(task.state, Progress::Queued(_)) {
         task = follow(app, task, &to, until).await?;
     }
     Ok(json!({"task":wire::task(&task, Moment::now())}))
@@ -167,6 +167,29 @@ async fn operate(
             Operation::List => list(&app, &to, &query),
             Operation::Read(id) => limited(read(&app, &to, &id)).await,
             Operation::Cancel(id) => match app.tasks.find(&to.host, &to.session, &id) {
+                Some(task) if matches!(task.state, Progress::Queued(_)) => {
+                    let body = body.map_err(|_| Refusal::not_cancelable())?;
+                    let value: Value =
+                        serde_json::from_slice(&body).map_err(|_| Refusal::not_cancelable())?;
+                    let sender = wire::sender(&value)?;
+                    let stopped = app
+                        .tasks
+                        .cancel(to.address(), &id, &sender)
+                        .ok_or_else(Refusal::not_cancelable)?;
+                    app.trust.audit(
+                        "agent",
+                        "agents.cancel",
+                        "allow",
+                        &format!(
+                            "task={} from={} to={}/{}",
+                            id.as_str(),
+                            sender,
+                            to.host,
+                            to.session
+                        ),
+                    );
+                    Ok(wire::task(&stopped, Moment::now()))
+                }
                 Some(_) => Err(Refusal::not_cancelable()),
                 None => Err(Refusal::no_task()),
             },

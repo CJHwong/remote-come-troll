@@ -16,6 +16,7 @@ pub mod images;
 pub use files::remote_files;
 mod reload;
 mod safe_file;
+mod shaman;
 pub mod stream;
 mod terminal;
 mod transcripts;
@@ -120,6 +121,7 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
         streams: Arc::new(Semaphore::new(web::STREAMS)),
         ticks,
         usage: Default::default(),
+        shaman: Default::default(),
         tasks: Default::default(),
     });
     tokio::spawn(usage::run(usage::Reader {

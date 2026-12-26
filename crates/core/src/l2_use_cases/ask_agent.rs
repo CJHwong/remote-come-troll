@@ -30,6 +30,7 @@ pub struct Ask<'a> {
     pub request: &'a str,
     /// Any number that is hard to guess. It becomes the mark in the text.
     pub number: u32,
+    pub queue: Option<std::time::Duration>,
 }
 
 /// A refusal before the text reaches the pane is an error and leaves no task. After that,
@@ -62,6 +63,81 @@ where
         tasks.forget(&id);
     }
     result
+}
+
+fn temporary(f: &Failure) -> bool {
+    matches!(f.code, "busy" | "waiting" | "draft" | "permission_prompt")
+}
+
+/// A single retry. The pane lock and atomic claim exclude other workers and cancellation.
+pub async fn retry_queued<G, C>(
+    gateways: &G,
+    conversations: &C,
+    safety: &Safety<'_>,
+    tasks: &Tasks<G::Row>,
+    queued: &Task,
+    enabled: impl Fn() -> bool + Sync,
+) -> Result<Task, Failure>
+where
+    G: TerminalGateway + ClockGateway,
+    C: ConversationGateway<G::Row>,
+{
+    let post = Post {
+        gateways,
+        conversations,
+        safety: strict(safety),
+        tasks,
+    };
+    let written = AtomicBool::new(false);
+    let addr = queued.to.address();
+    let attempt = async {
+        let (from, step) = post.sender(queued.from.address()).await?;
+        if from.rights != queued.from.rights
+            || from.agent != queued.from.agent
+            || step > queued.step
+        {
+            return Err(Failure::stale(
+                "The sender changed while the message waited.",
+            ));
+        }
+        let text = sealed(&queued.id, queued.step, &queued.from, &queued.text);
+        let pane = post.open(addr).await?;
+        let delivery = post.delivery(&pane, &text);
+        let (to, view) = post.check(&delivery).await?;
+        if to.agent != queued.to.agent
+            || tasks
+                .last_seen(addr, &queued.id)
+                .is_none_or(|old| old.pane != pane.session.pane)
+        {
+            return Err(Failure::stale(
+                "The recipient changed while the message waited.",
+            ));
+        }
+        let hold = reason(&from, &to, &delivery)?;
+        if hold.is_none() {
+            shows_the_newest_rows(&view)?;
+        }
+        if !enabled() {
+            return Err(Failure::stale("Messaging changed while queued."));
+        }
+        let task = tasks.claim_queued(queued, to, hold.map_or(State::Sent, State::Held))?;
+        if hold.is_none() {
+            delivery.send(&written).await?;
+        }
+        Ok(task)
+    };
+    match in_time(gateways, &written, attempt).await {
+        Ok(task) => Ok(task),
+        Err(f)
+            if temporary(&f)
+                && tasks
+                    .find(addr.host, addr.session, &queued.id)
+                    .is_some_and(|t| matches!(t.state, State::Queued(_))) =>
+        {
+            Ok(queued.clone())
+        }
+        Err(f) => tasks.change(addr, &queued.id, State::Failed(f), false),
+    }
 }
 
 /// The user lets a held message go. It passes every check of a new message. `seen` names the
@@ -162,11 +238,25 @@ where
             return Ok(first);
         }
         let delivery = self.delivery(&pane, &text);
-        let (to, view) = self.check(&delivery).await.map_err(for_the_sender)?;
-        let reason = reason(&from, &to, &delivery)?;
-        if reason.is_none() {
-            shows_the_newest_rows(&view)?;
-        }
+        let checked = self
+            .check(&delivery)
+            .await
+            .and_then(|(to, view)| {
+                let reason = reason(&from, &to, &delivery)?;
+                if reason.is_none() {
+                    shows_the_newest_rows(&view)?;
+                }
+                Ok((to, reason))
+            })
+            .map_err(for_the_sender);
+        let (to, state) = match checked {
+            Ok((to, reason)) => (to, reason.map_or(State::Sent, State::Held)),
+            Err(f) if temporary(&f) && ask.queue.is_some() => {
+                let to = party(&pane.session, known_agent(&pane.session)?, Rights::Unknown);
+                (to, State::Queued(self.gateways.now() + ask.queue.unwrap()))
+            }
+            Err(f) => return Err(f),
+        };
         let now = self.gateways.now();
         let task = Task {
             id: id.clone(),
@@ -174,14 +264,30 @@ where
             to,
             step,
             text: words,
-            state: reason.map_or(State::Sent, State::Held),
+            state,
             mixed: false,
             made: now,
             changed: now,
         };
-        self.tasks.add(&task, ask.request)?;
+        let mut task = task;
+        if task.state == State::Sent && self.tasks.first_queued(ask.to).is_some() {
+            let ttl = ask.queue.ok_or_else(|| {
+                Failure::new(Kind::Conflict, "busy", "Earlier messages are queued.")
+            })?;
+            task.state = State::Queued(now + ttl);
+        }
+        if let Err(f) = self.tasks.add(&task, ask.request) {
+            if let Some(ttl) = ask.queue
+                && temporary(&f)
+            {
+                task.state = State::Queued(now + ttl);
+                self.tasks.add(&task, ask.request)?;
+            } else {
+                return Err(f);
+            }
+        }
         self.tasks.saw(ask.to, id, &pane.session);
-        if reason.is_none() {
+        if task.state == State::Sent {
             delivery.send(written).await?;
         }
         Ok(task)

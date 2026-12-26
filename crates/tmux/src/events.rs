@@ -73,6 +73,7 @@ pub struct Record {
     pub agent_id: Option<String>,
     pub agent: Option<String>,
     pub tool: Option<String>,
+    pub notification_type: Option<String>,
     pub turn: Option<String>,
     pub agent_pid: Option<u32>,
     pub agent_start: Option<String>,
@@ -288,7 +289,12 @@ impl Reader {
             session.completion.clone_from(&session.attention);
         }
         let previous = session.phase.unwrap_or_default();
-        let next = if session.questions.pending() {
+        let prompt = record.event == "Notification"
+            && matches!(
+                record.notification_type.as_deref(),
+                Some("permission_prompt" | "sandbox_request" | "dialog_open" | "worker_request")
+            );
+        let next = if prompt || session.questions.pending() {
             rc_troll_session::State::Waiting
         } else {
             previous.after(&record.event, &session.agent, session.phase.is_some())
@@ -602,6 +608,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_permission_notification_stays_yellow_until_the_tool_continues() {
+        let mut reader = Reader::new(PathBuf::new(), "test".into());
+        let mut ask = event("Notification", 1., Some(7), None);
+        ask.notification_type = Some("permission_prompt".into());
+        reader.apply(ask);
+        assert_eq!(state(&reader.sessions["parent"], true, 2.), "waiting");
+        reader.apply(event("PostToolUse", 3., Some(7), None));
+        assert_eq!(state(&reader.sessions["parent"], true, 4.), "working");
+    }
     #[test]
     fn codex_question_keeps_one_attention_marker_across_background_tools() {
         let mut reader = Reader::new(PathBuf::new(), "test".into());

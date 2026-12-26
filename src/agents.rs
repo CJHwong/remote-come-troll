@@ -82,6 +82,15 @@ pub struct List {
 
 #[derive(Args)]
 pub struct Ask {
+    /// Refuse instead of waiting when the receiver cannot take a message.
+    #[arg(long, conflicts_with = "queue_seconds")]
+    no_queue: bool,
+    /// Maximum time in the queue, in seconds (default 1800).
+    #[arg(long,value_parser=clap::value_parser!(u64).range(1..=3600))]
+    queue_seconds: Option<u64>,
+    /// Reuse the original request ID for a retry.
+    #[arg(long)]
+    request_id: Option<String>,
     /// The session to ask, from the first column of `rc-troll agents`.
     #[arg(value_name = "HOST/SESSION", value_parser = SessionAddress::read)]
     to: SessionAddress,
@@ -96,6 +105,11 @@ pub struct Ask {
 
 #[derive(Args)]
 pub struct Follow {
+    /// Cancel an undelivered message from this session.
+    #[arg(long, conflicts_with = "wait")]
+    cancel: bool,
+    #[command(flatten)]
+    sender: Sender,
     /// The first word that `rc-troll ask` printed.
     #[arg(value_name = "HOST/SESSION/TASK", value_parser = TaskAddress::read)]
     task: TaskAddress,
@@ -178,8 +192,15 @@ pub fn ask(options: Ask) -> i32 {
     let answer = || {
         let sender = sender(options.sender.from, &session_variable)?.ok_or_else(no_sender)?;
         let text = message(options.text)?;
-        let request = format!("{:032x}", rand::random::<u128>());
-        let task = server(&options.place)?.ask(&options.to, &sender, &request, &text)?;
+        let request = options
+            .request_id
+            .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
+        let seconds = if options.no_queue {
+            0
+        } else {
+            options.queue_seconds.unwrap_or(1800)
+        };
+        let task = server(&options.place)?.ask(&options.to, &sender, &request, &text, seconds)?;
         Ok(output::asked(&options.to, &task, &next))
     };
     finish(answer())
@@ -189,7 +210,10 @@ pub fn follow(options: Follow) -> i32 {
     let answer = || {
         let server = server(&options.place)?;
         let read = || server.task(&options.task);
-        let task = if options.wait {
+        let task = if options.cancel {
+            let sender = sender(options.sender.from, &session_variable)?.ok_or_else(no_sender)?;
+            server.cancel(&options.task, &sender)?
+        } else if options.wait {
             wait(&PACE, read)?
         } else {
             read()?
@@ -350,7 +374,7 @@ impl Watch {
             self.words_since = now;
         }
         match task.state {
-            State::Sent => false,
+            State::Queued | State::Sent => false,
             State::Working => !self.words.is_empty() && now - self.words_since >= pace.same_words,
             _ => true,
         }

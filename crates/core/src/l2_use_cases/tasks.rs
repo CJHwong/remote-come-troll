@@ -43,6 +43,40 @@ impl<Row> Tasks<Row> {
         let own = entries.iter().rev().filter(|entry| entry.is_for(to));
         own.map(|entry| entry.task.clone()).collect()
     }
+    pub fn cancel(&self, to: Address<'_>, id: &TaskId, sender: &str) -> Option<Task> {
+        let mut entries = self.entries();
+        let e = find(&mut entries, to, id)?;
+        if e.task.from.session != sender || !matches!(e.task.state, State::Queued(_)) {
+            return None;
+        }
+        e.change(State::Canceled, Instant::now());
+        Some(e.task.clone())
+    }
+    pub fn first_queued(&self, to: Address<'_>) -> Option<TaskId> {
+        self.entries()
+            .iter()
+            .find(|e| e.is_for(to) && matches!(e.task.state, State::Queued(_)))
+            .map(|e| e.task.id.clone())
+    }
+    pub(super) fn claim_queued(
+        &self,
+        task: &Task,
+        to: Party,
+        next: State,
+    ) -> Result<Task, Failure> {
+        let mut entries = self.entries();
+        let addr = to.address();
+        if next == State::Sent {
+            free(&entries, addr)?;
+        }
+        let e = find(&mut entries, addr, &task.id).ok_or_else(unknown_task)?;
+        if !matches!(e.task.state, State::Queued(_)) {
+            return Err(unknown_task());
+        }
+        e.task.to = to;
+        e.change(next, Instant::now());
+        Ok(e.task.clone())
+    }
     /// Every message that waits for the user, with its receiver.
     pub fn held(&self) -> Vec<(TaskId, Party)> {
         let entries = self.entries();
@@ -198,11 +232,18 @@ impl<Row> Entry<Row> {
     fn grow_old(&mut self, now: Instant) {
         let age = now.duration_since(self.task.made);
         let end = match &self.task.state {
-            State::Held(_) if age >= HELD => State::Rejected(Failure::new(
-                Kind::Conflict,
-                "hold_expired",
-                "The user did not release this message in 30 minutes.",
+            State::Queued(until) if now >= *until => State::Failed(Failure::new(
+                Kind::Late,
+                "expired",
+                "The queue deadline passed.",
             )),
+            State::Held(_) if now.duration_since(self.task.changed) >= HELD => {
+                State::Rejected(Failure::new(
+                    Kind::Conflict,
+                    "hold_expired",
+                    "The user did not release this message in 30 minutes.",
+                ))
+            }
             // Its background work never came to an end, so these are its last words.
             State::Working(Some(words)) | State::Waiting(Some(words)) if age >= OPEN => {
                 State::Done(words.clone())
