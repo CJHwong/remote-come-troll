@@ -16,6 +16,13 @@ All notable changes to this project are recorded here. The format follows
   for it. The plugin brings the skill `ask-another-agent`, which teaches an agent the commands.
   The server speaks a small part of the open protocol A2A 1.0 (Agent2Agent) for it. Version 0.9.0
   and older cannot load a configuration file with the new section `[agent_messages]`.
+- Pi is the third agent, next to Claude Code and Codex. Its sessions show in the list with their
+  state, their conversation and a mark of their own, from this machine and from others. You can
+  write to them from the page and from the phone, and they take part in messages between agents.
+  A session of Pi shows only with its recorder. Choose **Install Plugin** for Pi in **Settings →
+  Integrations**, or run `rc-troll setup --component pi --apply`. The
+  [guide](docs/guides.md#install-or-migrate-agent-integrations) lists the limits. Tested with Pi
+  0.84.4 and 1.11.0.
 
 ### Changed
 
@@ -32,6 +39,8 @@ All notable changes to this project are recorded here. The format follows
 - The list of a remote machine no longer stops when a request ends in the middle of a look at it.
 - A note, such as "Your keys may not have arrived", no longer covers the buttons of a question. It
   stands above the question, in the middle of the conversation.
+- The page shows an agent that it does not know by its own name. It showed the name of Claude
+  before.
 
 ## [0.9.0] - 2026-12-26
 
