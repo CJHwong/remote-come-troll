@@ -162,7 +162,7 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
             return Err(Failure::new(
                 Kind::Conflict,
                 "permission_prompt",
-                format!("{name} has an open menu. Review the terminal before sending."),
+                format!("{name} shows a menu or another view. Close it in the terminal first."),
             ));
         }
         let Some(marker) = self.safety.open_prompt(&look.text) else {
@@ -171,7 +171,7 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
         Err(Failure::new(
             Kind::Conflict,
             "permission_prompt",
-            "a prompt is open in the terminal; review it before sending",
+            "A prompt is open in the terminal. Review it before sending.",
         )
         .with_detail(marker))
     }

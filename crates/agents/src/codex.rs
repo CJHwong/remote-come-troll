@@ -144,7 +144,8 @@ impl AgentGateway for Codex {
     /// `enter select · esc back`, and a narrow pane breaks this row into up to four.
     fn shows_menu(&self, view: &View) -> bool {
         let screen = Screen::of(view);
-        !screen.is_in_a_box() && offers_a_way_out(&screen.footer(4))
+        let footer = screen.footer(4);
+        !screen.is_in_a_box() && (offers_a_way_out(&footer) || is_a_search(&footer))
     }
     fn shown_rights(&self, _view: &View) -> Option<Rights> {
         None
@@ -157,6 +158,13 @@ fn offers_a_way_out(footer: &[String]) -> bool {
     let words: Vec<_> = rows.flat_map(|row| row.split_whitespace()).collect();
     let mut pairs = words.windows(2);
     pairs.any(|pair| pair[0] == "esc" && ["back", "cancel", "close", "exit"].contains(&pair[1]))
+}
+
+/// Ctrl+R searches the older messages in the last row. A text goes into the search then, and
+/// the Enter takes what it found. A narrow pane cuts the names of the keys off.
+fn is_a_search(footer: &[String]) -> bool {
+    let last = footer.first();
+    last.is_some_and(|row| row.trim_start().starts_with("reverse-i-search:"))
 }
 
 /// What Codex shows in an empty input box.
@@ -365,6 +373,15 @@ mod tests {
             "  No matches \u{b7} full transcript \u{b7} esc cancel",
         ];
         assert!(shows_menu(&find, (12, 4)));
+        // Ctrl+R searches the older messages, and a narrow pane cuts the row.
+        for search in [
+            "reverse-i-search: ",
+            "reverse-i-search: port  enter accept \u{b7} esc cancel",
+            "reverse-i-search: port  enter acc",
+            "reverse-i-search: port  no match",
+        ] {
+            assert!(shows_menu(&box_and(search), (22, 4)), "{search}");
+        }
     }
 
     #[test]
@@ -372,6 +389,7 @@ mod tests {
         for footer in [
             "  ? / esc close",
             "  esc again to edit previous message",
+            "reverse-i-search: port",
             "",
         ] {
             let rows = ["  enter select \u{b7} esc back", LINE, EMPTY, LINE, footer];

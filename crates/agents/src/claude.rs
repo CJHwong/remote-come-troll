@@ -102,9 +102,13 @@ impl AgentGateway for Claude {
             Some(_) => Draft::Text,
         }
     }
-    /// The live status already tells it.
-    fn shows_menu(&self, _view: &View) -> bool {
-        false
+    /// The live status tells about every menu, but not about the transcript view (Ctrl+O). This
+    /// view has no input box, and it drops a text.
+    fn shows_menu(&self, view: &View) -> bool {
+        let screen = Screen::of(view);
+        let below = screen.below_the_border();
+        let is_transcript = |words: &&str| below.trim_start().starts_with(*words);
+        !screen.is_in_a_box() && TRANSCRIPT.iter().any(is_transcript)
     }
     fn shown_rights(&self, view: &View) -> Option<Rights> {
         let screen = Screen::read(view)?;
@@ -126,6 +130,9 @@ fn names_a_mode(row: &str) -> bool {
     row.trim_start().starts_with(['⏵', '⏸'])
 }
 
+/// How the first row under the transcript view begins: at rest, while the agent works, with the
+/// list of its keys, and with its search. A narrow pane cuts the rest of the row.
+const TRANSCRIPT: [&str; 4] = ["Showing", "working · ", "q/ctrl+o", "⌕ "];
 /// The rows at the bottom that can name the mode.
 const FOOTER: usize = 8;
 /// The words on the screen and the name of the mode in a transcript.
@@ -475,6 +482,44 @@ mod tests {
             lost.cursor.1 = row;
             assert_eq!(Claude.draft(&lost), Draft::Unreadable, "row {row}");
         }
+    }
+
+    #[test]
+    fn the_transcript_view_takes_no_message() {
+        let shows_menu = |rows: &[&str], cursor| {
+            Claude.shows_menu(&View {
+                rows: rows.iter().map(|row| (*row).into()).collect(),
+                cursor,
+                scrolled: false,
+            })
+        };
+        let hint = "  Showing detailed transcript · ctrl+o to toggle · ? for shortcuts";
+        for footer in [
+            &[hint][..],
+            &["  Showing detailed tr…verbos", "                       e"],
+            &["  Showing …verbo", "           se"],
+            &["  working · Showing detailed transcript · ctrl+o to toggle"],
+            &["  working · Sho…"],
+            &[
+                "  q/ctrl+o to exit     [ to print",
+                "  ? to close",
+                "  ↑/↓ to scroll",
+            ],
+            // A narrow pane has a row for each key.
+            &[&["  q/ctrl+o to", "  exit"][..], &["  ? to close"; 12]].concat(),
+            &["  ⌕ Search transcript…                 esc to cancel"],
+        ] {
+            let rows = [&["Done.", "", LINE], footer].concat();
+            assert!(shows_menu(&rows, (0, rows.len() - 1)), "{footer:?}");
+        }
+        // The same words in the conversation, or in a status line of the user, change nothing.
+        let own = ["⌕ find", hint, LINE, "❯\u{a0}", LINE, "  ⌕ main"];
+        assert!(!shows_menu(&own, (2, 3)));
+        // Some versions keep the cursor of the terminal outside of the box.
+        assert!(!shows_menu(
+            &[hint, LINE, "❯\u{a0}", LINE, "  ? for shortcuts"],
+            (0, 4)
+        ));
     }
 
     #[test]
