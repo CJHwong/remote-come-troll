@@ -122,7 +122,10 @@ impl AgentGateway for Codex {
     }
     fn draft(&self, view: &View) -> Draft {
         let screen = Screen::of(view);
-        let Some(text) = screen.input_box(['›', ' ']) else {
+        let Some(text) = screen
+            .input_box(['›', ' '])
+            .or_else(|| screen.shaded_codex_box())
+        else {
             return Draft::Unreadable;
         };
         let mut visible = text.iter().filter(|cell| !cell.is_blank()).peekable();
@@ -284,6 +287,30 @@ mod tests {
     const LINE: &str = "\x1b[38;2;128;128;128m────────────────────";
     const EMPTY: &str = "\x1b[1m\x1b[39m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m      ";
     const STATUS: &str = "\x1b[39m  gpt-5 default\x1b[39m \u{b7} ~/work";
+    #[test]
+    fn a_shaded_codex_box_still_needs_the_exact_dim_hint_and_cursor() {
+        let read = |hint: &str, col: usize, top: &str, status: &str| {
+            let input = format!("\x1b[1m›\x1b[0m\x1b[48;2;65;69;76m {hint}    ");
+            let rows =
+                [top, &input, &" ".repeat(30), status, "  ? for shortcuts"].map(String::from);
+            Codex.draft(&View {
+                rows: rows.into(),
+                cursor: (col, 1),
+                scrolled: false,
+            })
+        };
+        let top = format!("\x1b[48;2;65;69;76m{}", " ".repeat(30));
+        let hint = "\x1b[2mAsk Codex to do anything\x1b[22m";
+        assert_eq!(read(hint, 2, &top, STATUS), Draft::Empty);
+        assert_ne!(read(hint, 3, &top, STATUS), Draft::Empty);
+        assert_ne!(read(hint, 2, &top, ""), Draft::Empty);
+        assert_ne!(read(hint, 2, &" ".repeat(30), STATUS), Draft::Empty);
+        assert_ne!(
+            read("Ask Codex to do anything", 2, &top, STATUS),
+            Draft::Empty
+        );
+    }
+
     fn draft(input: &str, column: usize, status: &str) -> Draft {
         let rows = ["• Done.", "", LINE, input, LINE, status];
         Codex.draft(&View {

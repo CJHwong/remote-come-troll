@@ -9,6 +9,7 @@ const BORDER: usize = 10;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct Style {
+    shaded: bool,
     dim: bool,
     inverse: bool,
 }
@@ -24,7 +25,13 @@ impl Style {
                 "22" => self.dim = false,
                 "7" => self.inverse = true,
                 "27" => self.inverse = false,
-                "38" | "48" | "58" => skip_color(&mut numbers),
+                "48" => {
+                    self.shaded = true;
+                    skip_color(&mut numbers);
+                }
+                "40" | "41" | "42" | "43" | "44" | "45" | "46" | "47" => self.shaded = true,
+                "49" => self.shaded = false,
+                "38" | "58" => skip_color(&mut numbers),
                 _ => (),
             }
         }
@@ -42,6 +49,7 @@ fn skip_color<'a>(numbers: &mut impl Iterator<Item = &'a str>) {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Cell {
+    shaded: bool,
     pub letter: char,
     pub dim: bool,
     pub inverse: bool,
@@ -86,8 +94,13 @@ fn cells(row: &str, style: &mut Style) -> Vec<Cell> {
                 style.apply(numbers);
             }
         } else if !letter.is_control() {
-            let Style { dim, inverse } = *style;
+            let Style {
+                dim,
+                inverse,
+                shaded,
+            } = *style;
             found.push(Cell {
+                shaded,
                 letter,
                 dim,
                 inverse,
@@ -141,6 +154,24 @@ impl Screen {
             .eq(mark)
             .then_some(rest)
     }
+    /// Some Codex themes replace the rules with full rows of background color.
+    /// The caller still checks the exact dim hint, cursor and status line.
+    pub fn shaded_codex_box(&self) -> Option<&[Cell]> {
+        let y = self.cursor.1;
+        let line = self.rows.get(y)?;
+        let margin = |row: &Vec<Cell>| {
+            row.len() == line.len() && row.iter().all(|c| c.letter == ' ' && c.shaded)
+        };
+        if line.len() < BORDER
+            || !margin(self.rows.get(y.checked_sub(1)?)?)
+            || !margin(self.rows.get(y + 1)?)
+        {
+            return None;
+        }
+        let (mark, text) = line.split_at(FIRST);
+        (letters(mark) == "› " && text.iter().all(|c| c.shaded)).then_some(text)
+    }
+
     /// The cursor stands in an input box of any height.
     pub fn is_in_a_box(&self) -> bool {
         let row = self.cursor.1;
