@@ -80,8 +80,8 @@ pub struct App {
     /// The last plan usage reading per machine.
     pub usage: Arc<crate::usage::Usage>,
     pub shaman: Mutex<crate::shaman::Preview>,
-    /// The messages between agents. A restart forgets them.
-    pub tasks: Tasks<Session>,
+    /// The messages between agents. In the app they belong to the app, not to one listener.
+    pub tasks: Arc<Tasks<Session>>,
 }
 /// The most live SSE streams at once.
 pub const STREAMS: usize = 32;

@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Messages between agents now also outlive a restart of the Mac app. In 0.12.0 only a server that
+  you start with `rc-troll serve` kept them. The server in the app still lost them.
+
 ## [0.12.0] - 2026-12-26
 
 ### Changed

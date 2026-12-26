@@ -124,7 +124,7 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
         ticks,
         usage: Default::default(),
         shaman: Default::default(),
-        tasks: terminal::open_tasks::restore(&config.agents.state_dir),
+        tasks: Arc::new(terminal::open_tasks::restore(&config.agents.state_dir)),
     });
     terminal::messages::resume(&app);
     tokio::spawn(usage::run(usage::Reader {

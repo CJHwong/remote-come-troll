@@ -1,12 +1,13 @@
 //! The native controller owns an optional listener. Stopping it leaves
 //! discovery, the store and the worker runtime alive for the menu.
-use super::{Args, Discovery, Session, auth, connect::Connect, reload, web};
+use super::{Args, Discovery, Session, auth, connect::Connect, reload, terminal, web};
 use crate::usage::{Machine, Reader, Usage};
 use rc_troll_config::{Config, ConfigWatcher};
+use rc_troll_core::l2_use_cases::tasks::Tasks;
 use std::{
     io,
     path::PathBuf,
-    sync::{Arc, atomic::AtomicU16},
+    sync::{Arc, OnceLock, atomic::AtomicU16},
 };
 use tokio::{
     runtime,
@@ -24,6 +25,10 @@ pub struct Desktop {
     streams: Arc<Semaphore>,
     /// Dropping the last clone ends the reader.
     usage_stop: Arc<watch::Sender<bool>>,
+    /// The messages between agents. The first listener opens their file, and the next one can
+    /// start before the last one let go of it. An app without a listener leaves the file to a
+    /// server outside the app.
+    tasks: Arc<OnceLock<Arc<Tasks<Session>>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +70,7 @@ impl Desktop {
             usage: Default::default(),
             streams: Arc::new(Semaphore::new(web::STREAMS)),
             usage_stop: Arc::new(watch::channel(false).0),
+            tasks: Default::default(),
         })
     }
 
@@ -160,6 +166,7 @@ impl Desktop {
         });
         let bound_port = AtomicU16::new(0);
         auth::set_bound_port(&bound_port, address);
+        let restore = || Arc::new(terminal::open_tasks::restore(&config.agents.state_dir));
         let app = Arc::new(web::App {
             runtime: self.state.clone(),
             config_error: watch::channel(String::new()).0,
@@ -172,8 +179,12 @@ impl Desktop {
             ticks,
             usage: self.usage.clone(),
             shaman: Default::default(),
-            tasks: Default::default(),
+            tasks: self.tasks.get_or_init(restore).clone(),
         });
+        {
+            let _runtime = self.executor.enter();
+            terminal::messages::resume(&app);
+        }
         let (shutdown, rx) = oneshot::channel();
         let owner = app.clone();
         let task = self
@@ -238,5 +249,50 @@ impl Desktop {
         self.executor
             .block_on(listener.task)
             .map_err(|e| e.to_string())?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::{messages::tests::task, open_tasks};
+    use rc_troll_core::l1_entities::task::State;
+    use std::time::{Duration, Instant};
+
+    /// The app is the server of most users, and it does not start with `serve`.
+    #[test]
+    fn the_app_goes_on_with_the_open_messages_after_each_start() {
+        let folder = tempfile::tempdir().unwrap();
+        let state_dir = folder.path().join("state");
+        let file = folder.path().join("config.toml");
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let text = format!(
+            "version=1\n[agents]\nstate_dir=\"{}\"\nclaude_config_dirs=[]\ncodex_home=\"{}\"\n[server]\nport={port}\n[usage]\nproviders=[]\n[agent_messages]\nenabled=true\n",
+            state_dir.display(),
+            folder.path().join("codex").display(),
+        );
+        std::fs::write(&file, text).unwrap();
+        std::fs::create_dir(&state_dir).unwrap();
+        let until = Instant::now() + Duration::from_secs(600);
+        open_tasks::tests::write(&state_dir, &[task(State::Queued(until))]);
+
+        let config = Config::load(Some(&file)).unwrap();
+        let desktop = Desktop::new(config, true).unwrap();
+        let mut listener = desktop.start(Some(file.clone()), None).unwrap();
+        for _ in 0..2 {
+            assert_eq!(listener.app.tasks.queued().len(), 1);
+            desktop.stop(listener).unwrap();
+            listener = desktop.start(Some(file.clone()), None).unwrap();
+        }
+        // The sender of this message does not exist, so its delivery ends with a failure.
+        let end = Instant::now() + Duration::from_secs(20);
+        while !listener.app.tasks.queued().is_empty() {
+            assert!(Instant::now() < end, "nobody delivers the message");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        desktop.stop(listener).unwrap();
+        assert!(!state_dir.join("agent-messages.json").exists());
     }
 }
