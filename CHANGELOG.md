@@ -30,6 +30,8 @@ All notable changes to this project are recorded here. The format follows
 - The page finds a sent message in the conversation also when the agent shows it with other
   spaces or without hidden characters. The same is true for a shell command such as `!ls`.
 - The list of a remote machine no longer stops when a request ends in the middle of a look at it.
+- A note, such as "Your keys may not have arrived", no longer covers the buttons of a question. It
+  stands above the question, in the middle of the conversation.
 
 ## [0.9.0] - 2026-12-26
 
