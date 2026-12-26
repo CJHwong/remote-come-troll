@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-27
+
 ### Fixed
 
 - A queued message to an agent on another machine now waits while that machine cannot be reached.
