@@ -103,14 +103,17 @@ pub(crate) struct Screen {
     cursor: (usize, usize),
 }
 impl Screen {
-    /// Nothing while the terminal shows older rows.
-    pub fn read(view: &View) -> Option<Self> {
+    pub fn of(view: &View) -> Self {
         let mut style = Style::default();
         let rows = view.rows.iter().map(|row| cells(row, &mut style));
-        (!view.scrolled).then(|| Self {
+        Self {
             rows: rows.collect(),
             cursor: view.cursor,
-        })
+        }
+    }
+    /// Nothing while a person looks at older rows. No agent may write into the pane then.
+    pub fn read(view: &View) -> Option<Self> {
+        (!view.scrolled).then(|| Self::of(view))
     }
     pub fn rows(&self) -> &[Vec<Cell>] {
         &self.rows

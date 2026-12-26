@@ -266,13 +266,21 @@ mod tests {
             assert_eq!(read(rows, (0, 1)), (Draft::Unreadable, false), "{rows:?}");
         }
         assert_eq!(read(&[RULE, EMPTY, RULE], (0, 9)).0, Draft::Unreadable);
-        let view = View {
-            rows: [RULE, EMPTY, RULE].map(String::from).into(),
-            cursor: (0, 1),
-            scrolled: true,
-        };
-        let pi = find("pi").unwrap();
-        assert_eq!(pi.draft(&view), Draft::Unreadable);
-        assert!(!pi.shows_menu(&view));
+    }
+
+    /// The message of a user ends the view of older rows, so a menu behind it still counts.
+    #[test]
+    fn a_menu_is_seen_while_a_person_looks_at_older_rows() {
+        let list = [RULE, " → alpha", RULE, FOOTER];
+        for (rows, menu) in [(&list[..], true), (&[RULE, EMPTY, RULE], false)] {
+            let view = View {
+                rows: rows.iter().map(|row| (*row).into()).collect(),
+                cursor: (0, 1),
+                scrolled: true,
+            };
+            let pi = find("pi").unwrap();
+            assert_eq!(pi.shows_menu(&view), menu);
+            assert_eq!(pi.draft(&view), Draft::Unreadable);
+        }
     }
 }

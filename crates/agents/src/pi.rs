@@ -102,7 +102,7 @@ impl AgentGateway for Pi {
     }
     /// An extension of the user can hide every event of a dialog, so only the screen tells it.
     fn shows_menu(&self, view: &View) -> bool {
-        Screen::read(view).is_some_and(|screen| screen::shows_menu(&screen))
+        screen::shows_menu(&Screen::of(view))
     }
     fn shown_rights(&self, _view: &View) -> Option<Rights> {
         Some(PERMISSIONS)

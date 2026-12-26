@@ -413,6 +413,21 @@ async fn lock_pane(host: &str, pane: &str) -> OwnedMutexGuard<()> {
     lock.lock_owned().await
 }
 
+/// End the view of older rows that a person left open in the pane. While it is open, tmux keeps
+/// each key for itself, and it pastes several lines as if a person typed them one by one.
+fn end_history(pane: &str) -> [String; 6] {
+    let end = format!("send-keys -X -t {pane} cancel");
+    ["if-shell", "-F", "-t", pane, "#{pane_in_mode}", &end].map(String::from)
+}
+
+async fn press_key(host: &Host, binary: &str, pane: &str, key: &str) -> Result<(), String> {
+    check_pane(pane).map_err(|error| error.message)?;
+    let end = end_history(pane);
+    let mut args: Vec<&str> = end.iter().map(String::as_str).collect();
+    args.extend([";", "send-keys", "-t", pane, key]);
+    tmux(host, binary, &args, None).await.map(|_| ())
+}
+
 async fn write_text(
     host: &Host,
     binary: &str,
@@ -420,20 +435,21 @@ async fn write_text(
     text: &str,
     mode: Input,
 ) -> Result<(), Failure> {
+    check_pane(pane)?;
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     let buffer = format!(
         "rct-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     );
-    tmux(
-        host,
-        binary,
-        &["load-buffer", "-b", &buffer, "-"],
-        Some(text.as_bytes()),
-    )
-    .await
-    .map_err(tmux_error)?;
+    let end = end_history(pane);
+    let mut args = vec!["load-buffer", "-b", &buffer, "-", ";"];
+    args.extend(end.iter().map(String::as_str));
+    let loaded = tmux(host, binary, &args, Some(text.as_bytes())).await;
+    if let Err(message) = loaded {
+        let _ = tmux(host, binary, &["delete-buffer", "-b", &buffer], None).await;
+        return Err(tmux_error(message));
+    }
     // Keep input off the shell command line. In typed mode tmux sends raw literal bytes.
     let mut args = vec!["paste-buffer"];
     if mode != Input::Typed {
@@ -1018,20 +1034,23 @@ mod tests {
         }
         let typed = "literal ; $(echo BAD) 終";
         let pasted = "a\nb\r\nTab\t.";
+        // A person looks at older rows of the pane before each step, and forgets it.
+        let scroll = async || {
+            let args = ["copy-mode", "-t", raw_id];
+            tmux(&host, binary, &args, None).await.unwrap();
+        };
+        scroll().await;
         write_text(&host, binary, raw_id, typed, Input::Typed)
             .await
             .unwrap();
+        scroll().await;
         write_text(&host, binary, raw_id, pasted, Input::Pasted)
             .await
             .unwrap();
-        tmux(
-            &host,
-            binary,
-            &["send-keys", "-t", raw_id, special_key("C-c").unwrap()],
-            None,
-        )
-        .await
-        .unwrap();
+        scroll().await;
+        press_key(&host, binary, raw_id, special_key("C-c").unwrap())
+            .await
+            .unwrap();
         let expected = format!("{typed}\x1b[200~{pasted}\x1b[201~\x03");
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while fs::metadata(&record).map_or(0, |m| m.len()) < expected.len() as u64
