@@ -224,7 +224,7 @@ It uses port 4310.
 
 Often the message waits for you first, for example when Claude Code must ask you before its commands and writes to Codex. The agent then names the session to open. See [Release a held message](#release-a-held-message).
 
-The first line identifies the sender and grants no approval. A busy agent, a pending question, an open menu, unreadable input, a draft or a view of older rows can delay delivery. The sender gets a task ID and the state `queued`. The server checks again automatically. A message that needs your permission becomes `held` when the receiver is ready. **Send it** can end a view of older rows. See [states and limits](reference.md#messages-between-agents).
+The first line identifies the sender and grants no approval. A busy agent, a pending question, an open menu, unreadable input, a draft or a view of older rows can delay delivery. A lost connection to the other machine delays a message that is already in the queue. The sender gets a task ID and the state `queued`. The server checks again automatically. A message that needs your permission becomes `held` when the receiver is ready. **Send it** can end a view of older rows. See [states and limits](reference.md#messages-between-agents).
 
 ## Find a session that needs you
 

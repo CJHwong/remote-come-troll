@@ -179,7 +179,7 @@ Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md)
 
 By default `rc-troll ask` allows 30 minutes in the queue. Put options before the address. Use `--queue-seconds 120` for two minutes (range 1–3600), or `--no-queue` for immediate delivery only. For a retriable request, supply a unique `--request-id` from the start. Reusing it for the same sender and receiver returns the remembered task, even if the text changes. Do not resubmit after an uncertain outcome.
 
-Use `rc-troll task HOST/SESSION/TASK --cancel` from the sending session before delivery. A server restart keeps queued messages with their deadline, and a settings reload cancels pending deliveries. A closed session ends its pending task. The worker checks the sender, receiver, pane, input and permissions again before delivery.
+Use `rc-troll task HOST/SESSION/TASK --cancel` from the sending session before delivery. A server restart keeps queued messages with their deadline, and a settings reload cancels pending deliveries. While the other machine cannot be reached, a queued message waits. After a long outage the server can need up to five minutes to see that the machine is back. A closed session ends its pending task. The worker checks the sender, receiver, pane, input and permissions again before delivery.
 
 A2A clients opt into queuing with `queueSeconds` alongside `session` in the sender extension metadata. Omission or zero retains immediate-only behavior. A queued task has state `TASK_STATE_SUBMITTED` and `metadata.queued` set to true. POST to `tasks/ID:cancel` with the same sender metadata to cancel it.
 

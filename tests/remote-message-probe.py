@@ -208,6 +208,36 @@ def a_queued_message_outlives_the_server(near):
     assert done.stdout.startswith("done\n") and ANSWER in done.stdout, done
 
 
+def a_queued_message_waits_for_the_line(restarts):
+    def check(near):
+        asker, helper = pair(near, f"line {restarts}", "claude", "codex")
+        draft = "Keep this draft"
+        helper.agent.type(draft)
+        address = asker.ask(helper).stdout.split()[0]
+        near.cut.touch()
+        try:
+            if restarts:
+                near.server.terminate()
+                near.server.wait(10)
+                near.start_server()
+            else:
+                gone = "error offline:"
+                until("no way there", lambda: asker.ask(helper).stderr.startswith(gone))
+            helper.agent.key("Enter")
+            # The queue looks every five seconds.
+            time.sleep(12)
+            state = near.run("task", address).stdout
+            assert state.startswith("queued"), state
+        finally:
+            near.cut.unlink()
+        done = near.run("task", address, "--wait")
+        assert done.stdout.startswith("done\n") and ANSWER in done.stdout, done
+        arrived = [m for m in helper.messages() if m.get("from")]
+        assert len(arrived) == 1, arrived
+
+    return check
+
+
 CASES = {
     "claude-to-codex": one_answer("claude", "codex"),
     "codex-to-claude": one_answer("codex", "claude"),
@@ -220,9 +250,11 @@ CASES = {
     "closed": a_closed_session_gives_no_answer,
     "restart": a_queued_message_outlives_the_server,
     "cut": a_cut_line_loses_no_answer,
+    "cut-queued": a_queued_message_waits_for_the_line(restarts=False),
+    "cut-restart": a_queued_message_waits_for_the_line(restarts=True),
 }
 # These change the server or the line for all the others, so they run at the end.
-ALONE = ("restart", "cut")
+ALONE = ("restart", "cut", "cut-queued", "cut-restart")
 
 
 def run(near, name):
