@@ -1409,7 +1409,14 @@ def a_restart_loses_no_open_message(rig):
     held = ask(careful, asks, "held")
     saved = rig.state / "agent-messages.json"
     assert saved.stat().st_mode & 0o777 == 0o600, oct(saved.stat().st_mode)
-    assert len(json.loads(saved.read_text())["messages"]) == 3, saved.read_text()
+    own = {address.rsplit("/", 1)[1] for address in (queued, open_answer, held)}
+
+    def on_disk():
+        # Other cases can leave a message that nobody answered.
+        text = saved.read_text() if saved.exists() else '{"messages": []}'
+        return own & {message["id"] for message in json.loads(text)["messages"]}
+
+    assert on_disk() == own, saved.read_text()
 
     for end in (signal.SIGKILL, signal.SIGTERM):
         rig.server.send_signal(end)
@@ -1431,7 +1438,7 @@ def a_restart_loses_no_open_message(rig):
         assert len(starts) == 1, starts
     sender = {SENDER[careful.kind]: careful.session}
     until("the end", lambda: "done\n" in rig.run("task", held, env=sender).stdout)
-    assert not saved.exists(), saved.read_text()
+    assert not on_disk(), saved.read_text()
 
 
 def the_switch_closes_the_way(rig):

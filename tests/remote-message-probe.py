@@ -156,7 +156,7 @@ def a_busy_session_is_left_alone(near):
     )
     helper.agent.say("Work")
     until("the helper works", lambda: helper.row()["status"] == "busy")
-    refused = asker.ask(helper)
+    refused = asker.ask(helper, QUESTION, "--no-queue")
     assert refused.stderr.startswith("error busy:"), refused
     seen.touch()
     until("the end of the work", lambda: helper.row()["status"] != "busy")
@@ -191,6 +191,23 @@ def a_cut_line_loses_no_answer(near):
     answer(near, first)
 
 
+def a_queued_message_outlives_the_server(near):
+    """A new server has no line to the other machine yet."""
+    asker, helper = pair(near, "restart", "claude", "codex")
+    draft = "Keep this draft"
+    helper.agent.type(draft)
+    first = asker.ask(helper)
+    assert " queued\n" in first.stdout, first
+    near.server.terminate()
+    near.server.wait(10)
+    near.start_server()
+    time.sleep(7)
+    assert not helper.read(QUESTION) and draft in helper.agent.screen()
+    helper.agent.key("Enter")
+    done = near.run("task", first.stdout.split()[0], "--wait")
+    assert done.stdout.startswith("done\n") and ANSWER in done.stdout, done
+
+
 CASES = {
     "claude-to-codex": one_answer("claude", "codex"),
     "codex-to-claude": one_answer("codex", "claude"),
@@ -201,9 +218,11 @@ CASES = {
     "held-claude-to-pi": held_until_the_user_decides("claude", "pi"),
     "busy": a_busy_session_is_left_alone,
     "closed": a_closed_session_gives_no_answer,
-    # This one cuts the line for all, so it is the last one.
+    "restart": a_queued_message_outlives_the_server,
     "cut": a_cut_line_loses_no_answer,
 }
+# These change the server or the line for all the others, so they run at the end.
+ALONE = ("restart", "cut")
 
 
 def run(near, name):
@@ -233,9 +252,9 @@ def main():
         near = Machine(binary, other)
         try:
             with ThreadPoolExecutor(max_workers=3) as pool:
-                together = [name for name in names if name != "cut"]
+                together = [name for name in names if name not in ALONE]
                 failed = list(pool.map(lambda name: run(near, name), together))
-            failed += [run(near, name) for name in names if name == "cut"]
+            failed += [run(near, name) for name in names if name in ALONE]
         finally:
             near.close()
     finally:
