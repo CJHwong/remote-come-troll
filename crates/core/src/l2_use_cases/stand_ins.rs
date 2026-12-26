@@ -182,6 +182,10 @@ pub struct Console {
     /// What the pane shows: the first now, and one more after each write or key. The last
     /// one stays. A look at `gone` fails.
     pub screens: Vec<&'static str>,
+    /// Somebody looks at older rows of the pane.
+    pub scrolled: bool,
+    /// Somebody pressed Ctrl+Z, and the shell reads the pane.
+    pub stopped: bool,
     /// What somebody else did while this one waited for the pane.
     pub meanwhile: Option<Box<dyn Fn() + Send + Sync>>,
     /// How the step begins that never ends, such as `look` or `press 2`.
@@ -212,6 +216,8 @@ impl Default for Console {
             host: "Local",
             pane: "%1",
             screens: vec!["ready"],
+            scrolled: false,
+            stopped: false,
             meanwhile: None,
             stuck: "",
             broken: "",
@@ -269,19 +275,19 @@ impl Console {
             screen => Ok(screen.into()),
         }
     }
+    fn shown(&self, screen: &str) -> View {
+        View {
+            rows: screen.lines().map(String::from).collect(),
+            cursor: (0, 0),
+            scrolled: self.scrolled,
+        }
+    }
     /// The steps that change the terminal.
     pub fn writes(&self) -> Vec<String> {
         let kinds = ["write ", "type ", "paste ", "press "];
         let mut steps = self.steps();
         steps.retain(|step| kinds.iter().any(|kind| step.starts_with(kind)));
         steps
-    }
-}
-fn shown(screen: &str) -> View {
-    View {
-        rows: screen.lines().map(String::from).collect(),
-        cursor: (0, 0),
-        scrolled: false,
     }
 }
 fn gone() -> Failure {
@@ -340,6 +346,14 @@ impl TerminalGateway for Console {
         let owned = self.step("owner").await;
         owned.map_err(|_| Failure::stale("another program has the pane"))
     }
+    async fn verify_reader(&self, terminal: &&'static str) -> Result<(), Failure> {
+        self.verify_owner(terminal).await?;
+        if !self.stopped {
+            return Ok(());
+        }
+        let message = "the shell reads the pane";
+        Err(Failure::new(Kind::Conflict, "permission_prompt", message))
+    }
     async fn look(&self, terminal: &&'static str) -> Result<String, Failure> {
         self.step("look").await?;
         self.screen(terminal)
@@ -348,16 +362,16 @@ impl TerminalGateway for Console {
         self.look(terminal).await
     }
     async fn verified_look(&self, terminal: &&'static str) -> Result<Look, Failure> {
-        self.verify_owner(terminal).await?;
+        self.verify_reader(terminal).await?;
         let text = self.look(terminal).await?;
         Ok(Look {
-            view: shown(&text),
+            view: self.shown(&text),
             text,
         })
     }
     async fn view(&self, terminal: &&'static str) -> Result<View, Failure> {
         self.step(format!("view {terminal}")).await?;
-        Ok(shown(&self.screen(terminal)?))
+        Ok(self.shown(&self.screen(terminal)?))
     }
     async fn write(
         &self,
