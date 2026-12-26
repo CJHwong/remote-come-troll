@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A queued message to an agent on another machine now waits while that machine cannot be reached.
+  Before, it failed at the first look, although nothing was sent. It goes out when the connection is
+  back, or it ends at its deadline. If the connection drops during the paste, the message still ends
+  as uncertain and is not sent again.
+
 ## [0.12.1] - 2026-12-26
 
 ### Fixed

@@ -772,3 +772,78 @@ fn a_queued_question_still_requires_approval() {
     assert!(matches!(retry(&pair, &task).state, State::Held(_)));
     assert!(pair.console.writes().is_empty());
 }
+
+/// A message that waits for a receiver that was busy when it came.
+fn waiting() -> (Pair, Task) {
+    let pair = pair(Console {
+        activity_now: Some(Activity::Busy),
+        ..free()
+    });
+    let task = enqueue(&pair, 60);
+    (pair, task)
+}
+
+#[test]
+fn a_queued_message_waits_while_the_machine_does_not_answer() {
+    let (mut pair, first) = waiting();
+    for silent in [
+        Console {
+            offline: true,
+            ..free()
+        },
+        Console {
+            blind: true,
+            ..free()
+        },
+        Console {
+            broken: "look",
+            ..free()
+        },
+        Console {
+            stuck: "look",
+            ..free()
+        },
+        Console {
+            dialog: Err("no answer"),
+            ..free()
+        },
+        Console {
+            agent: Some(&THREADED),
+            confirmed: false,
+            ..free()
+        },
+    ] {
+        pair.console = silent;
+        assert_eq!(retry(&pair, &first).state, first.state);
+        assert!(pair.console.writes().is_empty());
+    }
+    pair.console = free();
+    assert_eq!(retry(&pair, &first).state, State::Sent);
+    assert_eq!(pair.console.writes().len(), 2);
+}
+
+#[test]
+fn a_queued_message_ends_when_its_receiver_is_gone() {
+    let (mut pair, first) = waiting();
+    pair.console = Console {
+        gone: vec!["s1"],
+        ..free()
+    };
+    assert_eq!(failed(&retry(&pair, &first)), "not_found");
+}
+
+/// Nobody knows what reached the pane, so the message never goes out again.
+#[test]
+fn a_line_that_drops_during_the_paste_ends_the_message() {
+    for step in ["write", "press"] {
+        let (mut pair, first) = waiting();
+        pair.console = Console {
+            broken: step,
+            ..free()
+        };
+        assert!(matches!(retry(&pair, &first).state, State::Failed(_)));
+        pair.console = free();
+        assert!(retry(&pair, &first).state.is_final());
+        assert!(pair.console.writes().is_empty());
+    }
+}

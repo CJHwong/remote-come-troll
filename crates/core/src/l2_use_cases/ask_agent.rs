@@ -69,6 +69,14 @@ fn temporary(f: &Failure) -> bool {
     matches!(f.code, "busy" | "waiting" | "draft" | "permission_prompt")
 }
 
+/// What can pass while a message waits in the queue. The machine of the receiver can be out of
+/// reach at every step before the paste, and then nobody knows that the receiver is gone.
+fn passes(f: &Failure) -> bool {
+    let silent = matches!(f.kind, Kind::Broken | Kind::Late)
+        || matches!(f.code, "offline" | "status_unavailable" | "thread_unknown");
+    temporary(f) || silent
+}
+
 /// A single retry. The pane lock and atomic claim exclude other workers and cancellation.
 pub async fn retry_queued<G, C>(
     gateways: &G,
@@ -127,8 +135,9 @@ where
     };
     match in_time(gateways, &written, attempt).await {
         Ok(task) => Ok(task),
+        // A message that is not in the queue any more can be in the pane.
         Err(f)
-            if temporary(&f)
+            if passes(&f)
                 && tasks
                     .find(addr.host, addr.session, &queued.id)
                     .is_some_and(|t| matches!(t.state, State::Queued(_))) =>
