@@ -36,6 +36,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 mod gateways;
 pub mod messages;
+pub mod open_tasks;
 use gateways::Gateways;
 
 /// Shared by every client, so a repeat from another tab is still a repeat.

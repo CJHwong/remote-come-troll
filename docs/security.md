@@ -28,6 +28,7 @@ The server creates these files under `~/.local/state/rc-troll/`:
 | --- | --- | --- |
 | `owner.token` | 0600 | The desktop owner's 32 byte token |
 | `agent.token` | 0600 | The 32 byte token for messages between agents. It opens `/api/a2a/` and nothing else |
+| `agent-messages.json` | 0600 | The text, the two sessions and the state of each open message between agents. The server removes the file when no message is open |
 | `trust.json` | 0600 | One token hash per enrolled device key, and the revoked device keys. Written atomically as one file |
 | `connect-allow.txt` | 0600 | The effective pipe allowlist, derived from `trust.json` and `[connect] allow` |
 
@@ -247,7 +248,9 @@ hostile agent:
 - The receiving client gets the text as if the user typed it. A word that the client
   itself acts on can work in a message too.
 
-Tasks live in memory only. A restart of the server forgets them, also the held ones.
+Open tasks outlive a restart of the server. Their text is in `agent-messages.json` until the
+task ends. A queued message gets every check again before it goes out, and a held one still
+waits for the user. Ended tasks and all replies live in memory only.
 Delete `agent.token` and restart the server to issue a new one.
 
 ## Terminal targets

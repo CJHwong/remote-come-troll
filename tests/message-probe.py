@@ -1386,6 +1386,54 @@ def machines_that_do_not_answer_block_nobody(rig):
     assert time.time() - started < 12, time.time() - started
 
 
+def a_restart_loses_no_open_message(rig):
+    """The server dies, and the next one stops as for an update, while messages wait for a draft,
+    for the user and for an answer. The last server goes on with each of them."""
+    asker, waits = rig.pair("restart", "claude", "codex")
+    works = rig.agent("pi", "restart works")
+    careful = rig.agent("claude", "restart careful", LIMITED)
+    asks = rig.agent("claude", "restart held")
+    slow = Shell("sleep 12")
+    works.on[QUESTION] = lambda turn: ANSWER if turn.results else slow
+    draft = "Keep this draft"
+    waits.type(draft)
+
+    def ask(sender, helper, state):
+        result = sender.ask(helper, QUESTION, "--request-id", "before")
+        assert f" {state}\n" in result.stdout, result
+        return result.stdout.split()[0]
+
+    queued = ask(asker, waits, "queued")
+    open_answer = asker.ask(works, QUESTION, "--no-queue").stdout.split()[0]
+    works.got(QUESTION)
+    held = ask(careful, asks, "held")
+    saved = rig.state / "agent-messages.json"
+    assert saved.stat().st_mode & 0o777 == 0o600, oct(saved.stat().st_mode)
+    assert len(json.loads(saved.read_text())["messages"]) == 3, saved.read_text()
+
+    for end in (signal.SIGKILL, signal.SIGTERM):
+        rig.server.send_signal(end)
+        rig.server.wait(10)
+        rig.start_server()
+    # The same request gets the first message back, also from the new server.
+    assert ask(asker, waits, "queued") == queued
+    card = until("the held message", asks.held)[0]
+    assert held.endswith(f"/{card['task']}") and card["text"] == QUESTION, card
+    assert asks.decide(card, "release")[0] == 200
+    asks.got(QUESTION)
+    waits.key("Enter")
+    sender = {SENDER[asker.kind]: asker.session}
+    for address in (open_answer, queued):
+        answer = rig.run("task", address, "--wait", env=sender)
+        assert answer.stdout.startswith(f"done\n\n{ANSWER}"), answer
+    for helper in (waits, works, asks):
+        starts = {turn.said for turn in helper.model.turns if QUESTION in turn.said}
+        assert len(starts) == 1, starts
+    sender = {SENDER[careful.kind]: careful.session}
+    until("the end", lambda: "done\n" in rig.run("task", held, env=sender).stdout)
+    assert not saved.exists(), saved.read_text()
+
+
 def the_switch_closes_the_way(rig):
     rig.switch(False)
     # The server looks at its settings file every few seconds.
@@ -1398,6 +1446,7 @@ def the_switch_closes_the_way(rig):
 
 # Each of these changes the server for all the others, so they run alone at the end.
 ALONE = {
+    "restart": a_restart_loses_no_open_message,
     "slow": a_failed_look_ends_nothing,
     "away": machines_that_do_not_answer_block_nobody,
     "off": the_switch_closes_the_way,

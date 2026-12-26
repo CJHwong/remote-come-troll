@@ -170,3 +170,102 @@ fn a_full_memory_forgets_an_ended_message_and_never_an_open_one() {
     assert!(tasks.find("Local", "s7", &ended).is_none());
     assert_eq!(tasks.entries().len(), CAPACITY);
 }
+
+/// Every list that was saved, the newest last.
+#[derive(Clone, Default)]
+struct Paper(Arc<Mutex<Vec<Vec<OpenTask>>>>);
+impl TaskGateway for Paper {
+    fn save(&self, open: &[OpenTask]) {
+        self.0.lock().unwrap().push(open.to_vec());
+    }
+}
+impl Paper {
+    fn states(&self) -> Vec<Vec<State>> {
+        let lists = self.0.lock().unwrap();
+        let state = |open: &OpenTask| open.task.state.clone();
+        let states = lists.iter().map(|list| list.iter().map(state).collect());
+        states.collect()
+    }
+}
+fn receiver() -> Arc<Session<()>> {
+    Arc::new(Session {
+        id: "s1".into(),
+        title: String::new(),
+        folder: String::new(),
+        activity: crate::l2_use_cases::boundaries::Activity::Idle,
+        host: "Local".into(),
+        pane: "%1".into(),
+        offline: false,
+        needs_input: false,
+        agent: None,
+        row: (),
+    })
+}
+
+#[test]
+fn each_change_of_an_open_message_is_saved_once() {
+    let paper = Paper::default();
+    let tasks = Tasks::restored(Box::new(paper.clone()), Vec::new());
+    let until = State::Queued(Instant::now() + Duration::from_secs(60));
+    let queued = task(1, "s1", until.clone());
+    tasks.add(&queued, "r1").unwrap();
+    tasks.saw(TO, &queued.id, &receiver());
+    tasks.saw(TO, &queued.id, &receiver());
+    tasks
+        .claim_queued(&queued, party("s1"), State::Sent)
+        .unwrap();
+    // The words stay in the transcript, and a reader looks again and again.
+    for said in ["Let me", "Let me look."] {
+        let working = State::Working(Some(words(said)));
+        tasks.change(TO, &queued.id, working, true).unwrap();
+    }
+    assert_eq!(paper.states(), [vec![until], vec![State::Sent]]);
+    tasks
+        .change(TO, &queued.id, State::Done(words("Port 80.")), false)
+        .unwrap();
+    assert_eq!(paper.states().last(), Some(&vec![]));
+}
+
+#[test]
+fn a_message_that_ends_by_itself_is_saved_no_longer() {
+    let paper = Paper::default();
+    let tasks = Tasks::restored(Box::new(paper.clone()), Vec::new());
+    let held = task(1, "s1", State::Held("reason"));
+    tasks.add(&held, "r1").unwrap();
+    tasks.saw(TO, &held.id, &receiver());
+    drop(tasks.entries_at(Instant::now() + Duration::from_secs(31 * 60)));
+    assert_eq!(paper.states(), [vec![held.state], vec![]]);
+}
+
+#[test]
+fn a_new_server_goes_on_with_the_open_messages() {
+    let paper = Paper::default();
+    let before = Tasks::restored(Box::new(paper.clone()), Vec::new());
+    let until = Instant::now() + Duration::from_secs(60);
+    for (number, state) in [
+        (1, State::Sent),
+        (2, State::Queued(until)),
+        (3, State::Queued(until)),
+        (4, State::Held("reason")),
+    ] {
+        let task = task(number, "s1", state);
+        before.add(&task, &format!("r{number}")).unwrap();
+        before.saw(TO, &task.id, &receiver());
+    }
+    let id = TaskId::from_number;
+    before.cancel(TO, &id(3), "a1").unwrap();
+    let left = paper.0.lock().unwrap().last().unwrap().clone();
+
+    let after = Tasks::<()>::restored(Box::new(Paper::default()), left);
+    let queued = after.queued();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].id, id(2));
+    assert_eq!(after.pane(TO, &id(2)).as_deref(), Some("%1"));
+    assert_eq!(after.held().len(), 1);
+    assert!(after.find("Local", "s1", &id(3)).is_none());
+    // A repeat gets the first message, and the open answer still blocks the queue.
+    let repeated = after.repeated(party("a1").address(), TO, "r2").unwrap();
+    assert_eq!(repeated.id, id(2));
+    let early = after.claim_queued(&queued[0], party("s1"), State::Sent);
+    assert_eq!(early.unwrap_err().code, "busy");
+}

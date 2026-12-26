@@ -267,7 +267,7 @@ Always add both. The first line alone lets a session run its own file `./rc-trol
 
 - The name of a sender is not proof. Another program that runs as your user can use a false one. The hold and the limit on chains stop accidents, not an attacker.
 - An agent on another machine cannot open files of this Mac. The first line of a message says `Local` for this Mac, also on the other machine.
-- A restart of the server forgets all open and held messages. A message that arrived stays in its session, but the asking agent no longer gets the reply. It then says that the outcome is unknown.
+- A restart of the server keeps the messages that wait, the held ones and the ones without an answer. It forgets the ended ones. An agent that did not read its reply before the restart then says that the outcome is unknown.
 - A chain ends after four messages: you ask A, A asks B, and so on. There is no limit on the number of messages.
 - Nobody can cancel a message after it is in the pane. Press Escape in that session to stop the work.
 - After you turn the switch off, an agent that already has a message finishes its work, but the asking agent gets no reply. A message that is on its way can still arrive. A held message only hides: it comes back if you turn the switch on within its 30 minutes. Press **Drop it** first if you do not want it.
