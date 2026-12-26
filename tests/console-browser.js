@@ -955,7 +955,7 @@ async (page) => {
   // a row of the list, and `letters` names the agent that wrote the message of a session.
   async function withAgents(tab) {
     const lists = {};
-    const server = { asked: [], reply: null };
+    const server = { asked: [], reply: null, look: null };
     await tab.evaluate(() => {
       const Real = window.EventSource;
       window.rows = {};
@@ -1001,7 +1001,10 @@ async (page) => {
     };
     await tab.route("**/sessions/*/held*", async (route) => {
       const id = route.request().url().split("/sessions/")[1].split("/")[0];
-      if (route.request().method() === "GET") return route.fulfill({ json: { held: lists[id] || [] } });
+      if (route.request().method() === "GET") {
+        await server.look?.();
+        return route.fulfill({ json: { held: lists[id] || [] } });
+      }
       const given = route.request().postDataJSON();
       server.asked.push({ id, ...given });
       const refusal = await server.reply?.();
@@ -1106,7 +1109,14 @@ async (page) => {
       await server.hold("needle", [{ ...NAME, receiverMode: "plan" }]);
       return { status: 409, json: { error: "The receiver has another permission mode now.", code: "mode_changed" } };
     };
+    // News of the server comes while the page looks at the list again, so a second look starts and ends later.
+    server.look = async () => {
+      server.look = () => tab.waitForTimeout(300);
+      await server.tell("needle", {});
+      await tab.waitForTimeout(60);
+    };
     await Promise.all([note("another permission mode"), press("Send it")]);
+    server.look = null;
     await card.getByText("plan mode").waitFor();
     await tab.waitForTimeout(650);
     for (const [code, problem] of [["busy", "This session works on something else."], ["scan", "The server could not look at this session."]]) {
