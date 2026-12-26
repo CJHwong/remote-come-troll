@@ -1002,8 +1002,9 @@ async (page) => {
     await tab.route("**/sessions/*/held*", async (route) => {
       const id = route.request().url().split("/sessions/")[1].split("/")[0];
       if (route.request().method() === "GET") {
-        await server.look?.();
-        return route.fulfill({ json: { held: lists[id] || [] } });
+        const held = lists[id] || [];
+        const failure = await server.look?.();
+        return route.fulfill(failure || { json: { held } });
       }
       const given = route.request().postDataJSON();
       server.asked.push({ id, ...given });
@@ -1159,6 +1160,104 @@ async (page) => {
     await tab.keyboard.type("go on");
     const box = await tab.locator("#composer").inputValue();
     expect(box === "Please go on", `the message box has: ${box}`);
+    await close();
+  }
+
+  // A refusal has a reason, and it must reach the person wherever the card is by then.
+  async function checkHeldReason() {
+    const { tab, close } = await open(PHONE, true);
+    const server = await withAgents(tab);
+    const card = tab.locator("#held");
+    const press = (name) => card.getByRole("button", { name }).click();
+    const note = (words) => tab.locator("#toast").getByText(words, { exact: true }).waitFor();
+    const reason = "This session works on something else. Try again when it is done.";
+    const needle = "Fix the needle and a long title after it";
+    let answer;
+    let finishLook;
+    const later = () => new Promise((resolve) => { answer = resolve; });
+    const openLook = () => { server.look = () => new Promise((resolve) => { finishLook = resolve; }); return BUSY(); };
+    async function send(list, reply) {
+      Object.assign(server, { reply, look: null });
+      // The note of the last case can have the same words.
+      await tab.locator("#toast").evaluate((last) => { last.textContent = ""; });
+      await server.hold("needle", list);
+      await choose(tab, "needle");
+      await card.getByText("Which port").waitFor();
+      await tab.waitForTimeout(650);
+      await press("Send it");
+    }
+
+    // Folded while it sends: the card has no line to read, so a note says it.
+    await send([PORT], later);
+    await card.getByRole("button", { name: "Sending" }).waitFor();
+    await card.locator(".dock-head").click();
+    await tab.waitForTimeout(450);
+    answer(BUSY());
+    await note(`${needle}: ${reason}`);
+    await card.locator(".dock-head").click();
+    await tab.waitForTimeout(450);
+
+    // Another session opens during the look after the refusal, or before the answer comes. The note
+    // names the first one, and no look that fails over there hides it.
+    const failure = { status: 503, json: { error: "The server is busy." } };
+    const staysNote = async (when) => {
+      await tab.waitForTimeout(300);
+      expect((await tab.locator("#toast").innerText()).includes(reason), `a look that failed ${when} hid the reason`);
+    };
+    await server.hold("done-1", [NAME]);
+    await send([PORT], openLook);
+    await tab.waitForTimeout(300);
+    server.look = () => failure;
+    await Promise.all([note(`${needle}: ${reason}`), choose(tab, "done-1")]);
+    finishLook();
+    await staysNote("after a switch");
+    await send([PORT], later);
+    server.look = () => failure;
+    await choose(tab, "done-1");
+    await note("The server is busy.");
+    answer(BUSY());
+    await note(`${needle}: ${reason}`);
+    await staysNote("before and after the answer");
+    await send([PORT], later);
+    openLook();
+    await choose(tab, "done-1");
+    answer(BUSY());
+    await note(`${needle}: ${reason}`);
+    finishLook(failure);
+    await staysNote("after the answer");
+    await server.hold("done-1", []);
+
+    // On a slow line the reason does not wait for the look, and a look that fails does not replace it.
+    await send([PORT], openLook);
+    await card.getByText(reason).waitFor();
+    finishLook(failure);
+    await tab.waitForTimeout(300);
+    expect(await card.getByText(reason).isVisible(), "a failed look took the reason away");
+    expect(!(await tab.locator("#toast").innerText()).includes("The server is busy."), "a note says less than the card");
+
+    // A look that is older than the next press does not bring the message back.
+    await send([PORT], openLook);
+    server.reply = null;
+    await press("Drop it");
+    await card.waitFor({ state: "hidden" });
+    finishLook();
+    await tab.waitForTimeout(300);
+    expect(!(await card.isVisible()), "a dropped message came back");
+
+    // Away and back while it sends: the card still waits for the first answer.
+    const before = server.asked.length;
+    await send([PORT], later);
+    await tab.waitForTimeout(200);
+    await choose(tab, "done-1");
+    await choose(tab, "needle");
+    await card.getByText("Which port").waitFor();
+    await tab.waitForTimeout(650);
+    await card.locator(".done").evaluate((button) => button.click());
+    await tab.waitForTimeout(200);
+    expect(server.asked.length === before + 1, "one message went out twice");
+    answer();
+    await card.waitFor({ state: "hidden" });
+    await note("Sent. Now tell Release checks to read the answer.");
     await close();
   }
 
@@ -1321,7 +1420,7 @@ async (page) => {
   }
 
   async function checkMessages() {
-    await Promise.all([checkHeld(), checkHeldPlace(), checkHeldShort(), checkLetter(), checkSettled()]);
+    await Promise.all([checkHeld(), checkHeldReason(), checkHeldPlace(), checkHeldShort(), checkLetter(), checkSettled()]);
     const sizes = [[{ width: 320, height: 640 }, true], [PHONE, true], [FOLDABLE, true], [DESKTOP, false]];
     const found = (await Promise.all(sizes.map(checkMessageLooks))).flat();
     expect(!found.length, `${found.length} layout problems:\n${found.join("\n")}`);
