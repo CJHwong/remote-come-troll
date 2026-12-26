@@ -84,7 +84,7 @@ impl AgentGateway for Robot {
     fn refuses_paste(&self, text: &str) -> Option<Failure> {
         self.refuses(text)
     }
-    fn separator(&self) -> &'static str {
+    fn after_image(&self) -> &'static str {
         "+"
     }
     fn opens_files(&self, text: &str) -> bool {

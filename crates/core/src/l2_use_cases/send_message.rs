@@ -143,6 +143,11 @@ pub(super) struct Delivery<'a, Gateways: TerminalGateway> {
     pub terminal: &'a Gateways::Terminal,
     pub text: &'a str,
 }
+/// A text that the user attached keeps its own lines, so its last word never touches the next
+/// part.
+fn end_of_line(text: &str) -> &'static str {
+    if text.ends_with('\n') { "" } else { "\n" }
+}
 impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
     /// The client is free, the pane is still its own, and no prompt or menu is on the screen.
     pub async fn check(&self) -> Result<(), Failure> {
@@ -232,32 +237,32 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
 
     /// Turn every part into text to paste. An image becomes its path on the machine.
     async fn prepare(&self, parts: Vec<Part<Gateways::Image>>) -> Result<Vec<String>, Failure> {
+        let agent = known_agent(self.session)?;
         let mut pastes = Vec::with_capacity(parts.len() + 1);
         let mut uploaded = false;
         for part in parts {
             pastes.push(match part {
-                Part::Paste(text) => sendable(&text),
+                Part::Paste(text) => (sendable(&text), end_of_line(&text)),
                 Part::Image(image) => {
                     uploaded = true;
-                    self.gateways.store_image(self.terminal, image).await?
+                    let path = self.gateways.store_image(self.terminal, image).await?;
+                    (path, agent.after_image())
                 }
             });
         }
         if !self.text.trim().is_empty() {
-            pastes.push(sendable(self.text));
+            pastes.push((sendable(self.text), ""));
         }
-        let separator = known_agent(self.session)?.separator();
-        if let Some((_, before_last)) = pastes.split_last_mut() {
-            before_last
-                .iter_mut()
-                .for_each(|paste| paste.push_str(separator));
+        // Nothing follows the last part.
+        if let Some((_, end)) = pastes.last_mut() {
+            *end = "";
         }
         // Uploading can take several seconds. Check the same agent, pane,
         // thread and prompt again while holding the per-pane send lock.
         if uploaded {
             self.check().await?;
         }
-        Ok(pastes)
+        Ok(pastes.into_iter().map(|(paste, end)| paste + end).collect())
     }
 
     /// Agents recognize an image when its path arrives as its own bracketed paste.

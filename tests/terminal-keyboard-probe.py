@@ -182,7 +182,8 @@ def exercise_images(root, origin, token, capture):
                 assert len(parts) == 4
                 middle = Path(os.fsdecode(parts[1]))
                 assert middle.parent.samefile(file.parent) and middle.is_file()
-                expected += [parts[1], second.encode(), b"Compare\nthese"]
+                # A text without a new line at its end gets one before the next part.
+                expected += [parts[1], second.encode() + b"\n", b"Compare\nthese"]
             assert parts == expected
             assert (
                 replay
