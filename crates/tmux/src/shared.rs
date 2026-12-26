@@ -1030,6 +1030,12 @@ mod tests {
         let keep = path("shared-keep.sock");
         sweep_dead_sockets(&root, &keep, &root, ENDPOINT_SWEEP_AGE).unwrap();
         assert_eq!(names(), before, "a young socket stays");
+        // Another test can start a program at this moment. The new process holds a copy of each
+        // open socket until the program runs, so a dropped socket can still answer.
+        let until = Instant::now() + Duration::from_secs(5);
+        while !has_no_service(&path("shared-dead.sock")) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         sweep_dead_sockets(&root, &keep, &root, Duration::ZERO).unwrap();
         assert_eq!(
             names(),
