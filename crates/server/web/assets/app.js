@@ -1798,9 +1798,10 @@ const held = heldPanel($("#held"), {
   clock,
   async load(session) {
     const query = new URLSearchParams({ host: session.host });
-    const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}/held?${query}`, { cache: "no-store" });
-    const data = await response.json();
-    if (!response.ok || !Array.isArray(data.held)) throw new Error(data.error || "Could not read the message that waits.");
+    const path = `/api/sessions/${encodeURIComponent(session.id)}/held?${query}`;
+    const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(15000) }).catch(() => null);
+    const data = await response?.json().catch(() => null);
+    if (!response?.ok || !Array.isArray(data?.held)) throw new Error(data?.error || "Could not read the message that waits.");
     return data.held;
   },
   async act({ id, host }, { task, receiverMode }, action) {

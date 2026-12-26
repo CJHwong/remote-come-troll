@@ -27,6 +27,9 @@ const summary = (list) => list.map(decision).sort().join("\n");
 
 const senderName = ({ title, host }, unnamed) => `${visible(title) || unnamed}${host === "Local" ? "" : ` on ${host}`}`;
 
+/** You can open another session while a note shows, so it names its own. */
+const inSession = ({ title }, words) => `${title || "A session"}: ${words}`;
+
 /** `api` holds load, act, sent, report, room, offline, agentName, agentMark and clock. */
 export function heldPanel(root, api) {
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -34,13 +37,19 @@ export function heldPanel(root, api) {
   let row;
   let known = "";
   let reads = 0;
+  /** A failed look is no news: the last one failed too, or the reason of a refusal says more. */
+  let quiet = false;
   let messages = [];
   let shown = "";
   let shownAt = 0;
   let folded = "";
-  let busy = false;
   let leaving = false;
   let refocus = false;
+  /** Presses without an answer yet, also those of a session that you left. */
+  const running = new Set();
+  const busy = () => running.has(messages[0]?.task);
+  /** Why the last press changed nothing, and the card that it was on, until the next look is done. */
+  let refusal = null;
 
   /** `next` is the row of the open session, or nothing while a question of the session comes first. */
   function update(next) {
@@ -53,19 +62,21 @@ export function heldPanel(root, api) {
 
   /** Another session is open now, so the card of the last one goes at once. */
   function start() {
+    remove();
+    explain();
+    quiet = Boolean(refusal);
+    refusal = null;
     session = row || null;
     reads += 1;
     known = "";
     messages = [];
-    busy = false;
     refocus = false;
-    remove();
     api.room(0, true);
   }
 
   function compare() {
     const waiting = summary(row?.held || []);
-    if (busy || waiting === known) return;
+    if (busy() || waiting === known) return;
     known = waiting;
     if (waiting) {
       void read();
@@ -75,22 +86,24 @@ export function heldPanel(root, api) {
     show([]);
   }
 
-  /** False when a newer look started before this one ended. Only the newest one decides what shows. */
+  /** Only the newest look decides what shows. */
   async function read() {
     const mine = (reads += 1);
     try {
       const found = await api.load(session);
-      if (mine !== reads) return false;
+      if (mine !== reads) return;
       // The list can be newer than the row. The next news then differs, and reads again.
       known = summary(found);
+      quiet = false;
       show(found.sort((one, other) => one.time - other.time));
     } catch (error) {
-      if (mine !== reads) return false;
-      // The next news from the server tries again.
+      if (mine !== reads) return;
+      // The card stays. The next news from the server tries again.
       known = null;
-      api.report(error.message);
+      if (!quiet) api.report(error.message);
+      quiet = true;
+      refusal = null;
     }
-    return true;
   }
 
   const place = () => (messages.length > 1 ? `1 of ${messages.length}` : "");
@@ -101,6 +114,20 @@ export function heldPanel(root, api) {
     turnOver();
     const line = root.querySelector(".held-place");
     if (line) line.textContent = place();
+    explain();
+    refusal = null;
+  }
+
+  /** A reason stands on its card. If the card is folded or leaves, a note says it. */
+  function explain() {
+    if (!refusal || refusal.noted) return;
+    const readable = refusal.card === shown && !leaving && folded !== messages[0]?.task;
+    if (readable) {
+      say(refusal.reason);
+      return;
+    }
+    refusal.noted = true;
+    api.report(inSession(session, refusal.reason));
   }
 
   /** One card at a time: the old one leaves before the next one comes. */
@@ -128,6 +155,7 @@ export function heldPanel(root, api) {
 
   function arrive(message) {
     root.replaceChildren(peek("awake"), card(message));
+    root.classList.toggle("busy", busy());
     root.hidden = false;
     shown = decision(message);
     shownAt = performance.now();
@@ -222,30 +250,40 @@ export function heldPanel(root, api) {
   }
 
   async function act(action, pressed, doing) {
-    if (busy || leaving || api.offline() || performance.now() - shownAt < READ_FIRST) return;
+    if (busy() || leaving || api.offline() || performance.now() - shownAt < READ_FIRST) return;
     const asked = session;
     const seen = row;
     const message = messages[0];
-    const before = shown;
+    const card = shown;
     const label = pressed.lastChild.data;
-    busy = true;
+    refusal = null;
+    running.add(message.task);
     root.classList.add("busy");
     pressed.lastChild.data = doing;
-    const problem = await api.act(asked, message, action);
-    if (action === "release" && !problem) api.sent(senderName(message.sender, "that agent"));
+    const reason = await api.act(asked, message, action);
+    running.delete(message.task);
+    if (reason) {
+      root.classList.toggle("busy", busy());
+      quiet = true;
+    }
+    if (action === "release" && !reason) api.sent(senderName(message.sender, "that agent"));
     if (asked !== session) {
-      if (problem) api.report(`${asked.title || "A session"}: ${problem}`);
+      if (reason) api.report(inSession(asked, reason));
+      // After a switch and back, the news waited for this answer.
+      compare();
       return;
     }
-    busy = false;
-    if (problem) {
-      root.classList.remove("busy");
+    if (reason) {
       pressed.lastChild.data = label;
-      // A newer look can still replace this card, and its words would leave with it.
-      if ((await read()) && shown === before && !leaving) say(problem);
-      else api.report(problem);
+      refusal = { reason, card };
+      explain();
+      // The news of the last moments waited for this answer.
+      known = null;
+      compare();
       return;
     }
+    // A look that still runs can have the message that just went.
+    reads += 1;
     const rest = messages.filter((one) => one.task !== message.task);
     known = summary(rest);
     show(rest);
