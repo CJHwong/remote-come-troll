@@ -149,7 +149,12 @@ fn next_step(code: &str) -> &'static str {
         "draft_only" => {
             "The text is in the input box of that session and was not sent. Tell the user. Do not send it again."
         }
-        "unknown_sender" => "Only a session in tmux on this Mac can ask.",
+        "unknown_sender" => {
+            "Only a session in tmux on this Mac can ask. A new Codex session is in the list only after the user trusts the hooks of Remote Come Troll in /hooks. Tell the user."
+        }
+        "transcript" => {
+            "A Pi session with a session folder of its own cannot ask another agent. Tell the user."
+        }
         "not_found" => "Run `rc-troll agents` for the addresses.",
         "self" => "Pick another session from `rc-troll agents`.",
         "offline" => "Try again when that machine is back.",
