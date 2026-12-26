@@ -6,6 +6,31 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Agents can ask each other. An agent sends a message to another Claude Code or Codex session with
+  `rc-troll ask`, and gets its reply. It is off until you turn on **Settings → Advanced → Let
+  agents send messages to each other**. A message goes at once only when the sender cannot get
+  around its own permission prompts that way. Every other message waits in the receiving session
+  until you press **Send it** or **Drop it** on the page or on the phone. The phone makes an alert
+  for it. The plugin brings the skill `ask-another-agent`, which teaches an agent the commands.
+  The server speaks a small part of the open protocol A2A 1.0 (Agent2Agent) for it. Version 0.9.0
+  and older cannot load a configuration file with the new section `[agent_messages]`.
+
+### Changed
+
+- A session of an agent that this version does not know shows no conversation and gets no keys.
+  The server treated it as Claude Code before.
+
+### Fixed
+
+- A message reaches the agent also when its last word starts with `@`, `$` or `:`, when it ends
+  with `\`, or when it holds a hidden mark that turns the direction of the text. It stayed in the
+  input box, and the page said that it was sent.
+- The page finds a sent message in the conversation also when the agent shows it with other
+  spaces or without hidden characters. The same is true for a shell command such as `!ls`.
+- The list of a remote machine no longer stops when a request ends in the middle of a look at it.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

@@ -7,7 +7,7 @@
     {
       "name": "remote-come-troll",
       "source": "./plugins/remote-come-troll",
-      "description": "Record Claude Code and Codex session events for the Remote Come Troll panel."
+      "description": "Record Claude Code and Codex session events for the Remote Come Troll panel, and let the agents ask each other."
     }
   ]
 }
