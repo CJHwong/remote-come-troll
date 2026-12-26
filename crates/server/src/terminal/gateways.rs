@@ -140,8 +140,7 @@ impl<'a> TerminalGateway for Gateways<'a> {
         owner.map(|_| ())
     }
     async fn verify_reader(&self, terminal: &Terminal<'a>) -> Result<(), Failure> {
-        let owner = verify_owner(&terminal.host, terminal.binary, &terminal.session).await?;
-        reads_the_pane(&owner)
+        verify_reader(&terminal.host, terminal.binary, &terminal.session).await
     }
     async fn look(&self, terminal: &Terminal<'a>) -> Result<String, Failure> {
         capture(&terminal.host, terminal.binary, terminal.pane(), false).await

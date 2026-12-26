@@ -322,6 +322,7 @@ class Rig:
             "TERM": "xterm-256color",
             "LANG": "en_US.UTF-8",
             "SHELL": "/bin/sh",
+            "EDITOR": "vim -u NONE",
             "TMUX_TMPDIR": str(self.root),
             # Pi asks for a new version at each start.
             "PI_OFFLINE": "1",
@@ -775,6 +776,28 @@ def an_open_menu_gets_no_key(kind):
             status, reply = helper.post("Hello")
             assert (status, reply["code"]) == (409, "permission_prompt"), reply
             assert helper.screen() == before, helper.screen()
+
+    return check
+
+
+def an_open_editor_gets_no_text(kind):
+    """Ctrl+G opens the message of the user in an editor, which takes a text as commands."""
+
+    def check(rig):
+        asker, helper = rig.pair(f"editor {kind}", "claude", kind)
+        helper.key("C-g")
+        until("the editor", lambda: "~\n~\n~" in helper.screen())
+        before = helper.screen()
+        status, reply = helper.post("Hello")
+        assert (status, reply["code"]) == (409, "permission_prompt"), reply
+        assert "Ctrl+G" in reply["error"], reply
+        asked = asker.ask(helper, QUESTION, "--no-queue")
+        assert asked.returncode == 1 and "error waiting:" in asked.stderr, asked
+        assert helper.screen() == before, helper.screen()
+        helper.enter(":q")
+        until("no editor", lambda: "~\n~\n~" not in helper.screen())
+        helper.write("Hello again")
+        helper.got("Hello again")
 
     return check
 
@@ -1259,6 +1282,9 @@ CASES = {
     "menu-claude": an_open_menu_gets_no_key("claude"),
     "menu-codex": an_open_menu_gets_no_key("codex"),
     "menu-pi": an_open_menu_gets_no_key("pi"),
+    "editor-claude": an_open_editor_gets_no_text("claude"),
+    "editor-codex": an_open_editor_gets_no_text("codex"),
+    "editor-pi": an_open_editor_gets_no_text("pi"),
     "waiting-claude": the_user_of_the_helper_is_asked_first("claude"),
     "waiting-pi": the_user_of_the_helper_is_asked_first("pi"),
     "lines-pi": a_dialog_with_several_lines_gets_no_text,
@@ -1360,6 +1386,61 @@ def machines_that_do_not_answer_block_nobody(rig):
     assert time.time() - started < 12, time.time() - started
 
 
+def a_restart_loses_no_open_message(rig):
+    """The server dies, and the next one stops as for an update, while messages wait for a draft,
+    for the user and for an answer. The last server goes on with each of them."""
+    asker, waits = rig.pair("restart", "claude", "codex")
+    works = rig.agent("pi", "restart works")
+    careful = rig.agent("claude", "restart careful", LIMITED)
+    asks = rig.agent("claude", "restart held")
+    slow = Shell("sleep 12")
+    works.on[QUESTION] = lambda turn: ANSWER if turn.results else slow
+    draft = "Keep this draft"
+    waits.type(draft)
+
+    def ask(sender, helper, state):
+        result = sender.ask(helper, QUESTION, "--request-id", "before")
+        assert f" {state}\n" in result.stdout, result
+        return result.stdout.split()[0]
+
+    queued = ask(asker, waits, "queued")
+    open_answer = asker.ask(works, QUESTION, "--no-queue").stdout.split()[0]
+    works.got(QUESTION)
+    held = ask(careful, asks, "held")
+    saved = rig.state / "agent-messages.json"
+    assert saved.stat().st_mode & 0o777 == 0o600, oct(saved.stat().st_mode)
+    own = {address.rsplit("/", 1)[1] for address in (queued, open_answer, held)}
+
+    def on_disk():
+        # Other cases can leave a message that nobody answered.
+        text = saved.read_text() if saved.exists() else '{"messages": []}'
+        return own & {message["id"] for message in json.loads(text)["messages"]}
+
+    assert on_disk() == own, saved.read_text()
+
+    for end in (signal.SIGKILL, signal.SIGTERM):
+        rig.server.send_signal(end)
+        rig.server.wait(10)
+        rig.start_server()
+    # The same request gets the first message back, also from the new server.
+    assert ask(asker, waits, "queued") == queued
+    card = until("the held message", asks.held)[0]
+    assert held.endswith(f"/{card['task']}") and card["text"] == QUESTION, card
+    assert asks.decide(card, "release")[0] == 200
+    asks.got(QUESTION)
+    waits.key("Enter")
+    sender = {SENDER[asker.kind]: asker.session}
+    for address in (open_answer, queued):
+        answer = rig.run("task", address, "--wait", env=sender)
+        assert answer.stdout.startswith(f"done\n\n{ANSWER}"), answer
+    for helper in (waits, works, asks):
+        starts = {turn.said for turn in helper.model.turns if QUESTION in turn.said}
+        assert len(starts) == 1, starts
+    sender = {SENDER[careful.kind]: careful.session}
+    until("the end", lambda: "done\n" in rig.run("task", held, env=sender).stdout)
+    assert not on_disk(), saved.read_text()
+
+
 def the_switch_closes_the_way(rig):
     rig.switch(False)
     # The server looks at its settings file every few seconds.
@@ -1372,6 +1453,7 @@ def the_switch_closes_the_way(rig):
 
 # Each of these changes the server for all the others, so they run alone at the end.
 ALONE = {
+    "restart": a_restart_loses_no_open_message,
     "slow": a_failed_look_ends_nothing,
     "away": machines_that_do_not_answer_block_nobody,
     "off": the_switch_closes_the_way,

@@ -388,14 +388,14 @@ fn agent_path(to: &SessionAddress) -> String {
     format!("/api/a2a/{}/{}", encoded(&to.host), encoded(&to.session))
 }
 
-/// Tasks live in the memory of the server. After a restart nobody knows what became of one.
+/// The server forgets a task after its end. Nobody knows then what became of it.
 fn forgotten(problem: Problem) -> Problem {
     if !matches!(problem.code.as_str(), "not_found" | "task_not_found") {
         return problem;
     }
     Problem::new(
         "not_found",
-        "The server does not know this task. It forgets tasks when it restarts and one hour after they end, so the outcome is unknown. Do not send the message again before the user has looked at the session.",
+        "The server does not know this task. It forgets a task one hour after its end, or when it restarts after the end, so the outcome is unknown. Do not send the message again before the user has looked at the session.",
     )
 }
 

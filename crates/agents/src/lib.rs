@@ -40,6 +40,14 @@ pub trait Agent: AgentGateway {
     fn holds_one_session(&self) -> bool {
         false
     }
+    /// The start of the file that the client opens in the editor of the user (Ctrl+G). The name
+    /// ends in `.md`.
+    fn editor_file(&self) -> &'static str;
+    /// Whether `command`, with its arguments, is an editor that holds the message of the user.
+    fn is_editor(&self, command: &str) -> bool {
+        let file = command.split_once(self.editor_file());
+        file.is_some_and(|(_, rest)| rest.contains(".md"))
+    }
     /// What the client lets its agent do before a record says it.
     fn first_rights(&self) -> Rights {
         Rights::Unknown
@@ -111,6 +119,29 @@ mod tests {
         }
         assert!(codex.runs_as("/opt/bin/codex") && !claude.runs_as("/opt/bin/codex"));
         assert!(!codex.runs_as("/opt/bin/Codex") && !codex.runs_as("codex-helper"));
+    }
+
+    #[test]
+    fn each_agent_knows_the_editor_that_it_opened() {
+        let editors = [
+            (
+                CLAUDE,
+                "vim /private/tmp/claude-host-501/claude-prompt-22e8c9dd.md",
+            ),
+            (
+                CODEX,
+                "/bin/sh -c nano \"$1\" sh /home/a b/.codex/editor/.tmpsNDO3K.md",
+            ),
+            (PI, "zed --wait /tmp/pi-editor-lvbGB8/prompt.md"),
+        ];
+        for (agent, _) in editors {
+            for (owner, command) in editors {
+                assert_eq!(agent.is_editor(command), agent == owner, "{command}");
+            }
+            for other in ["vim notes.md", "caffeinate -i -t 300", ""] {
+                assert!(!agent.is_editor(other), "{other}");
+            }
+        }
     }
 
     #[test]

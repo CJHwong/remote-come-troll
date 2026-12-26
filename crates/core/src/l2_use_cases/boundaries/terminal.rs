@@ -25,8 +25,8 @@ pub trait TerminalGateway: SessionGateway {
         terminal: &Self::Terminal,
     ) -> impl Future<Output = Result<(), Failure>> + Send;
     /// The same, and fail also when another program reads the pane, such as the shell after a
-    /// person pressed Ctrl+Z. It would run a message as a command. Keys may go there: `fg`
-    /// brings the agent back.
+    /// person pressed Ctrl+Z, or an editor that the agent opened. It would run a message as a
+    /// command. Keys may go there: `fg` brings the agent back.
     fn verify_reader(
         &self,
         terminal: &Self::Terminal,

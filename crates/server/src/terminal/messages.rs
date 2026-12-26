@@ -135,6 +135,18 @@ pub async fn ask(app: &Arc<App>, question: Question) -> Result<Task, Failure> {
     .await
 }
 
+/// Go on with the messages that waited when the last server ended. Each one gets every check
+/// again.
+pub fn resume(app: &Arc<App>) {
+    let queued = app.tasks.queued();
+    if !queued.is_empty() {
+        tracing::info!(count = queued.len(), "messages between agents still wait");
+    }
+    for task in queued {
+        tokio::spawn(dispatch(app.clone(), task));
+    }
+}
+
 async fn dispatch(app: Arc<App>, mut task: Task) {
     use rc_troll_core::l2_use_cases::ask_agent::retry_queued;
     let mut stop = app.stop.clone();

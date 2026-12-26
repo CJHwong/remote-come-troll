@@ -6,8 +6,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Messages between agents outlive a restart of the server, such as an update of the app. The queued,
+  the held and the unanswered ones go on where they were, and none is delivered twice. Until a
+  message ends, its text is in `agent-messages.json` in the state folder, which only you can read.
+
 ### Fixed
 
+- A message from the page or the phone no longer goes into your editor after Ctrl+G in the agent.
+  The editor took the text as commands, and the page still said that it was sent. Now the page
+  tells you to close the editor first.
 - The terminal sidebar saves `rc-troll attach` itself, not the ssh that it starts. Before, the saved
   command changed at random while an attach was open, so older recovery snapshots were lost within
   minutes and a restore could not bring the attach back.

@@ -105,14 +105,13 @@ where
         let delivery = post.delivery(&pane, &text);
         let (to, view) = post.check(&delivery).await?;
         if to.agent != queued.to.agent
-            || tasks
-                .last_seen(addr, &queued.id)
-                .is_none_or(|old| old.pane != pane.session.pane)
+            || tasks.pane(addr, &queued.id).as_ref() != Some(&pane.session.pane)
         {
             return Err(Failure::stale(
                 "The recipient changed while the message waited.",
             ));
         }
+        tasks.saw(addr, &queued.id, &pane.session);
         let hold = reason(&from, &to, &delivery)?;
         if hold.is_none() {
             shows_the_newest_rows(&view)?;

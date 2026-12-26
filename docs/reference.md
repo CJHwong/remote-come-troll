@@ -179,7 +179,7 @@ Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md)
 
 By default `rc-troll ask` allows 30 minutes in the queue. Put options before the address. Use `--queue-seconds 120` for two minutes (range 1–3600), or `--no-queue` for immediate delivery only. For a retriable request, supply a unique `--request-id` from the start. Reusing it for the same sender and receiver returns the remembered task, even if the text changes. Do not resubmit after an uncertain outcome.
 
-Use `rc-troll task HOST/SESSION/TASK --cancel` from the sending session before delivery. A server restart forgets queued messages and a settings reload cancels pending deliveries. A closed session ends its pending task. The worker checks the sender, receiver, pane, input and permissions again before delivery.
+Use `rc-troll task HOST/SESSION/TASK --cancel` from the sending session before delivery. A server restart keeps queued messages with their deadline, and a settings reload cancels pending deliveries. A closed session ends its pending task. The worker checks the sender, receiver, pane, input and permissions again before delivery.
 
 A2A clients opt into queuing with `queueSeconds` alongside `session` in the sender extension metadata. Omission or zero retains immediate-only behavior. A queued task has state `TASK_STATE_SUBMITTED` and `metadata.queued` set to true. POST to `tasks/ID:cancel` with the same sender metadata to cancel it.
 
@@ -216,7 +216,7 @@ An error is one line on standard error: `error CODE: sentence`. A Codex sandbox 
 
 The sender is the session in `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or `PI_SESSION_ID`. If more than one is set, `--from claude`, `--from codex` or `--from pi` picks one.
 
-The server keeps 64 tasks at most, in memory only. It ends an open task after 2 hours and a held one after 30 minutes. It forgets each task 1 hour after its end.
+The server keeps 64 tasks at most. The open ones are in `agent-messages.json` in the state folder, so they outlive a restart. If two servers use one state folder, only the first one has this file. The ended ones are in memory only. It ends an open task after 2 hours and a held one after 30 minutes. It forgets each task 1 hour after its end.
 
 ## Remote routes
 

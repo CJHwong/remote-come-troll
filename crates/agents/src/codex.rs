@@ -51,6 +51,9 @@ impl Agent for Codex {
     fn runtime(&self) -> &'static str {
         "codex"
     }
+    fn editor_file(&self) -> &'static str {
+        "/editor/.tmp"
+    }
     fn record(&self, timeline: &mut Timeline, record: &Value, _stop: i64) {
         // One Codex record holds one message, so a page never ends inside a record.
         turns::follow(timeline, record);
