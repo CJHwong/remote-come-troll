@@ -4598,26 +4598,38 @@ a:active {
 
 /* The same note as the connection, for an error that has no place of its own. */
 .toast-wrap {
-  /* A card and a question have their buttons where a note comes, so it stands above their troll.
-     On a short screen it stays below the title bar. */
-  --lift: min(max(var(--card-room, 0px), var(--question-room, 0px)), 100dvh - var(--bar) - 190px);
+  /* A card and a question have their buttons above the message box, so a note stands above their
+     troll. It never reaches the title bar. A short screen has no room for both, and a note covers
+     the title of the card there. */
+  --panel: max(var(--card-room, 0px), var(--question-room, 0px));
+  --aside: 0px;
+  --across: calc(var(--middle, 50vw) - var(--aside) - 50%);
+  --down: max(var(--bar) + 8px, 100dvh - var(--below, 84px) - var(--panel) - 12px - 100%);
   position: fixed;
-  left: 50%;
-  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  top: 0;
+  left: 0;
   z-index: 60;
   width: max-content;
-  max-width: min(440px, calc(100vw - 32px));
+  max-width: min(440px, var(--wide, 100vw) - 32px - 2 * var(--aside));
   opacity: 0;
   visibility: hidden;
-  translate: -50% calc(14px - var(--lift));
+  translate: var(--across) calc(var(--down) + 14px);
   transition: opacity 0.22s, translate 0.32s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s 0.32s;
 }
 
 .toast-wrap[data-state="shown"] {
   opacity: 1;
   visibility: visible;
-  translate: -50% calc(0px - var(--lift));
+  translate: var(--across) var(--down);
   transition-delay: 0s;
+}
+
+/* On its side an open card has its buttons at the right, so a note stays over the text. */
+@media (max-height: 520px) and (min-width: 600px) {
+  body:has(.held:not([hidden], .folded)) .toast-wrap {
+    --panel: 0px;
+    --aside: 96px;
+  }
 }
 
 .toast {
@@ -4629,6 +4641,7 @@ a:active {
   color: var(--ink);
   font-size: 14.5px;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .toast.negative {

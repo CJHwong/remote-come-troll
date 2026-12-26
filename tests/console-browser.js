@@ -279,7 +279,12 @@ async (page) => {
   async function checkSystemBar() {
     const { tab, close } = await open(PHONE, true);
     const phone = await tab.context().newCDPSession(tab);
+    await choose(tab, "needle");
+    await tab.locator("#toast-wrap").evaluate((note) => { note.dataset.state = "shown"; });
+    await tab.waitForTimeout(450);
     await phone.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 37, bottom: 48 } });
+    await tab.waitForTimeout(450);
+    await noteCoversNothing(tab, "#send");
     await showList(tab);
     // The app keeps its page below the status bar. A browser leaves that to the page.
     const band = () => tab.locator(".brand").evaluate((name) => name.offsetHeight);
@@ -1024,14 +1029,17 @@ async (page) => {
   const BUSY = refuse("busy");
 
   // A press here waits until its button is free, so a note over a button needs a look of its own.
-  async function noteCoversNothing(tab, panel) {
-    const covered = await tab.evaluate((name) => {
-      const note = document.querySelector("#toast").getBoundingClientRect();
+  async function noteCoversNothing(tab, parts) {
+    const covered = await tab.evaluate((names) => {
+      const toast = document.querySelector("#toast");
+      const [note, room] = [toast, document.querySelector(".main")].map((one) => one.getBoundingClientRect());
+      const over = toast.scrollWidth - toast.clientWidth;
+      if (note.left < room.left || note.right + over > room.right) return ["the edge of the conversation"];
       const meets = ({ top, right, bottom, left }) => bottom > note.top && top < note.bottom && right > note.left && left < note.right;
-      return [...document.querySelectorAll(`.topbar button, ${name} button`)]
-        .filter((one) => one.offsetWidth && meets(one.getBoundingClientRect()))
-        .map((one) => one.textContent.trim() || one.ariaLabel);
-    }, panel);
+      return [...document.querySelectorAll(`.topbar, .composer, ${names}`)]
+        .filter((one) => one.checkVisibility() && meets(one.getBoundingClientRect()))
+        .map((one) => one.textContent.trim() || one.ariaLabel || one.className);
+    }, parts);
     expect(await tab.locator('#toast-wrap[data-state="shown"]').count(), "the note left before the look at it");
     expect(!covered.length, `a note covers ${JSON.stringify(covered)}`);
   }
@@ -1111,7 +1119,7 @@ async (page) => {
     await Promise.all([note("Sent. Now tell Release checks to read the answer."), press("Send it"), tab.waitForFunction(second)]);
     await tab.waitForTimeout(800);
     expect(server.asked.length === 1, `a quick press sent ${JSON.stringify(server.asked)}`);
-    await noteCoversNothing(tab, "#held");
+    await noteCoversNothing(tab, "#held button, #held .peek");
     expect((await card.locator(".held-place").innerText()) === "", "one message still has a count");
     const shown = await card.locator(".held-text").innerText();
     expect(shown.includes("name[U+202E] does") && shown.includes("\u{1f468}\u200d\u{1f33e}"), `the card hides a character: ${shown}`);
@@ -1312,7 +1320,7 @@ async (page) => {
     await tab.locator("#toast").getByText("Fix the done-1 and a long title after it: This session works on something else.").waitFor();
     expect(await tab.locator("#question .dock").isVisible() && !(await card.isVisible()), "the card covers a question");
     await tab.waitForTimeout(450);
-    await noteCoversNothing(tab, "#question");
+    await noteCoversNothing(tab, "#question button");
     await server.tell("asks", { needsInput: false, status: "idle" });
     await card.getByText("Which name").waitFor();
     expect(!(await tab.locator("#question").isVisible()), "the question stayed");
@@ -1323,6 +1331,47 @@ async (page) => {
     await choose(tab, "needle");
     answer();
     await tab.locator("#toast").getByText("Sent. Now tell Release checks to read the answer.").waitFor();
+    await close();
+  }
+
+  // The longest note finds its place also when the conversation or the message box changes under it.
+  async function checkNotePlace() {
+    const { tab, close } = await open({ width: 667, height: 375 }, true);
+    const server = await withAgents(tab);
+    await server.hold("needle", [NAME]);
+    await choose(tab, "needle");
+    await tab.locator("#held").getByText("Which name").waitFor();
+    const show = (state) => tab.locator("#toast-wrap").evaluate((wrap, now) => { wrap.dataset.state = now; }, state);
+    await tab.locator("#toast").evaluate((note) => {
+      note.textContent = "Move /srv/warehouse_shipping_label_printer_settings.sql: The receiver has another permission mode now. Look again.";
+    });
+    await show("shown");
+    for (const [width, height, lines] of [[667, 375, 1], [600, 800, 1], [600, 800, 8], [320, 568, 1]]) {
+      await tab.setViewportSize({ width, height });
+      await tab.locator("#composer").fill("One line\n".repeat(lines).trim());
+      await tab.waitForTimeout(450);
+      await noteCoversNothing(tab, "#held button");
+    }
+    // The conversation slides when the list goes and comes. The note ends in its middle.
+    await tab.setViewportSize(FOLDABLE);
+    for (const list of ["hidden", "back"]) {
+      await tab.locator("#menu-btn").click();
+      await tab.waitForTimeout(450);
+      const beside = await tab.evaluate(() => {
+        const [note, room] = ["#toast", ".main"].map((one) => document.querySelector(one).getBoundingClientRect());
+        return Math.round(note.left + note.right - room.left - room.right) / 2;
+      });
+      expect(Math.abs(beside) <= 1, `with the list ${list}, the note stands ${beside} px beside the middle`);
+    }
+    // It would lie over the rows of the list, too.
+    await show("");
+    await tab.setViewportSize(PHONE);
+    await tab.waitForTimeout(450);
+    await choose(tab, "asks");
+    await tab.locator("#question .dock").waitFor();
+    await show("shown");
+    await tab.waitForTimeout(450);
+    await noteCoversNothing(tab, "#question button, #question .peek");
     await close();
   }
 
@@ -1420,7 +1469,7 @@ async (page) => {
   }
 
   async function checkMessages() {
-    await Promise.all([checkHeld(), checkHeldReason(), checkHeldPlace(), checkHeldShort(), checkLetter(), checkSettled()]);
+    await Promise.all([checkHeld(), checkHeldReason(), checkHeldPlace(), checkNotePlace(), checkHeldShort(), checkLetter(), checkSettled()]);
     const sizes = [[{ width: 320, height: 640 }, true], [PHONE, true], [FOLDABLE, true], [DESKTOP, false]];
     const found = (await Promise.all(sizes.map(checkMessageLooks))).flat();
     expect(!found.length, `${found.length} layout problems:\n${found.join("\n")}`);

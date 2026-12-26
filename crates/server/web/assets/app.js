@@ -598,6 +598,7 @@ const fileImage = $("#file-image");
 const fileImageEl = $("#file-image-el");
 const toastEl = $("#toast");
 const toastWrap = $("#toast-wrap");
+const composerWrap = $(".composer-wrap");
 
 const dialogs = { connect: connectDialog, rotate: rotateDialog };
 const dialogOpeners = new Map();
@@ -1862,8 +1863,9 @@ function followQuestion() {
   new ResizeObserver(([entry]) => {
     const grown = entry.contentRect.height - height;
     height = entry.contentRect.height;
+    // The message box holds the question, but its troll stands above the box.
     const troll = $("#question .peek")?.offsetHeight || 0;
-    toastWrap.style.setProperty("--question-room", `${height && height + troll}px`);
+    toastWrap.style.setProperty("--question-room", `${troll}px`);
     if (grown > 0 && !ui.anchorUser) chatEl.scrollTop += grown;
   }).observe($("#question"));
 }
@@ -4150,11 +4152,16 @@ function toast(message, variant = "info") {
   clearTimeout(toastTimer);
   toastEl.textContent = message;
   toastEl.className = `toast ${variant === "info" ? "" : variant}`.trim();
-  // Over the conversation, also when the list or a file stands beside it.
-  const { left, width } = mainEl.getBoundingClientRect();
-  toastWrap.style.left = `${left + width / 2}px`;
   toastWrap.dataset.state = "shown";
   toastTimer = setTimeout(() => { toastWrap.dataset.state = ""; }, 5000);
+}
+
+/** A note stands over the conversation and above the message box, also when they change their size
+    while it shows. The conversation slides when the list goes, and these numbers name its end. */
+function placeToast() {
+  const { offsetLeft, offsetWidth } = mainEl;
+  const sizes = { middle: offsetLeft + offsetWidth / 2, wide: offsetWidth, below: composerWrap.offsetHeight };
+  for (const [name, size] of Object.entries(sizes)) toastWrap.style.setProperty(`--${name}`, `${size}px`);
 }
 
 /* Theme and menu */
@@ -4265,6 +4272,8 @@ function bind() {
   phoneLayout.addEventListener("change", placeUsage);
   placeUsage();
   followQuestion();
+  // The box is as wide as the conversation, and its padding holds the safe area of a phone.
+  new ResizeObserver(placeToast).observe(composerWrap, { box: "border-box" });
   bindSettings();
   composerEl.addEventListener("input", () => {
     draftEdited();
