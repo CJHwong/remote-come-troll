@@ -4,10 +4,8 @@ description: Send a message to another running Claude Code, Codex or Pi session 
 ---
 
 # Ask another agent
-
 `rc-troll` lists the agent sessions of the user and carries one message to one of them.
-Ask only if the user wants another agent involved, or if that agent clearly has what you need.
-Do not ask for what you can find in files, and do not start a chain for its own sake.
+Ask only when the user requests it or another agent clearly holds information unavailable locally.
 
 ## Steps
 
