@@ -279,7 +279,7 @@ impl TaskGateway for OpenTasks {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::terminal::messages::tests::task;
     use std::os::unix::fs::PermissionsExt;
@@ -292,6 +292,16 @@ mod tests {
             request: "r1".into(),
             pane: "%7".into(),
         }
+    }
+    /// What a server that ended left behind.
+    pub(crate) fn write(state_dir: &Path, tasks: &[Task]) {
+        let open = |task: &Task| OpenTask {
+            task: task.clone(),
+            request: "r1".into(),
+            pane: "%7".into(),
+        };
+        let open: Vec<_> = tasks.iter().map(open).collect();
+        OpenTasks::open(state_dir).unwrap().save(&open);
     }
     /// Milliseconds get lost on the way.
     fn close(one: Instant, other: Instant) -> bool {
