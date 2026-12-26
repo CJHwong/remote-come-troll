@@ -75,20 +75,22 @@ export function heldPanel(root, api) {
     show([]);
   }
 
+  /** False when a newer look started before this one ended. Only the newest one decides what shows. */
   async function read() {
     const mine = (reads += 1);
     try {
       const found = await api.load(session);
-      if (mine !== reads) return;
+      if (mine !== reads) return false;
       // The list can be newer than the row. The next news then differs, and reads again.
       known = summary(found);
       show(found.sort((one, other) => one.time - other.time));
     } catch (error) {
-      if (mine !== reads) return;
+      if (mine !== reads) return false;
       // The next news from the server tries again.
       known = null;
       api.report(error.message);
     }
+    return true;
   }
 
   const place = () => (messages.length > 1 ? `1 of ${messages.length}` : "");
@@ -239,8 +241,8 @@ export function heldPanel(root, api) {
     if (problem) {
       root.classList.remove("busy");
       pressed.lastChild.data = label;
-      await read();
-      if (asked === session && shown === before && !leaving) say(problem);
+      // A newer look can still replace this card, and its words would leave with it.
+      if ((await read()) && shown === before && !leaving) say(problem);
       else api.report(problem);
       return;
     }
