@@ -178,7 +178,7 @@ fn run() -> Result<(), String> {
         Some(Command::StoreImage) => rc_troll_server::images::store_stdin(),
         Some(Command::RemoteFiles) => rc_troll_server::remote_files(),
         Some(Command::Hook { agent }) => {
-            rc_troll_hooks::hook(&agent);
+            rc_troll_hooks::hook(&agent, agents::note);
             Ok(())
         }
         Some(Command::RunEnd { session }) => rc_troll_hooks::run_end(&session),

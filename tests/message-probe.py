@@ -60,6 +60,7 @@ export default function (pi) {
 }
 """
 ANSWER = "Port 4096."
+NOTE = "The user lets agent sessions ask each other."
 FULL = {
     "claude": ("--permission-mode", "bypassPermissions"),
     "codex": ("-s", "danger-full-access", "-a", "never"),
@@ -1033,6 +1034,14 @@ def a_new_session_can_be_asked(kind):
     return check
 
 
+def a_new_session_reads_that_it_can_ask(kind):
+    def check(rig):
+        agent = rig.agent(kind, f"note {kind}")
+        assert NOTE in agent.model.last, "its model read nothing about it"
+
+    return check
+
+
 def the_page_gives_a_new_name(kind, command):
     def check(rig):
         agent = rig.agent(kind, f"named {kind}")
@@ -1170,6 +1179,8 @@ CASES = {
     "long-pi": a_long_message_arrives_whole("pi"),
     "new-claude": a_new_session_can_be_asked("claude"),
     "new-pi": a_new_session_can_be_asked("pi"),
+    "note-claude": a_new_session_reads_that_it_can_ask("claude"),
+    "note-codex": a_new_session_reads_that_it_can_ask("codex"),
     "first-claude": a_new_session_can_ask("claude"),
     "first-pi": a_new_session_can_ask("pi"),
     "named-claude": the_page_gives_a_new_name("claude", "/rename"),
@@ -1220,6 +1231,7 @@ def the_switch_closes_the_way(rig):
     assert rig.run("agents").returncode == 1
     reply = rig.call("/api/a2a/agents", token="agent.token", headers={})[1]
     assert reply["error"]["details"][0]["reason"] == "OFF", reply
+    assert NOTE not in rig.agent("claude", "off").model.last, "it still reads the note"
 
 
 # Each of these changes the server for all the others, so they run alone at the end.

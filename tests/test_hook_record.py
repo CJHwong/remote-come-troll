@@ -56,7 +56,7 @@ class HookRecordTests(unittest.TestCase):
             AGENT_HOOK_AGENT_PID=str(os.getpid()),
         )
 
-    def hook(self, raw, agent="claude"):
+    def answer(self, raw, agent="claude"):
         result = subprocess.run(
             [str(HOOK), "hook", agent],
             input=raw,
@@ -65,7 +65,18 @@ class HookRecordTests(unittest.TestCase):
             timeout=3,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, b"{}\n")
+        return result.stdout
+
+    def hook(self, raw, agent="claude"):
+        self.assertEqual(self.answer(raw, agent), b"{}\n")
+
+    def agent(self, terminal=None):
+        """A process in the place of the agent. A person sees it only in a terminal."""
+        setup = (lambda: os.login_tty(terminal)) if terminal else os.setsid
+        agent = subprocess.Popen(["sleep", "30"], preexec_fn=setup)
+        self.addCleanup(agent.wait)
+        self.addCleanup(agent.kill)
+        return str(agent.pid)
 
     def event(self, kind="PreToolUse", agent="claude", **fields):
         payload = {"hook_event_name": kind, "session_id": "s1", "cwd": "/probe"}
@@ -94,6 +105,35 @@ class HookRecordTests(unittest.TestCase):
         self.assertEqual(record["event"], "PreToolUse")
         self.assertEqual(record["turn"], "t1")
         self.assertEqual(record["tool"], "Bash")
+
+    def test_only_a_new_session_in_a_pane_reads_the_note_while_the_switch_is_on(self):
+        config = self.directory / ".config/remote-come-troll/config.toml"
+        config.parent.mkdir(parents=True)
+        ends = os.openpty()
+        for end in ends:
+            self.addCleanup(os.close, end)
+        seen, headless = self.agent(ends[1]), self.agent()
+        start = {"hook_event_name": "SessionStart"}
+        for switch, given, pane, agent, reads in [
+            ("true", start, "%1", seen, True),
+            ("false", start, "%1", seen, False),
+            ("true", {"hook_event_name": "UserPromptSubmit"}, "%1", seen, False),
+            ("true", {**start, "agent_id": "a1"}, "%1", seen, False),
+            # The web console shows neither of these, so they cannot ask.
+            ("true", start, "", seen, False),
+            ("true", start, "%1", headless, False),
+        ]:
+            with self.subTest(switch=switch, given=given, pane=pane, agent=agent):
+                config.write_text(f"version=1\n[agent_messages]\nenabled={switch}\n")
+                self.environment.update(TMUX_PANE=pane, AGENT_HOOK_AGENT_PID=agent)
+                raw = json.dumps({"session_id": "s1", **given}).encode()
+                reply = json.loads(self.answer(raw)).get("hookSpecificOutput", {})
+                self.assertEqual(
+                    "ask-another-agent" in reply.get("additionalContext", ""), reads
+                )
+                self.assertEqual(
+                    reply.get("hookEventName", "SessionStart"), "SessionStart"
+                )
 
     def test_the_transcript_names_the_client_for_every_event(self):
         """Both clients send Interrupt. A Claude session taken for Codex leaves the list."""
