@@ -14,6 +14,10 @@ All notable changes to this project are recorded here. The format follows
   around its own permission prompts that way. Every other message waits in the receiving session
   until you press **Send it** or **Drop it** on the page or on the phone. The phone makes an alert
   for it. The plugin brings the skill `ask-another-agent`, which teaches an agent the commands.
+  To get it, choose **Update Plugin** for each agent in **Settings → Integrations**. Codex then
+  asks once if you trust the hooks of the new version. Before that, a new Codex session is not in
+  the list. While the switch is on, each new Claude Code and Codex session in tmux reads one
+  sentence about the skill.
   The server speaks a small part of the open protocol A2A 1.0 (Agent2Agent) for it. Version 0.9.0
   and older cannot load a configuration file with the new section `[agent_messages]`.
 - Pi is the third agent, next to Claude Code and Codex. Its sessions show in the list with their

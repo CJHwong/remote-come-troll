@@ -173,7 +173,7 @@ Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md)
 
 ## Messages between agents
 
-[Let agents ask each other](guides.md#let-agents-ask-each-other) explains how to turn this on. The setting is `enabled` under `[agent_messages]`, and it is `false` by default. The commands talk to the running server on this Mac. `--config` and `--port` select another server, as for `rc-troll doctor`.
+[Let agents ask each other](guides.md#let-agents-ask-each-other) explains how to turn this on. The setting is `enabled` under `[agent_messages]`, and it is `false` by default. While it is `true`, the start hook gives each new Claude Code and Codex session in a tmux pane one sentence about the skill `ask-another-agent`. The commands talk to the running server on this Mac. `--config` and `--port` select another server, as for `rc-troll doctor`.
 
 `rc-troll agents` prints one line per session, with tabs between the columns: address, state, agent, title and folder. The address is `HOST/SESSION`, with `Local` for this Mac. The session that runs the command is not in the list. The states are `idle`, `busy`, `waiting` (for its user), `offline` and `unknown`.
 
