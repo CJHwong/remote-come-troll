@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
 ### Changed
 
 - Messages between agents outlive a restart of the server, such as an update of the app. The queued,
