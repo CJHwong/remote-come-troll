@@ -148,13 +148,17 @@ def held_until_the_user_decides(asker_kind, helper_kind):
 
 def a_busy_session_is_left_alone(near):
     asker, helper = pair(near, "busy", "claude", "claude")
+    seen = near.other.root / "the work is seen"
     helper.agent.on["Work"] = lambda turn: (
-        "Finished." if turn.results else probe.Shell("sleep 8")
+        "Finished."
+        if turn.results
+        else probe.Shell(f"until [ -e '{seen}' ]; do sleep 0.2; done")
     )
     helper.agent.say("Work")
     until("the helper works", lambda: helper.row()["status"] == "busy")
     refused = asker.ask(helper)
     assert refused.stderr.startswith("error busy:"), refused
+    seen.touch()
     until("the end of the work", lambda: helper.row()["status"] != "busy")
     assert not helper.read(QUESTION), "it arrived"
 
