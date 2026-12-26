@@ -184,6 +184,8 @@ This is off until you turn it on. The agent that gets the message acts on it wit
 4. Run `rc-troll agents` in a terminal. Go on when it lists both sessions.
 5. Tell an agent whom to ask, for example: "Ask the agent in the api folder which port it uses."
 
+While the switch is on, each new Claude Code and Codex session in a tmux pane reads one sentence that it can ask others. So an agent can also think of it without your word.
+
 The agents need the command `rc-troll` in their PATH. Homebrew puts it there. If you built the app yourself, link `~/.local/state/rc-troll/bin/rc-troll` into a folder of your PATH.
 
 The asking agent then runs these commands.
