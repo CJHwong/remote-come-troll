@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-26
+
 ### Fixed
 
 - A message no longer goes to the shell after somebody pressed Ctrl+Z in the agent. The shell ran
