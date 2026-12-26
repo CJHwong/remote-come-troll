@@ -119,15 +119,14 @@ pub fn launch(pid: u32, root: u32, agent: &str, processes: &HashMap<u32, Process
     launch
 }
 
+/// Read the group from the pane's own terminal. `rc-troll attach` runs ssh on a
+/// second terminal, so a search below the root also finds that ssh, and a restore
+/// from it would lose the attach command.
 pub fn foreground(root: u32, processes: &HashMap<u32, Process>) -> u32 {
     processes
-        .iter()
-        .find(|(pid, process)| {
-            **pid == process.group
-                && process.group == process.foreground
-                && model::belongs(**pid, root, processes)
-        })
-        .map(|(pid, _)| *pid)
+        .get(&root)
+        .map(|process| process.foreground)
+        .filter(|leader| model::belongs(*leader, root, processes))
         .unwrap_or(root)
 }
 fn display_quote(argument: &str) -> String {
@@ -321,6 +320,30 @@ pub fn capture(root: u32, processes: &HashMap<u32, Process>) -> Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_relay_on_its_own_terminal_does_not_hide_the_command_that_started_it() {
+        let process = |parent, group, foreground| Process {
+            parent,
+            group,
+            foreground,
+            started: String::new(),
+            command: String::new(),
+        };
+        // Each table gets a new hash order, so one lucky order cannot pass.
+        for _ in 0..64 {
+            let mut processes = HashMap::from([
+                (10, process(1, 10, 20)),
+                (20, process(10, 20, 20)),
+                (30, process(20, 30, 30)),
+            ]);
+            assert_eq!(foreground(10, &processes), 20);
+            // A pane can start the relay directly, without a shell.
+            assert_eq!(foreground(20, &processes), 20);
+            // The group can outlive its leader.
+            processes.remove(&20);
+            assert_eq!(foreground(10, &processes), 10);
+        }
+    }
     #[test]
     fn ollama_launch_keeps_options_and_inserts_the_forwarding_separator() {
         for agent in ["claude", "codex"] {

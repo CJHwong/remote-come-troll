@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The terminal sidebar saves `rc-troll attach` itself, not the ssh that it starts. Before, the saved
+  command changed at random while an attach was open, so older recovery snapshots were lost within
+  minutes and a restore could not bring the attach back.
+
 ## [0.11.0] - 2026-12-26
 
 ### Added
