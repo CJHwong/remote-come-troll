@@ -176,6 +176,19 @@ For Android access, choose **Connect Phone…**, then **Pair New Device**, and [
 
 For a [standalone server](../crates/server/README.md), run `rc-troll serve` with the menu app closed. Only one process can write the [session checkpoint](how-it-works.md#checkpoint-and-recovery) for a state directory.
 
+## Preview questions for idle sessions
+
+Shaman preview is off by default. Only the owner of the web console can turn it on or read the report. It works independently of messaging between agents. It never types into a session, sends a question or approves a prompt.
+
+1. Sign in to Claude Code on the Mac that runs the server. Open the web console as the owner and choose **Settings**.
+2. Under **Shaman preview**, choose up to 32 sessions with transcripts and set a local stop time. An earlier time means tomorrow. Turn the switch **On**. Check the date and time shown below it.
+3. Leave the server running. Closing the browser is fine. To end early, switch the preview **Off**. Stopping discards pending suggestions. A call that has already started can still count toward your usage. Restarting the server or reloading its configuration also ends the run.
+4. Open **Settings → Morning report**. Read each suggested question alongside the model’s reason and any later activity time the server observed. Mark it **Useful**, **Redundant** or **Unsafe**. Later activity does not establish that a suggestion would have helped.
+
+After at least 20 minutes idle, the server checks the latest turn for signs of pending input, running tools, finished work and common credentials. These checks can miss sensitive text. Select only sessions whose content may go to Claude. A short excerpt of the latest request and reply, recent tool names and outcomes, and earlier suggestions can go to Sonnet through the server’s Claude Code login. This uses your Claude allowance. Each check runs without tools in a temporary directory. The server allows at most one call per idle incident and three per session in a rolling 24 hours.
+
+The owner-only file `shaman-report.json` in the state directory holds check times, session identifiers, suggestions, reasons, activity times and ratings. It contains no saved prompt pages. The report shows the last seven days. A new run also removes older entries from the file.
+
 ## Let agents ask each other
 
 An agent in one tmux pane can send a message to an agent in another pane and get its reply. For example, the agent that works on a web page asks the agent that works on the API which port it uses. Both must be sessions that the web console shows. The asking agent runs on this Mac.

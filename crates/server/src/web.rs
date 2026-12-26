@@ -79,6 +79,7 @@ pub struct App {
     pub ticks: watch::Receiver<u64>,
     /// The last plan usage reading per machine.
     pub usage: Arc<crate::usage::Usage>,
+    pub shaman: Mutex<crate::shaman::Preview>,
     /// The messages between agents. A restart forgets them.
     pub tasks: Tasks<Session>,
 }
@@ -944,6 +945,7 @@ pub fn router(a: Shared) -> Router {
         .route("/api/session", get(session_identity))
         .route("/api/state", get(state))
         .route("/api/events", get(events))
+        .route("/api/shaman", get(crate::shaman::status).post(crate::shaman::change))
         .route("/api/usage", get(usage))
         .route("/api/usage/refresh", post(usage_refresh))
         .route(
@@ -1090,6 +1092,7 @@ pub(crate) mod tests {
             streams: Arc::new(Semaphore::new(4)),
             ticks,
             usage: Default::default(),
+            shaman: Default::default(),
             tasks: Default::default(),
         })
     }
@@ -1741,6 +1744,7 @@ pub(crate) mod tests {
             streams: Arc::new(Semaphore::new(4)),
             ticks,
             usage: Default::default(),
+            shaman: Default::default(),
             tasks: Default::default(),
         });
         let response = router(app)

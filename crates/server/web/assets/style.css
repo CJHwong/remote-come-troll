@@ -5792,3 +5792,36 @@ a:active {
     min-height: 36px;
   }
 }
+
+/* The preview shares the owner settings sheet with the color options. */
+#shaman {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#shaman h2 { margin: 0; }
+#shaman p { color: var(--muted); margin: 8px 0 12px; }
+.shaman-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#shaman-toggle, #shaman-until {
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--ink);
+  padding: 6px 12px;
+  font: inherit;
+}
+#shaman-toggle { min-width: 64px; font-weight: 600; }
+#shaman-toggle[aria-checked="true"] { background: var(--accent); color: var(--accent-ink); }
+#shaman fieldset { margin: 12px 0 0; padding: 0; border: none; min-width: 0; }
+#shaman legend, #shaman summary { font-weight: 600; padding: 6px 0; }
+#shaman summary, #shaman-targets label, #shaman-toggle { cursor: pointer; }
+#shaman-targets { max-height: min(26vh, 185px); overflow: auto; }
+#shaman-targets label { display: flex; align-items: center; gap: 8px; min-height: 39px; padding: 5px 0; }
+#shaman-targets input { flex: none; width: 18px; height: 18px; accent-color: var(--accent); }
+#shaman article { border-top: 1px solid var(--line); padding: 15px 0; }
+#shaman article div { font-size: 16px; }
+#shaman .segments button { font-size: 13px; padding: 0 3px; }

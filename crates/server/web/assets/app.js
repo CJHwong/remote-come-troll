@@ -3,6 +3,7 @@ import { attachmentDrafts } from "./attachments.js";
 import { ansiHtml } from "./terminal-colors.js";
 import { agentClass, agentIcon, agentKind, agentMark, agentName, renameCommand } from "./agents.js";
 import { terminalKeyboard } from "./terminal-keyboard.js";
+import { shamanSettings } from "./shaman.js";
 import { startUsage } from "./usage.js";
 import { connection } from "./connection.js";
 import * as outbox from "./outbox.js";
@@ -4193,10 +4194,12 @@ chatInner.addEventListener("animationend", (event) => {
 });
 
 function bindSettings() {
+  const showShaman = shamanSettings(settingsDialog, state);
   for (const button of document.querySelectorAll(".settings-btn")) {
     button.addEventListener("click", () => {
       renderSettings();
       settingsDialog.showModal();
+      showShaman();
     });
   }
   settingsDialog.addEventListener("click", (event) => {

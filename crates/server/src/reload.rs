@@ -224,6 +224,7 @@ mod tests {
             streams: Arc::new(tokio::sync::Semaphore::new(4)),
             ticks: watch::channel(0u64).1,
             usage: Default::default(),
+            shaman: Default::default(),
             tasks: Default::default(),
         });
         let mut listeners = Listeners::start(first, app.clone()).unwrap();
@@ -310,6 +311,7 @@ mod tests {
             streams: Arc::new(tokio::sync::Semaphore::new(4)),
             ticks: watch::channel(0u64).1,
             usage: Default::default(),
+            shaman: Default::default(),
             tasks: Default::default(),
         });
         let mut listeners = Listeners::start(first, app.clone()).unwrap();
@@ -775,6 +777,7 @@ mod tests {
             streams: Arc::new(tokio::sync::Semaphore::new(4)),
             ticks: watch::channel(0u64).1,
             usage: Default::default(),
+            shaman: Default::default(),
             tasks: Default::default(),
         });
         let mut listeners = Listeners::start(socket, app.clone()).unwrap();

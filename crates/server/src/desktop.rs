@@ -171,6 +171,7 @@ impl Desktop {
             streams: self.streams.clone(),
             ticks,
             usage: self.usage.clone(),
+            shaman: Default::default(),
             tasks: Default::default(),
         });
         let (shutdown, rx) = oneshot::channel();

@@ -313,6 +313,22 @@
       <button type="button" data-theme-choice="light">Light</button>
       <button type="button" data-theme-choice="dark">Dark</button>
     </div>
+    <section id="shaman" hidden aria-labelledby="shaman-title">
+      <div class="shaman-line">
+        <h2 id="shaman-title">Shaman preview</h2>
+        <button type="button" id="shaman-toggle" role="switch" aria-checked="false" aria-labelledby="shaman-title" disabled>Off</button>
+      </div>
+      <p>After 20 minutes idle, a short filtered excerpt goes to Sonnet through Claude Code. Uses your Claude plan. Nothing is sent to sessions.</p>
+      <div id="shaman-plan">
+        <label class="shaman-line">Stop at local time <input type="time" id="shaman-until" required></label>
+        <fieldset><legend>Sessions to watch</legend><div id="shaman-targets"></div></fieldset>
+      </div>
+      <p id="shaman-info" role="status"></p>
+      <details id="shaman-review">
+        <summary>Morning report</summary>
+        <div id="shaman-report"></div>
+      </details>
+    </section>
     <button type="button" class="btn btn-primary sheet-done" id="settings-done">Done</button>
   </dialog>
 
