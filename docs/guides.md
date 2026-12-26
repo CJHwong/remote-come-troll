@@ -13,6 +13,13 @@ Install the published app from the Homebrew tap on macOS 14 or later. This insta
 brew install --cask CJHwong/tap/remote-come-troll
 ```
 
+To update it later:
+
+1. Quit the app from its menu bar icon.
+2. Run `brew update && brew upgrade --cask remote-come-troll`, and open the app again.
+3. In **Settings → Integrations**, choose **Update Plugin** for each agent that shows it.
+4. After an update of the Codex plugin, open a new Codex session. It asks **Hooks need review**. Trust the hooks of Remote Come Troll. Until then, a new Codex session is not in the list.
+
 To build from source instead, follow the next section.
 
 ## Build or update the macOS app
@@ -204,7 +211,7 @@ It uses port 4310.
 
 Often the message waits for you first, for example when Claude Code must ask you before its commands and writes to Codex. The agent then names the session to open. See [Release a held message](#release-a-held-message).
 
-The first line of the message tells the receiver which session asks, and that the message is not from you and approves nothing. A session that works, waits for you, shows a menu, or has text in its input box refuses the message. The [reference](reference.md#messages-between-agents) lists every state and exit code.
+The first line of the message tells the receiver which session asks, and that the message is not from you and approves nothing. A session refuses the message while it works, waits for you, shows a menu, or has text in its input box. A message that goes out at once is also refused while somebody looks at older rows in the terminal of the receiver. A message that waits for you is held as usual, and **Send it** ends this view. The [reference](reference.md#messages-between-agents) lists every state and exit code.
 
 ### Release a held message
 
@@ -276,6 +283,19 @@ To import a former server configuration, preview the changes from the repository
 ```
 
 Review the summary, then repeat with `--apply`. The import preserves the identity path and navigation routes. To try a separate configuration, supply the same `--config PATH` to the migration, menu and server commands.
+
+## Send a message to a session with an open view
+
+The server looks at the terminal before it sends a message from the page or the phone.
+
+| The terminal shows | What happens |
+|---|---|
+| The input box of the agent | The message goes out. |
+| Older rows, because somebody scrolled the tmux pane back | The pane goes to its newest rows, and the message goes out. |
+| A menu, a question, a search, or the older messages of the agent | The page says so and opens **Terminal**. Close the view there, for example with Escape, and send again. |
+| The shell, because somebody pressed Ctrl+Z in the agent | The page says so and opens **Terminal**. Type `fg` there and send again. |
+
+There is one gap. While a message is open in your own editor (Ctrl+G in the agent), a new message goes into that editor. Close the editor first.
 
 ## Paste text
 
@@ -352,7 +372,7 @@ Quit it with a right click on the icon, or `killall rc-troll`.
 
 Open **Settings → Integrations** and select the machine. **Check Again** compares its installed recorder, stream helper, marketplace files and optional tmux sidebar with this app. The short build fingerprint distinguishes binaries with the same version. Older installations with no verified version record show the fingerprint alone.
 
-Choose **Update Machine** to install this app’s build on the selected machine. It restarts a changed sidebar and keeps regular panes open. The update uses your bundled executable, so the destination must support its OS and architecture. Check the versions before updating a separately managed machine.
+Choose **Update Machine** to install this app’s build on the selected machine. It does not update the plugin of Codex, so choose **Update Plugin** for that. It restarts a changed sidebar and keeps regular panes open. The update uses your bundled executable, so the destination must support its OS and architecture. Check the versions before updating a separately managed machine.
 
 In **Diagnostics**, **Repair Components** also restarts an installed sidebar and can restore a missing 0.1.0 Codex cache from a verified local copy. An altered cache needs manual review. **Agents → Details** lists profile issues and the latest hook for each live session. Use **Repair Plugin** for a missing registration or plugin package. Review pending approvals in the agent itself. Reconnect older Mosh clients when convenient to enable native image handling.
 
