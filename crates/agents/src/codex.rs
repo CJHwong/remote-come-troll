@@ -110,7 +110,7 @@ impl AgentGateway for Codex {
             )
         })
     }
-    fn separator(&self) -> &'static str {
+    fn after_image(&self) -> &'static str {
         ""
     }
     /// The client only completes a file name. Its agent opens the file with a tool.

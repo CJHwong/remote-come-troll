@@ -265,8 +265,8 @@ fn a_fault_after_the_first_paste_leaves_an_uncertain_send() {
     };
     for (console, code) in [
         // The terminal itself says whether a failed first paste may be there.
-        (broken("paste notes+"), "tmux"),
-        (stuck("paste notes+"), "unconfirmed"),
+        (broken("paste notes\n"), "tmux"),
+        (stuck("paste notes\n"), "unconfirmed"),
         (broken("paste look"), "unconfirmed"),
         (broken("press Enter"), "unconfirmed"),
     ] {
@@ -290,11 +290,31 @@ fn an_upload_is_followed_by_one_more_check() {
         console.writes(),
         [
             "paste /image.png+",
-            "paste notes+",
+            "paste notes\n",
             "paste look",
             "press Enter"
         ]
     );
+}
+
+#[test]
+fn every_attached_text_ends_its_own_line() {
+    let text = |words: &str| Part::Paste(words.into());
+    let sent = |words, parts| {
+        let console = Console::default();
+        let mut message = message(words, "r1");
+        message.parts = parts;
+        send(&console, &Requests::default(), message).unwrap();
+        console.writes()
+    };
+    let written = sent("look", vec![text("one"), text("two\n")]);
+    let expected = ["paste one\n", "paste two\n", "paste look", "press Enter"];
+    assert_eq!(written, expected);
+    // An Enter follows the last part, and a new line before it would be sent too.
+    let written = sent("", vec![text("one"), text("two")]);
+    assert_eq!(written, ["paste one\n", "paste two", "press Enter"]);
+    let written = sent("", vec![text("one"), Part::Image(())]);
+    assert_eq!(written, ["paste one\n", "paste /image.png", "press Enter"]);
 }
 
 #[test]

@@ -16,9 +16,9 @@ pub trait AgentGateway: Send + Sync {
     fn refuses(&self, text: &str) -> Option<Failure>;
     /// The same for text that arrives as one paste beside a message.
     fn refuses_paste(&self, text: &str) -> Option<Failure>;
-    /// What must stand between two parts of a message, such as a picture and a text. A client
-    /// that marks each paste itself needs nothing.
-    fn separator(&self) -> &'static str;
+    /// What must stand between the path of a picture and the next part. A client that shows a
+    /// mark for the picture writes a space behind it.
+    fn after_image(&self) -> &'static str;
     /// Whether the client opens a file that this text names, before its agent can ask for it.
     fn opens_files(&self, text: &str) -> bool;
     fn readiness(&self) -> Readiness;

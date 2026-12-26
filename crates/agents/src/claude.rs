@@ -74,7 +74,7 @@ impl AgentGateway for Claude {
     fn refuses_paste(&self, _text: &str) -> Option<Failure> {
         None
     }
-    fn separator(&self) -> &'static str {
+    fn after_image(&self) -> &'static str {
         ""
     }
     /// The client adds the file of a word such as `@src/main.rs` to the message. Before that,

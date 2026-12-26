@@ -86,8 +86,8 @@ impl AgentGateway for Pi {
     fn refuses_paste(&self, text: &str) -> Option<Failure> {
         is_command(text).then(|| command("Run slash commands in the Pi terminal."))
     }
-    /// The path of a picture and a pasted text go into the message as plain text.
-    fn separator(&self) -> &'static str {
+    /// The path of a picture goes into the message as plain text.
+    fn after_image(&self) -> &'static str {
         "\n"
     }
     /// The client only completes a file name. Its agent opens the file with a tool.
@@ -384,7 +384,7 @@ mod tests {
             let name = letter.repeat(20);
             format!("/home/me/.local/state/rc-troll/images/paste-{name}.png")
         };
-        let text = ["See", &path("a"), &path("B"), "What is on them?"].join(Pi.separator());
+        let text = ["See", &path("a"), &path("B"), "What is on them?"].join(Pi.after_image());
         let shown = "See\n[Image #1] [Image #2] What is on them?";
         assert_eq!(texts(&after(&[user(&text)])), [("user", "text", shown)]);
         let other = "Look at /work/images/paste-1.png";
