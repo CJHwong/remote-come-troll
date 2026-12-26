@@ -104,7 +104,7 @@ impl Refusal {
     pub fn not_cancelable() -> Self {
         Self::standard(
             "TASK_NOT_CANCELABLE",
-            "This server cannot cancel a task. The user can stop the session.",
+            "Only the sender can cancel a queued task.",
         )
     }
     pub fn json(&self) -> Value {
@@ -220,7 +220,7 @@ pub fn check_media_type(stated: Option<&str>) -> Result<(), Refusal> {
     ))
 }
 
-fn sender(message: &Value) -> Result<String, Refusal> {
+pub(super) fn sender(message: &Value) -> Result<String, Refusal> {
     let id = message["metadata"][SENDER]["session"].as_str();
     let id = id.filter(|id| id.len() <= 128 && valid_id(id));
     let id = id.ok_or_else(|| {
@@ -277,7 +277,15 @@ pub fn question(body: &[u8], to: Place) -> Result<(Question, bool), Refusal> {
             return Err(Refusal::invalid("returnImmediately must be true or false."));
         }
     };
+    let queue_seconds = match &message["metadata"][SENDER]["queueSeconds"] {
+        Value::Null => 0,
+        v => v
+            .as_u64()
+            .filter(|n| *n <= 3600)
+            .ok_or_else(|| Refusal::invalid("queueSeconds must be 0 through 3600."))?,
+    };
     let question = Question {
+        queue_seconds,
         sender: sender(message)?,
         text: only_text(message)?,
         request: request.to_owned(),
@@ -344,7 +352,7 @@ pub fn tasks(tasks: &[Task], page: &Page, now: Moment) -> Value {
 fn remark(task: &Task) -> Option<(String, Option<&'static str>)> {
     let said = |reply: &Option<Reply>| reply.as_ref().map(|reply| (reply.text.clone(), None));
     match &task.state {
-        State::Sent | State::Done(_) => None,
+        State::Canceled | State::Queued(_) | State::Sent | State::Done(_) => None,
         State::Working(words) | State::Waiting(words) => said(words),
         State::Failed(failure) | State::Rejected(failure) => {
             Some((failure.message.clone(), Some(failure.code)))
@@ -364,7 +372,8 @@ pub fn task(task: &Task, now: Moment) -> Value {
     let (id, context) = (task.id.as_str(), &task.to.session);
     let state = match task.state {
         State::Held(_) => "TASK_STATE_AUTH_REQUIRED",
-        State::Sent => "TASK_STATE_SUBMITTED",
+        State::Canceled => "TASK_STATE_CANCELED",
+        State::Queued(_) | State::Sent => "TASK_STATE_SUBMITTED",
         State::Working(_) => "TASK_STATE_WORKING",
         State::Waiting(_) => "TASK_STATE_INPUT_REQUIRED",
         State::Done(_) => "TASK_STATE_COMPLETED",
@@ -380,6 +389,9 @@ pub fn task(task: &Task, now: Moment) -> Value {
         }
     }
     let mut value = json!({"id":id,"contextId":context,"status":status});
+    if matches!(task.state, State::Queued(_)) {
+        value["metadata"] = json!({"queued":true});
+    }
     if let State::Done(reply) = &task.state {
         value["artifacts"] = json!([{"artifactId":"reply","parts":[{"text":reply.text}],
             "metadata":{"mixed":task.mixed,"truncated":reply.truncated}}]);

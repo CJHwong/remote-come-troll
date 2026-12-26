@@ -102,9 +102,11 @@ impl Model {
             } = s.receipt();
             let title =
                 (!s.title.is_empty()).then(|| s.title.chars().take(200).collect::<String>());
-            let needs = s.status == "needs_you";
-            let working = s.status == "busy";
+            let prompt = s.needs_input && (local || s.connection == "connected");
+            let needs = prompt || s.status == "needs_you";
+            let working = !prompt && s.status == "busy";
             let accent = match s.dot() {
+                _ if prompt => Accent::Yellow,
                 "failed" => Accent::Orange,
                 "interrupted" => Accent::Purple,
                 "closed" => Accent::Secondary,
@@ -153,7 +155,13 @@ impl Model {
                     .into(),
                 title: title.clone(),
                 tab: title,
-                detail: if s.status_detail.is_empty() {
+                detail: if prompt {
+                    if s.status_detail.is_empty() {
+                        "Needs you".into()
+                    } else {
+                        format!("Needs you · {}", s.status_detail)
+                    }
+                } else if s.status_detail.is_empty() {
                     s.title
                 } else {
                     s.status_detail
@@ -309,6 +317,12 @@ mod tests {
             connection: "connected".into(),
             ..Default::default()
         };
+        let mut prompt = row.clone();
+        prompt.status = "idle".into();
+        prompt.needs_input = true;
+        let alert = model.build(vec![prompt], 99);
+        assert_eq!(alert.groups[0].rows[0].accent, Accent::Yellow);
+        assert_eq!(alert.attention, 1);
         let view = model.build(vec![row], 99);
         assert_eq!(view.attention, 1);
         let item = &view.groups[0].rows[0];

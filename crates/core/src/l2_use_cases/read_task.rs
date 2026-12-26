@@ -30,7 +30,7 @@ where
 {
     let known = tasks.find(to.host, to.session, id);
     let task = known.ok_or_else(unknown_task)?;
-    if task.state.is_final() {
+    if task.state.is_final() || matches!(task.state, State::Queued(_)) {
         return Ok(task);
     }
     let judge = async |row: Option<Session<Gateways::Row>>| {

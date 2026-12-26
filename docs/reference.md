@@ -177,10 +177,18 @@ Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md)
 
 `rc-troll agents` prints one line per session, with tabs between the columns: address, state, agent, title and folder. The address is `HOST/SESSION`, with `Local` for this Mac. The session that runs the command is not in the list. The states are `idle`, `busy`, `waiting` (for its user), `offline` and `unknown`.
 
+By default `rc-troll ask` allows 30 minutes in the queue. Put options before the address. Use `--queue-seconds 120` for two minutes (range 1–3600), or `--no-queue` for immediate delivery only. For a retriable request, supply a unique `--request-id` from the start. Reusing it for the same sender and receiver returns the remembered task, even if the text changes. Do not resubmit after an uncertain outcome.
+
+Use `rc-troll task HOST/SESSION/TASK --cancel` from the sending session before delivery. A server restart forgets queued messages and a settings reload cancels pending deliveries. A closed session ends its pending task. The worker checks the sender, receiver, pane, input and permissions again before delivery.
+
+A2A clients opt into queuing with `queueSeconds` alongside `session` in the sender extension metadata. Omission or zero retains immediate-only behavior. A queued task has state `TASK_STATE_SUBMITTED` and `metadata.queued` set to true. POST to `tasks/ID:cancel` with the same sender metadata to cancel it.
+
 `rc-troll ask` prints the address of the task and its state. The second line is the next command, unless the task has ended. `rc-troll task` prints the state. Both print the words after an empty line.
 
 | State of a task | Means |
 |---|---|
+| `queued` | Waiting for safe delivery. The sender can cancel it. |
+| `canceled` | Delivery stopped before the paste. |
 | `held` | It waits until you release or drop it. |
 | `sent` | It is in the pane, and the agent has not taken it yet. |
 | `working` | The agent works on it. The words are what it said so far. |
@@ -193,7 +201,7 @@ Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md)
 
 | Exit code | Means |
 |---|---|
-| 0 | The list is there, the message is sent, or the reply is there |
+| 0 | The list is there, the message was accepted, cancellation succeeded, or the reply is there |
 | 1 | An error, or the task failed or was rejected |
 | 2 | Wrong usage |
 | 3 | `rc-troll task` only: not finished |

@@ -224,7 +224,11 @@ It uses port 4310.
 
 Often the message waits for you first, for example when Claude Code must ask you before its commands and writes to Codex. The agent then names the session to open. See [Release a held message](#release-a-held-message).
 
-The first line of the message tells the receiver which session asks, and that the message is not from you and approves nothing. A session refuses the message while it works, waits for you, shows a menu, or has text in its input box. A message that goes out at once is also refused while somebody looks at older rows in the terminal of the receiver. A message that waits for you is held as usual, and **Send it** ends this view. The [reference](reference.md#messages-between-agents) lists every state and exit code.
+The first line identifies the sender and grants no approval. A busy agent, a pending question, an open menu, unreadable input, a draft or a view of older rows can delay delivery. The sender gets a task ID and the state `queued`. The server checks again automatically. A message that needs your permission becomes `held` when the receiver is ready. **Send it** can end a view of older rows. See [states and limits](reference.md#messages-between-agents).
+
+## Find a session that needs you
+
+A yellow **?** marks an open prompt. Selecting it on the web or in the phone console opens the question or terminal controls. In the Mac menu panel or tmux sidebar, select it to focus the terminal. Viewing a prompt never answers it. It stays yellow until input is no longer pending. A red unread reply can still be cleared separately.
 
 ### Release a held message
 

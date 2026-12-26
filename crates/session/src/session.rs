@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub enum Accent {
+    Yellow,
     Red,
     Blue,
     Green,
@@ -354,6 +355,9 @@ impl Session {
     pub fn accent(&self, ack: bool) -> Accent {
         if self.vanished() {
             return Accent::Secondary;
+        }
+        if !self.blocking.is_empty() {
+            return Accent::Yellow;
         }
         if self.busy() {
             return Accent::Green;

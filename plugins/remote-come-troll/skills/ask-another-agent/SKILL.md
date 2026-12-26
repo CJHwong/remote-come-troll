@@ -12,7 +12,7 @@ Do not ask for what you can find in files, and do not start a chain for its own 
 ## Steps
 
 1. Run `rc-troll agents`. Each line has five columns with tabs between them: address, state,
-   agent, title, folder. Pick an `idle` session. If two could be right, ask the user.
+   agent, title, folder. Prefer an `idle` session. A busy one can receive a queued message. If two could be right, ask the user.
 2. Run `rc-troll ask 'HOST/SESSION' 'TEXT'` with the address from column 1. Ask one thing. The
    other agent does not see this conversation, so give it full paths (never with an `@` in
    front), the facts, and the form of the answer. If HOST is not `Local`, that agent is on
@@ -20,6 +20,8 @@ Do not ask for what you can find in files, and do not start a chain for its own 
 3. Line 2 of the output is the next command: `rc-troll task 'HOST/SESSION/TASK' --wait`. It prints
    once, when the reply is there, after 9 minutes at most. In Claude Code, set the time limit of
    the Bash tool to 600000. In Codex, keep waiting for the same running command.
+
+A `queued` reply already has a task. Follow it instead of sending again. It expires in 30 minutes by default. Put `--queue-seconds 120` or `--no-queue` before the address to change that. Use `rc-troll task HOST/SESSION/TASK --cancel` to withdraw a queued request.
 
 ## How to write the command
 

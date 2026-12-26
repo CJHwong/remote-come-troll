@@ -278,7 +278,7 @@ pub fn run(args: Vec<String>) -> io::Result<()> {
         "shell"=>actions::shell(&options),
         "focus"|"focus-toggle"=>focus::run(&options,options.action=="focus-toggle"),
         "keys-ui"=>ui::pager("TMUX SHORTCUTS",prefix::shortcuts(&options)?),
-        "legend-ui"=>ui::pager("STATUS COLORS","Green: Working\nRed: Request or response needs attention\nOrange: Failed\nBlue: Ready or acknowledged request/response\nPurple: Interrupted\nGray: Closed\nNo dot: No recorded agent status\n\n* Needs attention. Select its content pane to clear it.\nViewing a permission request does not approve it.".into()),
+        "legend-ui"=>ui::pager("STATUS COLORS","Green: Working\nYellow ?: Needs you. Select to open the pane.\nRed: Unread response\nOrange: Failed\nBlue: Ready or acknowledged request/response\nPurple: Interrupted\nGray: Closed\nNo dot: No recorded agent status\n\n* Needs attention. Select its content pane to clear it.\nViewing a permission request does not approve it.".into()),
         "command-ui"=>{let processes=model::processes()?;let entry=actions::context_with_processes(&options,options.pane.as_deref(),&processes)?;let capture=commands::capture(entry.root_pid,&processes);ui::pager("FULL TITLE AND COMMAND",format!("Title: {}\nFolder: {}\n\nCommand:\n{}",entry.title,entry.cwd,capture.command))},
         "recovery-ui"=>recovery_ui::run(&options),
         "monitor"=>recovery::monitor(&options),

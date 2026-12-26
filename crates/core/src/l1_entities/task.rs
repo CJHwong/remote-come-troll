@@ -29,6 +29,8 @@ impl Party {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
+    Queued(Instant),
+    Canceled,
     /// It waits until the user releases or drops it. The words say why.
     Held(&'static str),
     /// It is in the pane, and the transcript does not show it yet.
@@ -49,7 +51,10 @@ impl State {
     }
     /// Nothing changes any more.
     pub fn is_final(&self) -> bool {
-        matches!(self, Self::Done(_) | Self::Failed(_) | Self::Rejected(_))
+        matches!(
+            self,
+            Self::Canceled | Self::Done(_) | Self::Failed(_) | Self::Rejected(_)
+        )
     }
 }
 

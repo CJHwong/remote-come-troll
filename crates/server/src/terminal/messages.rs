@@ -28,7 +28,7 @@ pub struct Place {
     pub session: String,
 }
 impl Place {
-    fn address(&self) -> Address<'_> {
+    pub(crate) fn address(&self) -> Address<'_> {
         Address {
             host: &self.host,
             session: &self.session,
@@ -43,6 +43,7 @@ pub struct Question {
     pub to: Place,
     pub text: String,
     pub request: String,
+    pub queue_seconds: u64,
 }
 
 fn gateways(runtime: &Runtime) -> Gateways<'_> {
@@ -108,9 +109,18 @@ pub async fn ask(app: &Arc<App>, question: Question) -> Result<Task, Failure> {
             text: &question.text,
             request: &question.request,
             number: rand::random(),
+            queue: (question.queue_seconds > 0)
+                .then(|| std::time::Duration::from_secs(question.queue_seconds)),
         };
         let (gateways, safety) = (gateways(&runtime), safety(&runtime.config));
+        let expected = TaskId::from_number(ask.number);
         let result = ask_agent(&gateways, &app.transcripts, &safety, &app.tasks, ask).await;
+        if let Ok(task) = &result
+            && task.id == expected
+            && matches!(task.state, State::Queued(_))
+        {
+            tokio::spawn(dispatch(app.clone(), task.clone()));
+        }
         let (decision, outcome) = verdict(&result);
         let Place { host, session } = &question.to;
         let detail = format!("{outcome} from={} to={host}/{session}", question.sender);
@@ -123,6 +133,71 @@ pub async fn ask(app: &Arc<App>, question: Question) -> Result<Task, Failure> {
         result
     })
     .await
+}
+
+async fn dispatch(app: Arc<App>, mut task: Task) {
+    use rc_troll_core::l2_use_cases::ask_agent::retry_queued;
+    let mut stop = app.stop.clone();
+    let mut changes = app.runtime.subscribe();
+    let runtime = changes.borrow().clone();
+    let host = task.to.host.clone();
+    let session = task.to.session.clone();
+    let addr = Address {
+        host: &host,
+        session: &session,
+    };
+    loop {
+        let Some(current) = app.tasks.find(&host, &session, &task.id) else {
+            return;
+        };
+        let State::Queued(until) = current.state else {
+            return;
+        };
+        let wait = until
+            .saturating_duration_since(std::time::Instant::now())
+            .min(std::time::Duration::from_secs(5));
+        tokio::select! {
+            _=tokio::time::sleep(wait)=>{},
+            _=stop.changed()=>return,
+            _=changes.changed()=> {
+                let _=app.tasks.cancel(addr,&task.id,&task.from.session);
+                return;
+            }
+        }
+        if app.tasks.first_queued(addr).as_ref() != Some(&task.id) {
+            continue;
+        }
+        let result = retry_queued(
+            &gateways(&runtime),
+            &app.transcripts,
+            &safety(&runtime.config),
+            &app.tasks,
+            &task,
+            || {
+                !*stop.borrow()
+                    && app.agent_messages().is_ok()
+                    && !changes.has_changed().unwrap_or(true)
+            },
+        )
+        .await;
+        if let Ok(next) = &result
+            && matches!(next.state, State::Queued(_))
+        {
+            task = next.clone();
+            continue;
+        }
+        let (decision, outcome) = verdict(&result);
+        app.trust.audit(
+            "agent",
+            "agents.dispatch",
+            decision,
+            &format!("{outcome} from={} to={host}/{session}", task.from.session),
+        );
+        if decision == "hold" {
+            let _ = runtime.discovery.show(&host, &session);
+        }
+        return;
+    }
 }
 
 fn record(

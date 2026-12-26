@@ -352,11 +352,11 @@ fn dot_column(entry: &Entry) -> u16 {
         }
 }
 
-fn status_color(state: &str, unread: bool) -> Option<u8> {
+fn status_color(state: &str, _unread: bool) -> Option<u8> {
     match state {
         "working" => Some(78),
-        "waiting" if !unread => Some(75),
-        "waiting" | "done" => Some(203),
+        "waiting" => Some(220),
+        "done" => Some(203),
         "failed" => Some(208),
         "idle" => Some(75),
         "interrupted" => Some(141),
@@ -426,7 +426,10 @@ fn draw_entry(
             } else {
                 queue!(buffer, SetForegroundColor(Color::AnsiValue(color)))?;
             }
-            queue!(buffer, Print("●"))?;
+            queue!(
+                buffer,
+                Print(if entry.state == "waiting" { "?" } else { "●" })
+            )?;
         }
         let indent = if entry.child {
             4
@@ -1194,7 +1197,11 @@ fn ack_target(view: &View, row: u16, column: u16, height: u16) -> Option<usize> 
     let index = list_row_index(view, row, height)?;
     let entries = view.matches();
     let entry = entries.get(index)?;
-    if entry.group || !entry.unread || status_color(&entry.state, entry.unread).is_none() {
+    if entry.group
+        || entry.state == "waiting"
+        || !entry.unread
+        || status_color(&entry.state, entry.unread).is_none()
+    {
         return None;
     }
     (column.abs_diff(dot_column(entry)) <= 1).then_some(index)
@@ -1777,8 +1784,8 @@ mod tests {
     fn unknown_status_has_no_indicator() {
         assert_eq!(status_color("", false), None);
         assert_eq!(status_color("idle", false), Some(75));
-        assert_eq!(status_color("waiting", true), Some(203));
-        assert_eq!(status_color("waiting", false), Some(75));
+        assert_eq!(status_color("waiting", true), Some(220));
+        assert_eq!(status_color("waiting", false), Some(220));
     }
 
     fn row(index: u32, window: &str, pane: &str, group: bool, child: bool) -> Entry {
@@ -2130,6 +2137,14 @@ mod tests {
         assert_eq!(ack_target(&view, 2, 5, 40), Some(0));
         assert_eq!(ack_target(&view, 2, 2, 40), None);
         assert_eq!(ack_target(&view, 2, 6, 40), None);
+        let mut prompt = entry.clone();
+        prompt.state = "waiting".into();
+        let waiting = View {
+            live: true,
+            entries: vec![prompt],
+            ..View::default()
+        };
+        assert_eq!(ack_target(&waiting, 2, 4, 40), None);
         let mut read = entry;
         read.unread = false;
         let view = View {

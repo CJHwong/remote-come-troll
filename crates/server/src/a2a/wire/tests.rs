@@ -171,6 +171,7 @@ fn send() -> Value {
 fn a_send_becomes_a_question() {
     let (read, waits) = question(send().to_string().as_bytes(), place()).unwrap();
     let expected = Question {
+        queue_seconds: 0,
         sender: "s-11".into(),
         to: place(),
         text: "Which port?".into(),
@@ -375,4 +376,29 @@ fn an_error_has_the_shape_of_google_rpc() {
             (&json!(status), &json!(word))
         );
     }
+}
+
+#[test]
+fn a_queue_deadline_is_bounded_and_distinct_from_a_paste() {
+    let mut body = send();
+    for n in [0, 1, 1800, 3600, 3601, -1] {
+        body["message"]["metadata"][SENDER]["queueSeconds"] = json!(n);
+        let result = question(body.to_string().as_bytes(), place());
+        if (0..=3600).contains(&n) {
+            assert_eq!(result.unwrap().0.queue_seconds, n as u64);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    let now = moment();
+    let queued = task(
+        &sample(State::Queued(now.steady + Duration::from_secs(60)), now),
+        now,
+    );
+    assert_eq!(queued["metadata"]["queued"], true);
+    assert_eq!(queued["status"]["state"], "TASK_STATE_SUBMITTED");
+    assert_eq!(
+        task(&sample(State::Canceled, now), now)["status"]["state"],
+        "TASK_STATE_CANCELED"
+    );
 }

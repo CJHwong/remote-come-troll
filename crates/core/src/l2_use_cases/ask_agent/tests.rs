@@ -60,6 +60,7 @@ impl Pair {
         number: u32,
     ) -> Result<Task, Failure> {
         let ask = Ask {
+            queue: None,
             from,
             to,
             text,
@@ -572,6 +573,7 @@ fn a_repeat_that_waited_for_the_pane_sends_nothing() {
         ..free()
     };
     let ask = Ask {
+        queue: None,
         from: FROM,
         to: TO,
         text: "Which port?",
@@ -668,4 +670,105 @@ fn a_transcript_that_nobody_can_read_stops_only_who_needs_it() {
     hidden.transcripts.unreadable = "s1";
     let task = hidden.ask("Which port?", 1).unwrap();
     assert!(matches!(task.state, State::Held(_)));
+}
+
+fn enqueue(pair: &Pair, seconds: u64) -> Task {
+    run(ask_agent(
+        &pair.console,
+        &pair.transcripts,
+        &limits(),
+        &pair.tasks,
+        Ask {
+            from: FROM,
+            to: TO,
+            text: "Which port?",
+            request: "stable",
+            number: 71,
+            queue: Some(std::time::Duration::from_secs(seconds)),
+        },
+    ))
+    .unwrap()
+}
+
+fn retry(pair: &Pair, task: &Task) -> Task {
+    run(retry_queued(
+        &pair.console,
+        &pair.transcripts,
+        &limits(),
+        &pair.tasks,
+        task,
+        || true,
+    ))
+    .unwrap()
+}
+
+#[test]
+fn queued_messages_wait_for_a_clear_prompt_and_send_once() {
+    let mut pair = pair(Console {
+        activity_now: Some(Activity::Busy),
+        ..free()
+    });
+    let first = enqueue(&pair, 60);
+    assert!(matches!(first.state, State::Queued(_)));
+    assert_eq!(enqueue(&pair, 60), first);
+    assert_eq!(pair.read(71), first);
+    for block in [
+        Console {
+            activity_now: Some(Activity::Waiting),
+            ..free()
+        },
+        Console {
+            screens: vec!["mode full\n> draft"],
+            ..free()
+        },
+        Console {
+            dialog: Ok(Some("permission prompt")),
+            ..free()
+        },
+    ] {
+        pair.console = block;
+        assert_eq!(retry(&pair, &first).state, first.state);
+        assert!(pair.console.writes().is_empty());
+    }
+    pair.console = free();
+    assert_eq!(retry(&pair, &first).state, State::Sent);
+    assert_eq!(enqueue(&pair, 60).state, State::Sent);
+    assert_eq!(pair.console.writes().len(), 2);
+    assert!(pair.tasks.cancel(TO, &first.id, ASKER).is_none());
+}
+
+#[test]
+fn cancel_and_deadline_win_before_the_paste() {
+    for seconds in [60, 0] {
+        let mut pair = pair(Console {
+            activity_now: Some(Activity::Busy),
+            ..free()
+        });
+        let first = enqueue(&pair, seconds);
+        assert!(pair.tasks.cancel(TO, &first.id, "other").is_none());
+        if seconds > 0 {
+            assert_eq!(
+                pair.tasks.cancel(TO, &first.id, ASKER).unwrap().state,
+                State::Canceled
+            );
+        }
+        pair.console = free();
+        assert!(retry(&pair, &first).state.is_final());
+        assert!(pair.console.writes().is_empty());
+    }
+}
+#[test]
+fn a_queued_question_still_requires_approval() {
+    let mut pair = pair(Console {
+        asker_screen: "mode default\n> ",
+        activity_now: Some(Activity::Busy),
+        ..free()
+    });
+    let task = enqueue(&pair, 60);
+    pair.console = Console {
+        asker_screen: "mode default\n> ",
+        ..free()
+    };
+    assert!(matches!(retry(&pair, &task).state, State::Held(_)));
+    assert!(pair.console.writes().is_empty());
 }

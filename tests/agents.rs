@@ -214,7 +214,7 @@ fn an_ask_names_its_sender_and_prints_the_next_command() {
     );
     assert_eq!(
         message["metadata"]["urn:rc-troll:sender:v1"],
-        json!({"session":"s-11"})
+        json!({"session":"s-11","queueSeconds":1800})
     );
     assert_eq!(request.body["configuration"]["returnImmediately"], true);
     // Two messages must not look like a repeat of one.
@@ -507,4 +507,46 @@ fn wrong_usage_has_its_own_exit_code() {
     ] {
         assert_eq!(home.run(1, args).code, 2, "{args:?}");
     }
+}
+
+#[test]
+fn queued_task_has_one_address_and_can_be_withdrawn() {
+    let mut queued = task("SUBMITTED");
+    queued["metadata"] = json!({"queued":true});
+    let server = StandIn::start(vec![
+        http(200, &json!({"task":queued})),
+        http(200, &task("CANCELED")),
+    ]);
+    let home = Home::new();
+    let result = home.run(
+        server.port,
+        &[
+            "ask",
+            "--queue-seconds",
+            "45",
+            "--request-id",
+            "repeat",
+            "Local/s-22",
+            "hi",
+        ],
+    );
+    assert!(
+        result.stdout.starts_with("Local/s-22/3f9a1c20 queued"),
+        "{} {}",
+        result.stdout,
+        result.stderr
+    );
+    let canceled = home.run(server.port, &["task", "Local/s-22/3f9a1c20", "--cancel"]);
+    assert_eq!(canceled.stdout, "canceled\n");
+    let requests = server.requests();
+    assert_eq!(requests[0].body["message"]["messageId"], "repeat");
+    assert_eq!(
+        requests[0].body["message"]["metadata"]["urn:rc-troll:sender:v1"]["queueSeconds"],
+        45
+    );
+    assert!(
+        requests[1]
+            .head
+            .starts_with("POST /api/a2a/Local/s-22/tasks/3f9a1c20:cancel ")
+    );
 }

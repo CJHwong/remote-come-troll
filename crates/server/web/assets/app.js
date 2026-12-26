@@ -1499,7 +1499,8 @@ function threadMark(session, offline) {
   mark.setAttribute("aria-hidden", "true");
   mark.innerHTML = agentIcon(session.runtime);
   const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
-  if (dot.classList.contains("attention")) dot.title = "Clear the unread status";
+  if (asksYou(session)) dot.title = "Open the question or terminal";
+  else if (dot.classList.contains("attention")) dot.title = "Clear the unread status";
   mark.append(dot);
   return { mark, dot };
 }
@@ -1533,7 +1534,7 @@ function threadRow(session, offline) {
   // clears the row when it opens the session.
   button.addEventListener("click", (event) => {
     acknowledgeSession(session.id, session.host);
-    const clears = dot.classList.contains("attention") && event.target === dot;
+    const clears = !asksYou(session) && dot.classList.contains("attention") && event.target === dot;
     if (!clears) selectSession(session.id, session.host);
   });
   const main = el("span", "thread-main");
