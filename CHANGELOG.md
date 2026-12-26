@@ -41,6 +41,12 @@ All notable changes to this project are recorded here. The format follows
   stands above the question, in the middle of the conversation.
 - The page shows an agent that it does not know by its own name. It showed the name of Claude
   before.
+- A message arrives also in a tmux pane that somebody scrolled back. It stayed in the input box,
+  and the page said that it was sent. Of several lines, some could arrive as messages of their
+  own. The pane now goes to its newest rows first.
+- A message does not go into an open menu of Codex, or into its view of older messages. The Enter
+  confirmed the chosen row, or it took the conversation back.
+- Texts that you attach to a message for Codex no longer stick together.
 
 ## [0.9.0] - 2026-12-26
 
