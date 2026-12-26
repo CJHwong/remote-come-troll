@@ -579,8 +579,9 @@ pub async fn send(
     message: Message<'_, Attachment>,
 ) -> Result<Value, ApiError> {
     let gateways = Gateways::console(config, discovery);
+    let request = message.request;
     send_message(&gateways, &safety(config), &REQUESTS, message).await?;
-    Ok(json!({"ok":true}))
+    Ok(json!({"ok":true, "requestId":request}))
 }
 
 pub async fn answer(
