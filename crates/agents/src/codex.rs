@@ -140,13 +140,23 @@ impl AgentGateway for Codex {
             Draft::Unreadable
         }
     }
-    /// The user has not decided yet whether a menu of Codex may stop a message.
-    fn shows_menu(&self, _view: &View) -> bool {
-        false
+    /// A menu takes the cursor out of the input box. Its last row names the keys, such as
+    /// `enter select · esc back`, and a narrow pane breaks this row into up to four.
+    fn shows_menu(&self, view: &View) -> bool {
+        let screen = Screen::of(view);
+        !screen.is_in_a_box() && offers_a_way_out(&screen.footer(4))
     }
     fn shown_rights(&self, _view: &View) -> Option<Rights> {
         None
     }
+}
+
+/// The rows come from the bottom to the top.
+fn offers_a_way_out(footer: &[String]) -> bool {
+    let rows = footer.iter().rev();
+    let words: Vec<_> = rows.flat_map(|row| row.split_whitespace()).collect();
+    let mut pairs = words.windows(2);
+    pairs.any(|pair| pair[0] == "esc" && ["back", "cancel", "close", "exit"].contains(&pair[1]))
 }
 
 /// What Codex shows in an empty input box.
@@ -297,6 +307,83 @@ mod tests {
         for other in ["\x1b[1m›\x1b[0m    ", "›", "", "  1. Yes", "❯\u{a0}"] {
             assert_eq!(draft(other, 2, STATUS), Draft::Unreadable, "{other:?}");
         }
+    }
+
+    fn shows_menu(rows: &[&str], cursor: (usize, usize)) -> bool {
+        Codex.shows_menu(&View {
+            rows: rows.iter().map(|row| (*row).into()).collect(),
+            cursor,
+            scrolled: false,
+        })
+    }
+
+    #[test]
+    fn an_open_menu_of_codex_is_seen_in_a_pane_of_any_width() {
+        let model = "\x1b[1m› 1. GPT-6.3 Astra\x1b[0m   Our most capable model.";
+        let keys = "  \x1b[2menter select \u{b7} esc back\x1b[0m";
+        // Codex hides the cursor. It stays behind the keys, or in the chosen row.
+        assert!(shows_menu(
+            &["  Select Model", "", model, "", keys],
+            (40, 4)
+        ));
+        assert!(shows_menu(
+            &["  Select Model", "", model, "", keys],
+            (30, 2)
+        ));
+        for narrow in [
+            &["› 1. GPT-6.3 Astra", "  enter select \u{b7} esc", "  back"][..],
+            &[
+                "  left/right group \u{b7}",
+                "  enter edit shortcut \u{b7}",
+                "  * custom \u{b7} - unbound \u{b7}",
+                "  esc close",
+            ],
+        ] {
+            assert!(shows_menu(narrow, (12, narrow.len() - 1)), "{narrow:?}");
+        }
+        let resume = [
+            "────────────── 1 / 4 \u{b7} 100% ─",
+            " enter resume   ⌃a archive   esc exit",
+            " ⌃o comfy   ↑/↓ browse",
+        ];
+        assert!(shows_menu(&resume, (37, 1)));
+    }
+
+    /// An Enter would take the conversation back to an earlier message.
+    #[test]
+    fn a_box_without_the_cursor_takes_no_message() {
+        let box_and = |footer| [LINE, EMPTY, LINE, STATUS, footer];
+        let browsing = "  Browsing transcript \u{b7} ↵ rewind \u{b7} esc back";
+        assert!(shows_menu(&box_and(browsing), (50, 4)));
+        // Typed text goes into the search.
+        let find = [
+            LINE,
+            EMPTY,
+            LINE,
+            STATUS,
+            "  Find: port",
+            "  No matches \u{b7} full transcript \u{b7} esc cancel",
+        ];
+        assert!(shows_menu(&find, (12, 4)));
+    }
+
+    #[test]
+    fn a_message_goes_out_while_the_cursor_is_in_the_box() {
+        for footer in [
+            "  ? / esc close",
+            "  esc again to edit previous message",
+            "",
+        ] {
+            let rows = ["  enter select \u{b7} esc back", LINE, EMPTY, LINE, footer];
+            assert!(!shows_menu(&rows, (2, 2)), "{footer}");
+        }
+        // A draft with two lines, and the list of files above the box.
+        let list = "  enter/tab insert \u{b7} esc close \u{b7} ↑/↓ select";
+        let rows = [list, LINE, "› look at", "  @no", LINE, STATUS];
+        assert!(!shows_menu(&rows, (5, 3)));
+        // Another version could draw no box. Only the keys of a menu count then.
+        let working = "• Working (2s \u{b7} esc to interrupt)";
+        assert!(!shows_menu(&[working, "", "› Ask", STATUS], (2, 2)));
     }
 
     #[test]
