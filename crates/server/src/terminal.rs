@@ -742,6 +742,7 @@ pub async fn input(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_program::write_program;
     #[test]
     fn terminal_keys_accept_modifiers_without_passing_tmux_options_or_commands() {
         for key in [
@@ -762,8 +763,7 @@ mod tests {
     }
     use std::{
         fs,
-        os::unix::fs::PermissionsExt,
-        path::PathBuf,
+        path::{Path, PathBuf},
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -889,12 +889,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = |name: &str, paste: &str| {
             let path = dir.path().join(name);
-            fs::write(
+            write_program(
                 &path,
-                format!("#!/bin/sh\ncase \"$1\" in load-buffer) cat >/dev/null; exit 0;; if-shell) {paste};; *) exit 0;; esac\n"),
-            )
-            .unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+                &format!(
+                    "#!/bin/sh\ncase \"$1\" in load-buffer) cat >/dev/null; exit 0;; if-shell) {paste};; *) exit 0;; esac\n"
+                ),
+            );
             path.to_string_lossy().into_owned()
         };
         let refused = fake("refused", "echo \"can't find pane: %9\" >&2; exit 1");
@@ -937,15 +937,13 @@ mod tests {
             wrapper: dir.join("tmux").to_string_lossy().into_owned(),
             root: dir,
         };
-        fs::write(
-            &server.wrapper,
-            format!(
+        write_program(
+            Path::new(&server.wrapper),
+            &format!(
                 "#!/bin/sh\nexec tmux -S {} \"$@\"\n",
                 crate::transport::quote(&server.root.join("sock").to_string_lossy())
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&server.wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let host = Host::local();
         let binary = &server.wrapper;
         let input = "while IFS= read -r line; do printf 'ACK:%s\\n' \"$line\"; done";
