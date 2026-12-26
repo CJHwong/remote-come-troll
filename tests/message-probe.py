@@ -242,6 +242,25 @@ class Agent:
         path = f"/api/sessions/{self.session}/messages"
         return self.rig.call(path, {"text": text, "expectedHost": "Local"})
 
+    def attach(self, text, *pastes):
+        """The same with texts that the page shows as cards."""
+        fields = [
+            ("text", text),
+            ("expectedHost", "Local"),
+            ("expectedPaneId", self.pane),
+            *(("paste", paste) for paste in pastes),
+        ]
+        edge = "edge-of-a-part"
+        name = f"--{edge}\r\nContent-Disposition: form-data; name="
+        body = "".join(f'{name}"{key}"\r\n\r\n{value}\r\n' for key, value in fields)
+        headers = {
+            "Origin": f"http://127.0.0.1:{self.rig.port}",
+            "Content-Type": f"multipart/form-data; boundary={edge}",
+            "X-RC-Troll-Attachments": "1",
+        }
+        path = f"/api/sessions/{self.session}/attachments"
+        return self.rig.call(path, f"{body}--{edge}--\r\n".encode(), headers=headers)
+
     def write(self, text):
         status, reply = self.post(text)
         assert status == 200, reply
@@ -405,17 +424,16 @@ class Rig:
         return (self.state / name).read_text().strip()
 
     def call(self, path, body=None, token="owner.token", headers=None):
+        origin = f"http://127.0.0.1:{self.port}"
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
         request = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}{path}",
-            None if body is None else json.dumps(body).encode(),
+            f"{origin}{path}",
+            body,
             {
                 "Authorization": f"Bearer {self.token(token)}",
                 "Content-Type": "application/json",
-                **(
-                    {"Origin": f"http://127.0.0.1:{self.port}"}
-                    if headers is None
-                    else headers
-                ),
+                **({"Origin": origin} if headers is None else headers),
             },
         )
         try:
@@ -686,10 +704,10 @@ def a_draft_stays_as_it_is(kind):
 
 def an_open_menu_gets_no_key(kind):
     """A letter is a command there. In the hook list of Codex, `t` means "trust all"."""
-    command, title, refusal = {
-        "claude": ("/model", "Select model", "waiting"),
-        "codex": ("/hooks", "Lifecycle hooks", "draft"),
-        "pi": ("/model", "Enter to select", "waiting"),
+    command, title = {
+        "claude": ("/model", "Select model"),
+        "codex": ("/hooks", "Lifecycle hooks"),
+        "pi": ("/model", "Enter to select"),
     }[kind]
 
     def check(rig):
@@ -698,12 +716,76 @@ def an_open_menu_gets_no_key(kind):
         until("the menu", lambda: title in helper.screen())
         before = helper.screen()
         asker.say("Ask the helper")
-        asker.heard(f"error {refusal}:")
-        if refusal == "waiting":
-            # The page gets the same check, and it tells its user about the menu.
+        asker.heard("error waiting:")
+        # The page gets the same check, and it tells its user about the menu.
+        for scrolled in (False, True):
+            if scrolled:
+                rig.tmux("copy-mode", "-t", helper.pane)
             status, reply = helper.post("Hello")
             assert (status, reply["code"]) == (409, "permission_prompt"), reply
-        assert helper.screen() == before, helper.screen()
+            assert helper.screen() == before, helper.screen()
+
+    return check
+
+
+def an_old_message_stays_the_last_one(rig):
+    """Two times Escape shows the messages of Codex, and an Enter goes back to one of them."""
+    helper = rig.agent("codex", "browse")
+    for _ in range(2):
+        helper.key("Escape")
+        time.sleep(0.5)
+    until("the old messages", lambda: "esc back" in helper.screen())
+    status, reply = helper.post("Hello")
+    assert (status, reply["code"]) == (409, "permission_prompt"), reply
+    helper.key("Escape")
+    until("the input box", lambda: "esc back" not in helper.screen())
+    helper.write("Hello")
+    helper.got("Hello")
+
+
+def a_scrolled_pane_gets_the_whole_message(kind):
+    """tmux keeps the Enter for itself then, and it pastes each line as if somebody typed it."""
+
+    def check(rig):
+        agent = rig.agent(kind, f"scrolled {kind}")
+        for text in ("Hello again", "Two lines\nin one message"):
+            until("the agent is free", agent.is_free)
+            rig.tmux("copy-mode", "-t", agent.pane)
+            agent.write(text)
+            first = text.splitlines()[0]
+            assert agent.got(first) == text, agent.got(first)
+
+    return check
+
+
+def each_text_keeps_its_own_lines(kind):
+    """A part of the page ends its line, so its last word never touches the next one."""
+
+    def check(rig):
+        helper = rig.agent(kind, f"parts {kind}")
+        # A client can show a long text as one mark, and a short one as it is.
+        for rows in (3, 12, 200):
+            first, second = (
+                [f"{name} row {number} of {rows}" for number in range(1, rows + 1)]
+                for name in ("first", "second")
+            )
+            words = f"Read {rows}"
+            parts = "\n".join(first), "\n".join(second) + "\n"
+            status, reply = helper.attach(words, *parts)
+            assert status == 200, reply
+            asked = helper.got(words)
+
+            def last_message():
+                own = [m["text"] for m in helper.messages() if m["role"] == "user"]
+                return own[-1] if words in own[-1] else None
+
+            shown = until("the message on the page", last_message)
+            until("the end of the turn", helper.is_free)
+            for text in (asked, shown):
+                # Claude Code can put a mark around the texts, and the page takes it out.
+                lines = [line for line in text.splitlines() if line.strip()]
+                lines = [line for line in lines if text is shown or line[0] != "<"]
+                assert lines == [*first, *second, words], text[-300:]
 
     return check
 
@@ -1049,6 +1131,13 @@ CASES = {
     "lines-pi": a_dialog_with_several_lines_gets_no_text,
     "wake-pi": an_extension_changes_no_answer,
     "dots-pi": a_name_with_a_dot_is_a_session_too,
+    "browse": an_old_message_stays_the_last_one,
+    "scrolled-claude": a_scrolled_pane_gets_the_whole_message("claude"),
+    "scrolled-codex": a_scrolled_pane_gets_the_whole_message("codex"),
+    "scrolled-pi": a_scrolled_pane_gets_the_whole_message("pi"),
+    "parts-claude": each_text_keeps_its_own_lines("claude"),
+    "parts-codex": each_text_keeps_its_own_lines("codex"),
+    "parts-pi": each_text_keeps_its_own_lines("pi"),
     "interrupted-claude": an_interrupted_agent_gives_no_answer("claude"),
     "interrupted-codex": an_interrupted_agent_gives_no_answer("codex"),
     "interrupted-pi": an_interrupted_agent_gives_no_answer("pi"),
