@@ -1831,6 +1831,7 @@ let glides = [];
 function makeRoom(height, atOnce = false) {
   if (height === room) return;
   room = height;
+  toastWrap.style.setProperty("--card-room", `${height}px`);
   const follows = nearBottom() && !ui.anchorUser;
   const place = () => chatInner.getBoundingClientRect().top;
   const before = place();
@@ -1860,6 +1861,8 @@ function followQuestion() {
   new ResizeObserver(([entry]) => {
     const grown = entry.contentRect.height - height;
     height = entry.contentRect.height;
+    const troll = $("#question .peek")?.offsetHeight || 0;
+    toastWrap.style.setProperty("--question-room", `${height && height + troll}px`);
     if (grown > 0 && !ui.anchorUser) chatEl.scrollTop += grown;
   }).observe($("#question"));
 }
@@ -4146,6 +4149,9 @@ function toast(message, variant = "info") {
   clearTimeout(toastTimer);
   toastEl.textContent = message;
   toastEl.className = `toast ${variant === "info" ? "" : variant}`.trim();
+  // Over the conversation, also when the list or a file stands beside it.
+  const { left, width } = mainEl.getBoundingClientRect();
+  toastWrap.style.left = `${left + width / 2}px`;
   toastWrap.dataset.state = "shown";
   toastTimer = setTimeout(() => { toastWrap.dataset.state = ""; }, 5000);
 }

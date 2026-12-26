@@ -1022,6 +1022,19 @@ async (page) => {
   const refuse = (code) => () => ({ status: 409, json: { error: "Words for an agent.", code } });
   const BUSY = refuse("busy");
 
+  // A press here waits until its button is free, so a note over a button needs a look of its own.
+  async function noteCoversNothing(tab, panel) {
+    const covered = await tab.evaluate((name) => {
+      const note = document.querySelector("#toast").getBoundingClientRect();
+      const meets = ({ top, right, bottom, left }) => bottom > note.top && top < note.bottom && right > note.left && left < note.right;
+      return [...document.querySelectorAll(`.topbar button, ${name} button`)]
+        .filter((one) => one.offsetWidth && meets(one.getBoundingClientRect()))
+        .map((one) => one.textContent.trim() || one.ariaLabel);
+    }, panel);
+    expect(await tab.locator('#toast-wrap[data-state="shown"]').count(), "the note left before the look at it");
+    expect(!covered.length, `a note covers ${JSON.stringify(covered)}`);
+  }
+
   // The conversation can show a message with other spaces and without marks that nobody sees.
   async function checkSettled() {
     const { tab, close } = await open(PHONE, true);
@@ -1097,6 +1110,7 @@ async (page) => {
     await Promise.all([note("Sent. Now tell Release checks to read the answer."), press("Send it"), tab.waitForFunction(second)]);
     await tab.waitForTimeout(800);
     expect(server.asked.length === 1, `a quick press sent ${JSON.stringify(server.asked)}`);
+    await noteCoversNothing(tab, "#held");
     expect((await card.locator(".held-place").innerText()) === "", "one message still has a count");
     const shown = await card.locator(".held-text").innerText();
     expect(shown.includes("name[U+202E] does") && shown.includes("\u{1f468}\u200d\u{1f33e}"), `the card hides a character: ${shown}`);
@@ -1198,6 +1212,8 @@ async (page) => {
     answer(BUSY());
     await tab.locator("#toast").getByText("Fix the done-1 and a long title after it: This session works on something else.").waitFor();
     expect(await tab.locator("#question .dock").isVisible() && !(await card.isVisible()), "the card covers a question");
+    await tab.waitForTimeout(450);
+    await noteCoversNothing(tab, "#question");
     await server.tell("asks", { needsInput: false, status: "idle" });
     await card.getByText("Which name").waitFor();
     expect(!(await tab.locator("#question").isVisible()), "the question stayed");
