@@ -153,7 +153,7 @@ impl<Gateways: TerminalGateway> Delivery<'_, Gateways> {
     pub async fn check(&self) -> Result<(), Failure> {
         self.check_client().await?;
         if !self.safety.refuse_on_prompt {
-            return self.gateways.verify_owner(self.terminal).await;
+            return self.gateways.verify_reader(self.terminal).await;
         }
         let look = self.gateways.verified_look(self.terminal).await?;
         let agent = known_agent(self.session)?;

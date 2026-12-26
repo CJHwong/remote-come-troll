@@ -24,6 +24,13 @@ pub trait TerminalGateway: SessionGateway {
         &self,
         terminal: &Self::Terminal,
     ) -> impl Future<Output = Result<(), Failure>> + Send;
+    /// The same, and fail also when another program reads the pane, such as the shell after a
+    /// person pressed Ctrl+Z. It would run a message as a command. Keys may go there: `fg`
+    /// brings the agent back.
+    fn verify_reader(
+        &self,
+        terminal: &Self::Terminal,
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
     /// The plain visible text. It checks no owner.
     fn look(
         &self,
@@ -34,8 +41,8 @@ pub trait TerminalGateway: SessionGateway {
         &self,
         terminal: &Self::Terminal,
     ) -> impl Future<Output = Result<String, Failure>> + Send;
-    /// `verify_owner`, `look` and `view` in one step, so a remote machine can do them in one
-    /// round trip. A failed owner check wins over a failed look.
+    /// `verify_reader`, `look` and `view` in one step, so a remote machine can do them in one
+    /// round trip. A failed check wins over a failed look.
     fn verified_look(
         &self,
         terminal: &Self::Terminal,

@@ -178,6 +178,26 @@ fn a_client_that_waits_for_a_choice_gets_nothing() {
     }
 }
 
+/// The shell would run the message as a command, so this holds without the prompt check too.
+#[test]
+fn a_client_that_a_person_stopped_gets_nothing() {
+    let console = Console {
+        stopped: true,
+        ..Console::default()
+    };
+    for refuse_on_prompt in [true, false] {
+        let error = run(send_message(
+            &console,
+            &safety(refuse_on_prompt),
+            &Requests::default(),
+            message("hi", "r1"),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "permission_prompt");
+        assert!(console.writes().is_empty());
+    }
+}
+
 /// The owner can turn the prompt check off. The pane and the thread still count.
 #[test]
 fn without_the_prompt_check_the_pane_and_the_thread_are_still_checked() {

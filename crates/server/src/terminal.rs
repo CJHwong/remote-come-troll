@@ -239,12 +239,12 @@ fn unix_seconds(value: i64) -> i64 {
     }
 }
 
-fn checked_owner(
+fn checked_owner<'a>(
     pane: &str,
     session: &Session,
     panes: &HashMap<String, Pane>,
-    procs: &HashMap<i32, Proc>,
-) -> Result<(), Failure> {
+    procs: &'a HashMap<i32, Proc>,
+) -> Result<&'a Proc, Failure> {
     let (agent_pid, started_at) = (session.agent_pid, session.started_at);
     let pane = panes
         .get(pane)
@@ -263,7 +263,7 @@ fn checked_owner(
                 "the agent process is not the one this session started",
             ));
         }
-        return Ok(());
+        return Ok(agent);
     }
     // A row without a scanned start time, such as one from an older cache, falls back to
     // the registry time. Discovery times are milliseconds; process times are seconds.
@@ -279,13 +279,27 @@ fn checked_owner(
             ));
         }
     }
-    Ok(())
+    Ok(agent)
 }
 
-async fn verify_owner(host: &Host, binary: &str, session: &Session) -> Result<(), Failure> {
+/// The process of the agent, if the pane still holds it.
+async fn verify_owner(host: &Host, binary: &str, session: &Session) -> Result<Proc, Failure> {
     let (panes, procs) =
         tokio::try_join!(list_panes(host, binary), process_table(host)).map_err(tmux_error)?;
-    checked_owner(&session.pane_id, session, &panes, &procs)
+    checked_owner(&session.pane_id, session, &panes, &procs).cloned()
+}
+
+/// Fail if another program reads the pane: the shell after Ctrl+Z, or the agent that started this
+/// one without a screen. `ps` marks the programs that may read their terminal with a plus.
+fn reads_the_pane(agent: &Proc) -> Result<(), Failure> {
+    if agent.stat.contains('+') && !agent.stat.starts_with('T') {
+        return Ok(());
+    }
+    Err(Failure::new(
+        Kind::Conflict,
+        "permission_prompt",
+        "This agent does not read its terminal now. If somebody pressed Ctrl+Z, type fg there first.",
+    ))
 }
 
 fn destination<'a>(config: &'a Config, session: &Session) -> Result<(Host, &'a str), Failure> {
@@ -843,13 +857,28 @@ mod tests {
             ..Default::default()
         };
         checked_owner("%1", &row, &panes, &procs("Mon Dec 14 10:00:00 2026")).unwrap();
-        let replaced = checked_owner("%1", &row, &panes, &procs("Mon Dec 14 10:00:01 2026"));
+        let later = procs("Mon Dec 14 10:00:01 2026");
+        let replaced = checked_owner("%1", &row, &panes, &later);
         assert_eq!(replaced.unwrap_err().code, "stale");
         // A zombie or a missing pane is stale whatever the time says.
         let mut zombie = procs("Mon Dec 14 10:00:00 2026");
         zombie.get_mut(&200).unwrap().stat = "Z".into();
         assert!(checked_owner("%1", &row, &panes, &zombie).is_err());
         assert!(checked_owner("%2", &row, &panes, &procs("Mon Dec 14 10:00:00 2026")).is_err());
+        let refusal = |stat: &str| {
+            let mut procs = procs("Mon Dec 14 10:00:00 2026");
+            procs.get_mut(&200).unwrap().stat = stat.into();
+            let agent = checked_owner("%1", &row, &panes, &procs).unwrap();
+            reads_the_pane(agent).err().map(|error| error.code)
+        };
+        for stat in ["S+", "Ssl+", "R+"] {
+            assert_eq!(refusal(stat), None, "{stat}");
+        }
+        // The shell reads the pane after Ctrl+Z, also when `bg` lets the agent work on. The agent
+        // still owns the pane, so the user can type `fg` there.
+        for stat in ["T", "T+", "S"] {
+            assert_eq!(refusal(stat), Some("permission_prompt"), "{stat}");
+        }
     }
 
     /// E3: tmux refusing a paste means nothing reached the pane. A paste that times out
@@ -947,9 +976,8 @@ mod tests {
             ..Default::default()
         };
         let scanned = process_table(&host).await.unwrap()[&pid].started.clone();
-        verify_owner(&host, binary, &target(id, pid, &scanned))
-            .await
-            .unwrap();
+        let owner = verify_owner(&host, binary, &target(id, pid, &scanned)).await;
+        reads_the_pane(&owner.unwrap()).unwrap();
         let error = verify_owner(&host, binary, &target(id, std::process::id() as i32, ""))
             .await
             .unwrap_err();

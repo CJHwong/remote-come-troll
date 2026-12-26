@@ -136,7 +136,12 @@ impl<'a> TerminalGateway for Gateways<'a> {
         lock_pane(&session.host, &session.pane).await
     }
     async fn verify_owner(&self, terminal: &Terminal<'a>) -> Result<(), Failure> {
-        verify_owner(&terminal.host, terminal.binary, &terminal.session).await
+        let owner = verify_owner(&terminal.host, terminal.binary, &terminal.session).await;
+        owner.map(|_| ())
+    }
+    async fn verify_reader(&self, terminal: &Terminal<'a>) -> Result<(), Failure> {
+        let owner = verify_owner(&terminal.host, terminal.binary, &terminal.session).await?;
+        reads_the_pane(&owner)
     }
     async fn look(&self, terminal: &Terminal<'a>) -> Result<String, Failure> {
         capture(&terminal.host, terminal.binary, terminal.pane(), false).await
@@ -146,8 +151,8 @@ impl<'a> TerminalGateway for Gateways<'a> {
     }
     async fn verified_look(&self, terminal: &Terminal<'a>) -> Result<Look, Failure> {
         let look = look(&terminal.host, terminal.binary, terminal.pane());
-        let (owner, look) = tokio::join!(self.verify_owner(terminal), look);
-        owner?;
+        let (reader, look) = tokio::join!(self.verify_reader(terminal), look);
+        reader?;
         look
     }
     async fn view(&self, terminal: &Terminal<'a>) -> Result<View, Failure> {
