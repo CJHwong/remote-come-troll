@@ -167,6 +167,7 @@ pub(super) async fn run(
 mod tests {
     use super::*;
     use crate::connect::Connect;
+    use crate::test_program::write_program;
     use crate::web::Sharing;
     use clap::Parser;
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
@@ -269,14 +270,14 @@ mod tests {
         let good = root.join("pipe");
         let broken = root.join("broken");
         let args_file = root.join("pipe-args");
-        script(
+        write_program(
             &good,
             &format!(
                 "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho \"$@\" > {}\necho endpointfixture\nexec sleep 40\n",
                 args_file.display()
             ),
         );
-        script(&broken, "#!/bin/sh\nexit 1\n");
+        write_program(&broken, "#!/bin/sh\nexit 1\n");
         let file = root.join("settings.toml");
         let first = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let old_port = first.local_addr().unwrap().port();
@@ -353,10 +354,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    fn script(path: &Path, source: &str) {
-        fs::write(path, source).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
     /// `Share When Server Starts` acts only at launch. Changing it must not start or stop a share.
     #[tokio::test]
     async fn a_startup_preference_does_not_change_the_running_share() {
@@ -366,7 +363,7 @@ mod tests {
         fs::write(&identity, "a".repeat(64)).unwrap();
         fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
         let pipe = root.join("pipe");
-        script(
+        write_program(
             &pipe,
             "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho endpointfixture\nexec sleep 40\n",
         );
@@ -420,7 +417,7 @@ mod tests {
         // A save that adds a key and breaks the pipe fails whole. The key is not admitted,
         // the old pipe runs again, and the code on screen stays valid.
         let broken = root.join("broken");
-        script(&broken, "#!/bin/sh\nexit 1\n");
+        write_program(&broken, "#!/bin/sh\nexit 1\n");
         let mut bad = other.clone();
         bad.connect.allow.push("d".repeat(64));
         bad.connect.pipe_path = broken.to_string_lossy().into_owned();
@@ -447,11 +444,11 @@ mod tests {
         fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
         let good = root.join("pipe");
         let broken = root.join("broken");
-        script(
+        write_program(
             &good,
             "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho endpointfixture\nexec sleep 40\n",
         );
-        script(&broken, "#!/bin/sh\nexit 1\n");
+        write_program(&broken, "#!/bin/sh\nexit 1\n");
         let peer = "e".repeat(64);
         let mut cfg = Config::default();
         cfg.agents.state_dir = root.clone();
@@ -494,11 +491,11 @@ mod tests {
         fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
         let good = root.join("pipe");
         let broken = root.join("broken");
-        script(
+        write_program(
             &good,
             "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho endpointfixture\nexec sleep 40\n",
         );
-        script(&broken, "#!/bin/sh\nexit 1\n");
+        write_program(&broken, "#!/bin/sh\nexit 1\n");
         let peer = "d".repeat(64);
         let mut cfg = Config::default();
         cfg.agents.state_dir = root.clone();
@@ -535,11 +532,11 @@ mod tests {
         let good = root.join("pipe");
         let broken = root.join("broken");
         // The server checks the pipe version before it starts the listener.
-        script(
+        write_program(
             &good,
             "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho endpointfixture\nexec sleep 40\n",
         );
-        script(&broken, "#!/bin/sh\nexit 1\n");
+        write_program(&broken, "#!/bin/sh\nexit 1\n");
         let mut cfg = Config::default();
         cfg.agents.state_dir = root.clone();
         cfg.connect.pipe_path = good.to_string_lossy().into_owned();
@@ -578,7 +575,7 @@ mod tests {
         fs::write(&identity, "a".repeat(64)).unwrap();
         fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
         let pipe = root.join("pipe");
-        script(&pipe, PIPE);
+        write_program(&pipe, PIPE);
         let mut cfg = Config::default();
         cfg.agents.state_dir = root.clone();
         cfg.connect.pipe_path = pipe.to_string_lossy().into_owned();
@@ -687,7 +684,7 @@ mod tests {
 
         // The broken pipe blocks the allowlist when it runs, so the rollback write fails.
         let broken = root.join("broken");
-        script(
+        write_program(
             &broken,
             &format!(
                 "#!/bin/sh\nrm -f {0}\nmkdir -p {0}\nexit 1\n",

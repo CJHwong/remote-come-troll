@@ -19,6 +19,8 @@ mod safe_file;
 mod shaman;
 pub mod stream;
 mod terminal;
+#[cfg(test)]
+mod test_program;
 mod transcripts;
 mod transport;
 mod usage;
