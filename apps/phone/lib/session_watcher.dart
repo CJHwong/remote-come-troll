@@ -118,6 +118,7 @@ class SessionWatcher with WidgetsBindingObserver {
   }
 
   String _age(SessionState session) {
+    if (session.askedAt == 0) return 'age=?';
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return 'age=${now - session.askedAt}s';
   }

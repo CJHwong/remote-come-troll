@@ -204,6 +204,8 @@ Some messages wait for you as **held**. A message goes at once only in two cases
 
 Every other message is held. For example, a session that must ask you before each command writes to a session that never asks. Without the hold, the first one could get around your permission prompts. A message is also held if the server cannot read one of the two modes. This happens when a pane is too small to show it.
 
+The session list marks the receiving session, and the phone makes an alert.
+
 1. Open the receiving session in the web console or on the phone.
 2. Read the text, the sender and the modes of both sessions.
 3. Press **Send it** or **Drop it**. The receiver can have another mode by now. If the message still needs you then, it stays, and the card shows the new mode. Decide again.

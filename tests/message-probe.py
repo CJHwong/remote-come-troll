@@ -11,9 +11,11 @@ and sends nothing out. The models run the real `rc-troll` command in the shell t
 their client, and the checks read what each agent and the console got in the end.
 """
 
+import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -187,11 +189,11 @@ class Agent:
         selected = self.rig.call(path)[1]["selected"]
         return selected["messages"] if selected else []
 
-    def held(self):
+    def held(self, token="owner.token"):
         path = f"/api/sessions/{self.session}/held?host=Local"
-        return self.rig.call(path)[1]["held"]
+        return self.rig.call(path, token=token)[1]["held"]
 
-    def decide(self, card, action):
+    def decide(self, card, action, token="owner.token"):
         """The user of the page reads this card and presses a button."""
         body = {
             "task": card["task"],
@@ -199,7 +201,7 @@ class Agent:
             "action": action,
             "expectedHost": "Local",
         }
-        return self.rig.call(f"/api/sessions/{self.session}/held", body)
+        return self.rig.call(f"/api/sessions/{self.session}/held", body, token)
 
     def write(self, text):
         """The user of the page sends a message to this agent."""
@@ -242,6 +244,7 @@ class Rig:
             "TMUX_TMPDIR": str(self.root),
         }
         self.configure_clients()
+        self.pair_a_phone()
         self.switch(True)
         self.install()
         size = ("-x", "130", "-y", "45")
@@ -273,6 +276,31 @@ class Rig:
             'prefix_rule(pattern=["rc-troll", ["agents", "ask", "task"]], decision="allow")\n'
             f'host_executable(name="rc-troll", paths=["{self.program}"])\n'
         )
+
+    def pair_a_phone(self):
+        """The server keeps only the hash. The token itself lies there for this probe alone."""
+        self.state.mkdir(parents=True, mode=0o700)
+        token = secrets.token_hex(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        device = {"peer": "a" * 64, "token_hash": digest}
+        trust = {"version": 1, "devices": [device], "revoked": []}
+        for name, text in (
+            ("phone.token", token),
+            ("trust.json", json.dumps(trust)),
+        ):
+            (self.state / name).write_text(text)
+            (self.state / name).chmod(0o600)
+
+    def alert(self, agent):
+        """What the background stream of the phone says about this agent."""
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/events?brief=1&once=1",
+            headers={"Authorization": f"Bearer {self.token('phone.token')}"},
+        )
+        with urllib.request.urlopen(request, timeout=40) as reply:
+            data = next(line for line in reply if line.startswith(b"data:"))
+        rows = json.loads(data[5:])["sessions"]
+        return next(row for row in rows if row["id"] == agent.session)
 
     def switch(self, on):
         self.config.write_text(
@@ -436,6 +464,22 @@ def held_until_the_user_decides(kind):
         assert not helper.held() and not helper.row().get("held"), helper.row()
 
     return check
+
+
+def a_paired_phone_hears_of_it_and_decides(rig):
+    asker, helper = rig.pair("phone", "claude", "claude", LIMITED)
+    asker.say("Ask the helper")
+    asker.heard("held")
+    card = until("the held message", lambda: helper.held("phone.token"))[0]
+    row = rig.alert(helper)
+    call = {key: row[key] for key in ("kind", "detail", "mark")}
+    mark = {"task": card["task"]}
+    assert call == {"kind": "needs", "detail": "message", "mark": mark}, row
+    assert QUESTION not in json.dumps(row), "the lock screen would show it"
+    status, reply = helper.decide(card, "release", "phone.token")
+    assert status == 200, reply
+    helper.got(QUESTION)
+    assert rig.alert(helper)["detail"] != "message", rig.alert(helper)
 
 
 def a_dropped_message_never_arrives(rig):
@@ -791,6 +835,7 @@ CASES = {
     "chain": a_chain_counts_its_steps,
     "held-claude": held_until_the_user_decides("claude"),
     "held-codex": held_until_the_user_decides("codex"),
+    "held-phone": a_paired_phone_hears_of_it_and_decides,
     "dropped": a_dropped_message_never_arrives,
     "mention": a_file_behind_a_mark_waits_for_the_user,
     "mode": another_mode_needs_another_decision,
@@ -926,6 +971,9 @@ def show(result):
 
 def main():
     names = sys.argv[2:] or [*CASES, *ALONE]
+    unknown = [name for name in names if name not in CASES and name not in ALONE]
+    if unknown:
+        sys.exit(f"no such case: {', '.join(unknown)}")
     # A stopped probe must also end the clients that it started.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     rig = Rig(Path(sys.argv[1]).resolve())

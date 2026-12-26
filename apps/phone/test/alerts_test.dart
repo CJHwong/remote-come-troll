@@ -43,6 +43,12 @@ void main() {
     ]);
   });
 
+  test('a message from another agent that waits says so', () {
+    expect(calls([session('a', Kind.needs, detail: 'message')]), [
+      'Task a: A message from another agent waits for you',
+    ]);
+  });
+
   test('a second question calls again, even with no work seen between', () {
     calls([session('a', Kind.needs)]);
     expect(calls([session('a', Kind.needs, mark: 'two')]), [

@@ -26,6 +26,28 @@ pub fn mark(app: &App, rows: &mut [Value]) {
     }
 }
 
+/// Let the held messages call the phone. Nobody else tells the user that one waits.
+pub fn call(app: &App, rows: &mut [Value]) {
+    if app.agent_messages().is_ok() {
+        ring(&app.tasks.held(), rows);
+    }
+}
+
+/// The phone sounds once for each new mark, so the mark names the newest message: the user reads
+/// the oldest first, and the rest must not sound again. A time would jump by a second between two
+/// frames. A question of the session itself comes first, as on the page.
+fn ring(held: &[(TaskId, Party)], rows: &mut [Value]) {
+    for row in rows.iter_mut().filter(|row| row["kind"] != "needs") {
+        let here = |(_, to): &&(TaskId, Party)| row["host"] == to.host && row["id"] == to.session;
+        let Some((task, _)) = held.iter().rev().find(here) else {
+            continue;
+        };
+        row["mark"] = json!({"task":task.as_str()});
+        row["kind"] = "needs".into();
+        row["detail"] = "message".into();
+    }
+}
+
 /// The page reads the messages again when this list changes, so it has the mode too.
 fn add(held: &[(TaskId, Party)], rows: &mut [Value]) {
     for row in rows {
