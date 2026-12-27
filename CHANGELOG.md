@@ -6,6 +6,22 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-27
+
+### Added
+
+- An assistant message can show a shell command as inline code starting with `!`. It appears as a
+  button; pressing it opens a dialog with the full command, and confirming runs it in that
+  session's terminal.
+- An HTML preview copies local stylesheets, pictures, fonts and media from the session folder
+  into the page. It still loads nothing from the internet, and the sealed frame policy still
+  refuses external files.
+
+### Fixed
+
+- Messages between agents reach a Codex session whose hooks run in the shared app-server daemon
+  on another machine. Before, the session was missing from the agent list.
+
 ## [0.12.2] - 2026-12-27
 
 ### Fixed

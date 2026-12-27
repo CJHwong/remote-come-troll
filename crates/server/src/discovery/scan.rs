@@ -332,6 +332,41 @@ pub(super) fn live_threads<'a>(
     })
 }
 
+/// A hook run by a shared app-server daemon has no tmux pane. When one unclaimed
+/// pane in the same folder runs this agent, attach the event to that pane process.
+fn orphan_pane<'a>(
+    agent: &dyn Agent,
+    event: &Event,
+    panes: &'a Panes,
+    procs: &Processes,
+    claimed: &HashSet<String>,
+) -> Option<(&'a Pane, i32)> {
+    if !event.tmux.is_empty() || event.cwd.is_empty() {
+        return None;
+    }
+    let cwd = event.cwd.trim_end_matches('/');
+    let mut found = Vec::new();
+    for pane in panes.values() {
+        if pane.cwd.trim_end_matches('/') != cwd || claimed.contains(&pane.pane_id) {
+            continue;
+        }
+        let pid = procs
+            .values()
+            .filter(|proc| {
+                agent.runs_as(&proc.comm)
+                    && !proc.stat.starts_with('Z')
+                    && proc.pid != pane.pane_pid
+                    && is_descendant(procs, proc.pid, pane.pane_pid)
+            })
+            .map(|proc| proc.pid)
+            .max();
+        if let Some(pid) = pid {
+            found.push((pane, pid));
+        }
+    }
+    (found.len() == 1).then(|| found[0])
+}
+
 /// The rows of an agent whose sessions come from its events.
 pub(super) fn event_rows(
     agent: &'static dyn Agent,
@@ -340,56 +375,64 @@ pub(super) fn event_rows(
     procs: &Processes,
     events: &Events,
 ) -> Vec<Session> {
-    live_threads(agent, events)
-        .filter_map(|e| {
-            let pane = pane_for(e.pid, panes, procs, &e.tmux, &e.cwd)?;
-            let local = origin.host == "Local";
-            let title = if local {
-                events.title(&e.id)
+    let mut claimed = HashSet::new();
+    let mut rows = Vec::new();
+    for e in live_threads(agent, events) {
+        let (pane, pid) = match pane_for(e.pid, panes, procs, &e.tmux, &e.cwd) {
+            Some(pane) => (pane, e.pid),
+            None => match orphan_pane(agent, e, panes, procs, &claimed) {
+                Some(found) => found,
+                None => continue,
+            },
+        };
+        claimed.insert(pane.pane_id.clone());
+        let local = origin.host == "Local";
+        let title = if local {
+            events.title(&e.id)
+        } else {
+            e.title.trim()
+        };
+        let (status, detail) = e.mapped().unwrap_or(("unknown", ""));
+        let source = if e.tmux.is_empty() {
+            &pane.target
+        } else {
+            &e.tmux
+        };
+        rows.push(Session {
+            session_id: e.id.clone(),
+            runtime: agent.runtime().into(),
+            profile: origin.profile.into(),
+            title: if title.is_empty() {
+                clean_title(&pane.title, origin.hostname).to_owned()
             } else {
-                e.title.trim()
-            };
-            let (status, detail) = e.mapped().unwrap_or(("unknown", ""));
-            let source = if e.tmux.is_empty() {
-                &pane.target
+                title.into()
+            },
+            status: status.into(),
+            status_detail: detail.into(),
+            status_official: false,
+            dot_state: String::new(),
+            needs_input: false,
+            seen: pane.seen.clone(),
+            cwd: if e.cwd.is_empty() {
+                pane.cwd.clone()
             } else {
-                &e.tmux
-            };
-            Some(Session {
-                session_id: e.id.clone(),
-                runtime: agent.runtime().into(),
-                profile: origin.profile.into(),
-                title: if title.is_empty() {
-                    clean_title(&pane.title, origin.hostname).to_owned()
-                } else {
-                    title.into()
-                },
-                status: status.into(),
-                status_detail: detail.into(),
-                status_official: false,
-                dot_state: String::new(),
-                needs_input: false,
-                seen: pane.seen.clone(),
-                cwd: if e.cwd.is_empty() {
-                    pane.cwd.clone()
-                } else {
-                    e.cwd.clone()
-                },
-                pane_id: pane.pane_id.clone(),
-                tmux_target: source.into(),
-                agent_pid: e.pid,
-                transcript_path: String::new(),
-                started_at: None,
-                process_started: procs[&e.pid].started.clone(),
-                updated_at: (e.ts != 0.).then_some((e.ts * 1000.) as i64),
-                config_dir: origin.config.into(),
-                host: origin.host.into(),
-                ssh: origin.ssh.into(),
-                thread_verified: agent.runs_as(&procs[&e.pid].comm),
-                ..Default::default()
-            })
-        })
-        .collect()
+                e.cwd.clone()
+            },
+            pane_id: pane.pane_id.clone(),
+            tmux_target: source.into(),
+            agent_pid: pid,
+            transcript_path: String::new(),
+            started_at: None,
+            process_started: procs[&pid].started.clone(),
+            updated_at: (e.ts != 0.).then_some((e.ts * 1000.) as i64),
+            config_dir: origin.config.into(),
+            host: origin.host.into(),
+            ssh: origin.ssh.into(),
+            thread_verified: agent.runs_as(&procs[&pid].comm),
+            ..Default::default()
+        });
+    }
+    rows
 }
 pub(super) fn complete_titles(rows: &mut [Session]) {
     for s in rows.iter_mut().filter(|s| s.title.is_empty()) {
@@ -691,5 +734,88 @@ mod tests {
             ..known
         };
         assert!(fallback(&[known], &panes, &Events::default()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn origin() -> Origin<'static> {
+        Origin {
+            host: "office",
+            hostname: "laptop",
+            ssh: "office",
+            config: "/codex",
+            profile: "codex",
+        }
+    }
+
+    fn pane(id: &str, pid: i32, cwd: &str) -> Pane {
+        Pane {
+            pane_id: id.into(),
+            pane_pid: pid,
+            cwd: cwd.into(),
+            target: format!("main:1.{id}"),
+            ..Default::default()
+        }
+    }
+
+    fn proc(pid: i32, ppid: i32, comm: &str, started: &str) -> Proc {
+        Proc {
+            pid,
+            ppid,
+            comm: comm.into(),
+            started: started.into(),
+            ..Default::default()
+        }
+    }
+
+    fn events() -> Events {
+        let mut events = Events::default();
+        events.ingest_at(
+            json!({"ts":100,"agent":"codex","session":"abc","event":"SessionStart",
+                   "agent_pid":30,"cwd":"/work"})
+            .to_string()
+            .as_bytes(),
+            "day",
+            100,
+        );
+        events
+    }
+
+    #[test]
+    fn a_codex_event_of_the_shared_daemon_uses_the_pane_codex_process() {
+        let panes = Panes::from([("%2".into(), pane("%2", 20, "/work"))]);
+        let procs = Processes::from([
+            (20, proc(20, 1, "zsh", "long")),
+            (21, proc(21, 20, "codex", "now")),
+            (30, proc(30, 1, "codex", "daemon")),
+            (40, proc(40, 1, "zsh", "long")),
+            (41, proc(41, 40, "codex", "other")),
+        ]);
+        let rows = event_rows(CODEX, &origin(), &panes, &procs, &events());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pane_id, "%2");
+        assert_eq!(rows[0].agent_pid, 21);
+        assert_eq!(rows[0].process_started, "now");
+        assert_eq!(rows[0].tmux_target, "main:1.%2");
+    }
+
+    #[test]
+    fn two_codex_panes_in_one_folder_are_never_guessed() {
+        let panes = Panes::from([
+            ("%2".into(), pane("%2", 20, "/work")),
+            ("%3".into(), pane("%3", 40, "/work")),
+        ]);
+        let procs = Processes::from([
+            (20, proc(20, 1, "zsh", "long")),
+            (21, proc(21, 20, "codex", "one")),
+            (30, proc(30, 1, "codex", "daemon")),
+            (40, proc(40, 1, "zsh", "long")),
+            (41, proc(41, 40, "codex", "two")),
+        ]);
+        assert!(event_rows(CODEX, &origin(), &panes, &procs, &events()).is_empty());
     }
 }

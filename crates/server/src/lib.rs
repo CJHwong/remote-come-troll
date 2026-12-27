@@ -12,6 +12,7 @@ pub mod doctor;
 mod error;
 mod files;
 mod held;
+mod html_preview;
 pub mod images;
 pub use files::remote_files;
 mod reload;

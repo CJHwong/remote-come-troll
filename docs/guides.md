@@ -166,7 +166,7 @@ A permission prompt has no choices here, and neither has a dialog of a Pi extens
 
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 
-Markdown, SVG and HTML files open in **Preview**. **Raw** shows the text of the open file, and a link to a line always opens the text. An HTML preview starts with its scripts off. **Run scripts** turns them on for that file until you close it. The preview loads nothing from the internet and no other files, so a page with its styles or pictures in separate files shows without them.
+Markdown, SVG and HTML files open in **Preview**. **Raw** shows the text of the open file, and a link to a line always opens the text. An HTML preview starts with its scripts off. **Run scripts** turns them on for that file until you close it. The server copies local stylesheets, pictures, fonts and media that the page references into the preview, up to the session limits, so a page in the session folder shows its styles and pictures. The preview loads nothing from the internet. External files stay blocked.
 
 To rename a session, tap its name at the top of the page, write the new one and press Enter. Escape keeps the old name. The page sends `/rename` to Claude Code and Codex, and `/name` to Pi, so the name also changes there. This is off while the agent waits for an answer or a permission. The message box sends only one slash command to Codex, `/rename` with a name. To Pi it sends `/name` with a name and `/skill:NAME`.
 

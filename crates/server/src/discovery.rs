@@ -566,9 +566,13 @@ impl Discovery {
         let Some(agent) = rc_troll_agents::find(&s.runtime) else {
             return false;
         };
+        let started = start.assume_utc().unix_timestamp() as f64;
+        let same_folder = |cwd: &str| cwd.trim_end_matches('/') == s.cwd.trim_end_matches('/');
         let threads: HashSet<_> = scan::live_threads(agent, &events)
             .filter(|e| {
-                e.pid == s.agent_pid && e.pid_ts >= start.assume_utc().unix_timestamp() as f64
+                e.pid_ts >= started
+                    && (e.pid == s.agent_pid
+                        || (e.tmux.is_empty() && e.id == s.session_id && same_folder(&e.cwd)))
             })
             .map(|e| &e.id)
             .collect();

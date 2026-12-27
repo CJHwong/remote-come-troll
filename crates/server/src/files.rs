@@ -43,6 +43,31 @@ pub fn is_page(file: &Value) -> bool {
         && extension
             .is_some_and(|name| ["html", "htm"].contains(&name.to_ascii_lowercase().as_str()))
 }
+/// The types that an HTML preview may copy into its page. An HTML page has
+/// its own styles, pictures, fonts and media, and nothing that runs code.
+fn asset_mime(path: &Path) -> Option<&'static str> {
+    if let Some(image) = image_type(path) {
+        return Some(image);
+    }
+    Some(
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "css" => "text/css",
+            "woff2" => "font/woff2",
+            "woff" => "font/woff",
+            "ttf" => "font/ttf",
+            "otf" => "font/otf",
+            "eot" => "application/vnd.ms-fontobject",
+            "mp4" => "video/mp4",
+            "webm" => "video/webm",
+            "ogv" => "video/ogg",
+            "ogg" | "oga" => "audio/ogg",
+            "mp3" => "audio/mpeg",
+            "wav" => "audio/wav",
+            "m4a" => "audio/mp4",
+            _ => return None,
+        },
+    )
+}
 /// The roots a session may preview. The session workspace and rc-troll's own
 /// attachment store are implicit. The filesystem root is never one. An agent
 /// started in the home directory grants that directory as its workspace; add a
@@ -231,6 +256,77 @@ pub async fn read(c: &Config, s: &Session, path: &str) -> Result<Value> {
         &bytes,
     ))
 }
+/// True for a file that an HTML preview can copy into its page.
+pub fn is_asset_path(path: &str) -> bool {
+    asset_mime(Path::new(path)).is_some()
+}
+/// Read one local asset of an HTML preview: a stylesheet, picture, font or media
+/// file. It obeys the same session folder and size rules as `read`.
+pub async fn asset(c: &Config, s: &Session, path: &str) -> Result<(Vec<u8>, &'static str)> {
+    if path.is_empty() || path.contains('\0') || s.cwd.is_empty() {
+        return Err(ApiError::new(400, "path", "invalid file path"));
+    }
+    if s.host != "Local" && s.cwd == "/" {
+        return Err(ApiError::new(
+            403,
+            "outside",
+            "the file is outside the session folder",
+        ));
+    }
+    let mime = asset_mime(Path::new(path))
+        .ok_or_else(|| ApiError::new(415, "kind", "this file cannot join a page preview"))?;
+    let limit = if mime == "text/css" {
+        c.safety.max_file_bytes
+    } else {
+        c.safety.max_image_bytes
+    };
+    if s.host != "Local" {
+        let image = (mime != "text/css").then_some(mime);
+        let v = remote(
+            c,
+            s,
+            json!({"root":s.cwd,"path":path,"limit":limit,"image":image}),
+        )
+        .await?;
+        return match image {
+            Some(kind) => {
+                let url = v["dataUrl"].as_str().ok_or_else(|| {
+                    ApiError::new(502, "remote", "the remote host returned an invalid asset")
+                })?;
+                let encoded = url
+                    .strip_prefix(&format!("data:{kind};base64,"))
+                    .ok_or_else(|| {
+                        ApiError::new(502, "remote", "the remote host returned an invalid asset")
+                    })?;
+                let bytes = STANDARD.decode(encoded).map_err(|_| {
+                    ApiError::new(502, "remote", "the remote host returned an invalid asset")
+                })?;
+                Ok((bytes, mime))
+            }
+            None => {
+                let text = v["text"].as_str().ok_or_else(|| {
+                    ApiError::new(502, "remote", "the remote host returned an invalid asset")
+                })?;
+                Ok((text.as_bytes().to_vec(), mime))
+            }
+        };
+    }
+    let (file, _real, _relative) = locate(c, s, path).await?;
+    let err = |_| ApiError::new(400, "read", "the file could not be read");
+    let mut bytes = vec![];
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(err)?;
+    if bytes.len() > limit {
+        return Err(ApiError::new(
+            413,
+            "too_large",
+            "the file is too large to view",
+        ));
+    }
+    Ok((bytes, mime))
+}
 fn render(mut v: Value, image: Option<&str>, bytes: &[u8]) -> Value {
     v["size"] = json!(bytes.len());
     if let Some(t) = image {
@@ -278,9 +374,16 @@ fn peer_request(v: &Value) -> std::io::Result<Value> {
         Err(e) => return Ok(json!({"error":e.code})),
     };
     let mut bytes = Vec::new();
-    crate::safe_file::open(&root, &relative)?
+    let Ok(file) = crate::safe_file::open(&root, &relative) else {
+        return Ok(json!({"error":"outside"}));
+    };
+    if file
         .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Ok(json!({"error":"outside"}));
+    }
     if bytes.len() as u64 > limit {
         return Ok(json!({"error":"too_large"}));
     }
