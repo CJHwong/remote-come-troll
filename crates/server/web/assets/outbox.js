@@ -66,6 +66,14 @@ const pictures = ({ images, text }) => images?.length || String(text || "").spli
 function echoes(entry, message) {
   if (message.requestId != null) return message.requestId === entry.requestId;
   if (entry.state === "sending") return false;
+  if (entry.command && !message.images?.length) {
+    const command = words(entry.text).replace(/^!\s*/, "");
+    if (message.kind === "shell") return typed(message).replace(/^!\s*/, "") === command;
+    // Codex wraps the command and its result in one user message.
+    if (words(message.text).includes(words(`<command> ${entry.text.replace(/^!\s+/, "")} </command>`))) {
+      return true;
+    }
+  }
   if (!entry.attached.length) return !message.images?.length && typed(message) === words(entry.text);
   if (pictures(message) !== entry.images.length) return false;
   if (entry.images.length && entry.state === "unsure") return false;

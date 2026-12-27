@@ -306,6 +306,23 @@
     </footer>
   </dialog>
 
+  <dialog id="run-dialog" aria-labelledby="run-title">
+    <header class="dialog-head">
+      <div>
+        <h2 id="run-title">Run this command?</h2>
+        <p class="dialog-note">It runs in the terminal of this session.</p>
+      </div>
+      <button type="button" class="icon-btn" id="run-close" aria-label="Close" autofocus>
+        <svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>
+      </button>
+    </header>
+    <pre class="dialog-body" id="run-command" tabindex="0" dir="auto"></pre>
+    <footer class="dialog-foot">
+      <button type="button" class="btn" id="run-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="run-confirm">Run command</button>
+    </footer>
+  </dialog>
+
   <dialog class="sheet" id="settings-dialog" aria-labelledby="settings-title">
     <h2 id="settings-title">Colors</h2>
     <div class="segments" id="theme-choices" role="group" aria-labelledby="settings-title">

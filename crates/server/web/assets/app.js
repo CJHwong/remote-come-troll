@@ -275,17 +275,34 @@ function namedLinkHtml(label, destination, picture = false) {
   return `${labelHtml} (<code>${escapeHtml(destination)}</code>)`;
 }
 
-function inlineMarkdown(text, inLabel = false) {
+// Claude Code, Codex and Pi run a prompt that starts with "! " as a shell command.
+const SHELL_COMMAND = /^!\s+\S/;
+
+function shellCommand(text) {
+  const trimmed = text.trim();
+  return SHELL_COMMAND.test(trimmed) ? trimmed : "";
+}
+
+function runCommandButton(code) {
+  return `<button type="button" class="run-command" data-command="${escapeHtml(code)}" aria-label="Run command: ${escapeHtml(code.replace(/^!\s+/, ""))}"><span class="run-icon" aria-hidden="true">▶</span><code>${escapeHtml(code)}</code></button>`;
+}
+
+function inlineMarkdown(text, inLabel = false, runCommands = false) {
   let html = "";
   let last = 0;
   for (const match of text.matchAll(INLINE_MARKDOWN)) {
     html += escapeHtml(text.slice(last, match.index));
     const [whole, code, bang, label, enclosed, bare, bold] = match;
     if (code !== undefined) {
-      const codeHtml = `<code>${escapeHtml(code)}</code>`;
-      html += !inLabel && isFilePath(code) ? fileButton(splitFilePath(code), codeHtml) : codeHtml;
+      const command = runCommands && !inLabel ? shellCommand(code) : "";
+      if (command) {
+        html += runCommandButton(command);
+      } else {
+        const codeHtml = `<code>${escapeHtml(code)}</code>`;
+        html += !inLabel && isFilePath(code) ? fileButton(splitFilePath(code), codeHtml) : codeHtml;
+      }
     } else if (bold !== undefined) {
-      html += `<strong>${inlineMarkdown(bold, inLabel)}</strong>`;
+      html += `<strong>${inlineMarkdown(bold, inLabel, runCommands)}</strong>`;
     } else if (!bang && !label) {
       html += escapeHtml(whole);
     } else {
@@ -309,7 +326,7 @@ function splitRow(line) {
     .map((cell) => cell.trim());
 }
 
-function tableHtml(lines, start) {
+function tableHtml(lines, start, runCommands = false) {
   const head = splitRow(lines[start]);
   let index = start + 2;
   const rows = [];
@@ -318,7 +335,7 @@ function tableHtml(lines, start) {
     index += 1;
   }
   const cells = (tag, row) =>
-    row.map((cell) => `<${tag}>${inlineMarkdown(cell)}</${tag}>`).join("");
+    row.map((cell) => `<${tag}>${inlineMarkdown(cell, false, runCommands)}</${tag}>`).join("");
   return {
     html: `<div class="table-wrap"><table class="data"><thead><tr>${cells("th", head)}</tr></thead><tbody>${rows
       .map((row) => `<tr>${cells("td", row)}</tr>`)
@@ -330,7 +347,7 @@ function tableHtml(lines, start) {
 /// Quotes inside quotes stop here, so a file of ">" cannot exhaust the stack.
 const MAX_QUOTE_DEPTH = 4;
 
-function proseHtml(text, quoted = 0) {
+function proseHtml(text, quoted = 0, runCommands = false) {
   if (!text || !text.trim()) return "";
   const lines = text.split("\n");
   const blocks = [];
@@ -339,7 +356,7 @@ function proseHtml(text, quoted = 0) {
 
   const flushParagraph = () => {
     if (!paragraph.length) return;
-    blocks.push(`<p>${inlineMarkdown(paragraph.join(" "))}</p>`);
+    blocks.push(`<p>${inlineMarkdown(paragraph.join(" "), false, runCommands)}</p>`);
     paragraph = [];
   };
   const flushList = () => {
@@ -347,7 +364,7 @@ function proseHtml(text, quoted = 0) {
     const items = list.items
       .map((item) => {
         const depth = item.depth > 1 ? ` class="depth-${item.depth}"` : "";
-        return `<li${depth}>${inlineMarkdown(item.text)}</li>`;
+        return `<li${depth}>${inlineMarkdown(item.text, false, runCommands)}</li>`;
       })
       .join("");
     blocks.push(`<${list.tag}>${items}</${list.tag}>`);
@@ -366,7 +383,7 @@ function proseHtml(text, quoted = 0) {
     }
     if (line.includes("|") && index + 1 < lines.length && isTableSeparator(lines[index + 1])) {
       flush();
-      const table = tableHtml(lines, index);
+      const table = tableHtml(lines, index, runCommands);
       blocks.push(table.html);
       index = table.next - 1;
       continue;
@@ -379,13 +396,13 @@ function proseHtml(text, quoted = 0) {
         index += 1;
       }
       index -= 1;
-      blocks.push(`<blockquote>${proseHtml(inside.join("\n"), quoted + 1)}</blockquote>`);
+      blocks.push(`<blockquote>${proseHtml(inside.join("\n"), quoted + 1, runCommands)}</blockquote>`);
       continue;
     }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       flush();
-      blocks.push(`<div class="md-h md-h${Math.min(3, heading[1].length)}">${inlineMarkdown(heading[2])}</div>`);
+      blocks.push(`<div class="md-h md-h${Math.min(3, heading[1].length)}">${inlineMarkdown(heading[2], false, runCommands)}</div>`);
       continue;
     }
     if (/^\s*(?:-{3,}|\*{3,})\s*$/.test(line)) {
@@ -429,11 +446,11 @@ function codeBlockHtml(language, source) {
   return `<div class="code-block"${attr}><div class="code-head"><span class="code-lang">${escapeHtml(language || "text")}</span><button type="button" class="code-copy">Copy</button></div><pre><code>${escapeHtml(source)}</code></pre></div>`;
 }
 
-function richTextHtml(text) {
+function richTextHtml(text, runCommands = false) {
   const parts = String(text ?? "").split(FENCE);
   let html = "";
   for (let index = 0; index < parts.length; index += 3) {
-    html += proseHtml(parts[index] || "");
+    html += proseHtml(parts[index] || "", 0, runCommands);
     if (index + 2 < parts.length) {
       const language = (parts[index + 1] || "").toLowerCase();
       html += codeBlockHtml(language, (parts[index + 2] || "").replace(/\n$/, ""));
@@ -564,6 +581,11 @@ const connectBody = $("#connect-body");
 const rotateDialog = $("#rotate-dialog");
 const rotateCancel = $("#rotate-cancel");
 const rotateConfirm = $("#rotate-confirm");
+const runDialog = $("#run-dialog");
+const runCommandEl = $("#run-command");
+const runClose = $("#run-close");
+const runCancel = $("#run-cancel");
+const runConfirm = $("#run-confirm");
 const filePanel = $("#file-panel");
 const fileBackdrop = $("#file-backdrop");
 const fileClose = $("#file-close");
@@ -781,7 +803,7 @@ function itemsHtml(messages) {
       pending.push(message);
     } else {
       flush();
-      parts.push(`<div class="message-text" data-seq="${escapeHtml(String(message.seq ?? ""))}">${richTextHtml(message.text || "")}</div>`);
+      parts.push(`<div class="message-text" data-seq="${escapeHtml(String(message.seq ?? ""))}">${richTextHtml(message.text || "", true)}</div>`);
     }
   }
   flush();
@@ -938,7 +960,7 @@ function appendItemsToBody(body, messages) {
     flush();
     body.insertAdjacentHTML(
       "beforeend",
-      `<div class="message-text" data-seq="${escapeHtml(String(message.seq ?? ""))}">${richTextHtml(message.text || "")}</div>`,
+      `<div class="message-text" data-seq="${escapeHtml(String(message.seq ?? ""))}">${richTextHtml(message.text || "", true)}</div>`,
     );
   }
   flush();
@@ -2528,15 +2550,15 @@ function newRequestId() {
   return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function sendMessage() {
-  const text = composerEl.value;
-  const session = state.selected;
-  const count = attachments.count();
-  if (hostOffline(session) || composerEl.disabled || (!text.trim() && !count)
-      || attachments.busy() || !sameSelection(session) || sendBtn.disabled) return;
-  const sessionId = session.id;
-  const draftKey = sessionKey(session.id, session.host);
-  // One id per Send click. The server remembers recent ids, so a replay of this request
+/** Sends one message to a session and tracks it until the conversation shows it. */
+async function deliverMessage(session, text, options = {}) {
+  const {
+    attached = [],
+    shown = text.trim(),
+    draftKey = sessionKey(session.id, session.host),
+    command = false,
+  } = options;
+  // One id per click. The server remembers recent ids, so a replay of this request
   // cannot paste twice. A new click is a new request.
   const requestId = newRequestId();
   const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId, requestId };
@@ -2545,20 +2567,15 @@ async function sendMessage() {
   ui.sending.add(draftKey);
   hideSendError();
   if (terminalView) terminalView.refusal = "";
-  const attached = attachments.take(draftKey);
   const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
-  const pastes = count - images.length;
-  const summary = pastes > 1 ? pastes + " text pastes" : pastes ? "Pasted text" : "";
-  const entry = outbox.post(draftKey, { requestId, text: text.trim(), shown: text.trim() || summary, images, attached, after: ui.after });
-  composerEl.value = "";
-  ui.drafts.delete(draftKey);
-  resizeComposer();
+  const entry = outbox.post(draftKey, { requestId, text: text.trim(), shown, images, attached, after: ui.after, command });
   ui.anchorUser = true;
   ui.scrollBottom = false;
   refreshOutbox();
   try {
+    const count = attached.length;
     const action = count ? "attachments" : "messages";
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/${action}`, {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}/${action}`, {
       method: "POST",
       signal: controller.signal,
       headers: count ? { "X-RC-Troll-Attachments": "1" } : { "Content-Type": "application/json" },
@@ -2595,7 +2612,53 @@ async function sendMessage() {
   }
 }
 
+async function sendMessage() {
+  const text = composerEl.value;
+  const session = state.selected;
+  const count = attachments.count();
+  if (hostOffline(session) || composerEl.disabled || (!text.trim() && !count)
+      || attachments.busy() || !sameSelection(session) || sendBtn.disabled) return;
+  const draftKey = sessionKey(session.id, session.host);
+  const attached = attachments.take(draftKey);
+  const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
+  const pastes = count - images.length;
+  const summary = pastes > 1 ? pastes + " text pastes" : pastes ? "Pasted text" : "";
+  composerEl.value = "";
+  ui.drafts.delete(draftKey);
+  resizeComposer();
+  await deliverMessage(session, text, { attached, shown: text.trim() || summary, draftKey });
+}
+
 /* Dialogs */
+
+let pendingRun = null;
+
+function openRunCommand(button) {
+  const session = state.selected;
+  const command = button.dataset.command || "";
+  if (!session || !command) return;
+  if (hostOffline(session)) {
+    toast(`${session.host} is offline. This session is read-only.`, "negative");
+    return;
+  }
+  if (terminalOffline) {
+    toast("The console is offline. Try again when the connection returns.", "negative");
+    return;
+  }
+  if (ui.sending.has(selectionKey())) return;
+  pendingRun = { session: { ...session }, command, key: selectionKey() };
+  runCommandEl.textContent = command;
+  runDialog.showModal();
+}
+
+function confirmRunCommand() {
+  const run = pendingRun;
+  pendingRun = null;
+  runDialog.close();
+  const session = state.selected;
+  if (!run || !session || selectionKey() !== run.key || !sameSelection(run.session)) return;
+  void deliverMessage(session, run.command, { command: true, shown: run.command });
+}
 
 function openDialog(name) {
   const dialog = dialogs[name];
@@ -4297,6 +4360,11 @@ function bind() {
       openMenu();
       return;
     }
+    const run = event.target.closest(".run-command");
+    if (run) {
+      openRunCommand(run);
+      return;
+    }
     const link = event.target.closest(".file-link");
     if (link) {
       openFile(link.dataset.path, Number(link.dataset.line) || 0, link);
@@ -4508,6 +4576,12 @@ function bind() {
   rotateConfirm.addEventListener("click", () => {
     closeDialog("rotate");
     connectAction("rotate", rotateConfirm);
+  });
+  runClose.addEventListener("click", () => runDialog.close());
+  runCancel.addEventListener("click", () => runDialog.close());
+  runConfirm.addEventListener("click", confirmRunCommand);
+  runDialog.addEventListener("close", () => {
+    pendingRun = null;
   });
   document.querySelectorAll("[data-close]").forEach((node) => {
     node.addEventListener("click", () => closeDialog(node.getAttribute("data-close")));
