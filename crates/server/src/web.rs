@@ -850,13 +850,13 @@ struct Sealed {
 }
 impl Sealed {
     /// `sandbox` without `allow-same-origin` makes the file a stranger to the console, also
-    /// when somebody opens its address directly. It gets its own styles and the pictures
-    /// inside it, and it may load nothing else.
+    /// when somebody opens its address directly. Local styles, pictures and fonts arrive
+    /// inside the page as data, and it may load nothing else.
     fn policy(self) -> &'static str {
         if self.scripts {
-            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
         } else {
-            "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+            "sandbox; default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; media-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
         }
     }
 }
@@ -879,10 +879,13 @@ async fn file_page(
         .as_str()
         .filter(|_| files::is_page(&file))
         .ok_or_else(|| ApiError::new(415, "kind", "only an HTML file has a page preview"))?;
-    let mut page = Html(text.to_owned()).into_response();
-    page.extensions_mut().insert(Sealed {
-        scripts: q.get("scripts").is_some_and(|value| value == "1"),
-    });
+    let scripts = q.get("scripts").is_some_and(|value| value == "1");
+    let file_path = file["path"].as_str().unwrap_or(path);
+    let page =
+        crate::html_preview::inline_local(&runtime.config, &session, file_path, text, scripts)
+            .await;
+    let mut page = Html(page).into_response();
+    page.extensions_mut().insert(Sealed { scripts });
     Ok(page)
 }
 

@@ -332,8 +332,14 @@ answers with a policy of its own:
 - `sandbox` without `allow-same-origin` gives the file an origin of its own, also when its
   address opens outside the frame. It has no cookie and no access to the console, and the
   request policy refuses its calls.
-- `default-src 'none'` stops every load. Only styles, pictures and fonts inside the file
-  work. The policy of the console page stops the frame from going to another site.
+- `default-src 'none'` stops every load. Before delivery, the server copies local
+  stylesheets, pictures, fonts and media that the page references into the page as inline
+  styles and `data:` URLs. It reads them inside the session folder: stylesheets use
+  `max_file_bytes`, and pictures, fonts and media use `max_image_bytes`. It also stops after
+  256 asset attempts on this computer, or 16 over a remote connection, and a fixed output
+  budget. An unresolved reference stays as written and the policy refuses it. External
+  resources stay blocked, and the policy of the console page stops the frame from loading
+  from another site.
 - Scripts run only after the owner chooses **Run scripts**, and only for that file.
 
 Android gives the `PhoneBridge` channel to every frame. The phone app hands the console

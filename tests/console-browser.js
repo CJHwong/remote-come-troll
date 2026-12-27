@@ -1013,6 +1013,19 @@ async (page) => {
     await said.waitFor();
     expect((await said.innerText()) === "scripts are off", `a script ran: ${await said.innerText()}`);
     expect((await page.locator("h1").evaluate((node) => getComputedStyle(node).color)) === "rgb(1, 2, 3)", "the page lost its styles");
+    expect((await page.locator("#linked").evaluate((node) => getComputedStyle(node).color)) === "rgb(4, 5, 6)", "a linked stylesheet did not load");
+    expect((await page.locator("#more").evaluate((node) => getComputedStyle(node).color)) === "rgb(7, 8, 9)", "an imported stylesheet did not load");
+    const background = await page.locator("#bg").evaluate((node) => getComputedStyle(node).backgroundImage);
+    expect(background.startsWith('url("data:image/svg+xml;base64,'), `a stylesheet picture did not load: ${background}`);
+    const inlineBackground = await page.locator("#inline-bg").evaluate((node) => getComputedStyle(node).backgroundImage);
+    expect(inlineBackground.startsWith('url("data:image/svg+xml;base64,'), `an inline style picture did not load: ${inlineBackground}`);
+    const local = page.locator("#local-pic");
+    const width = await local.evaluate(async (img) => {
+      if (!img.complete) await new Promise((resolve) => img.addEventListener("load", resolve, { once: true }));
+      return img.naturalWidth;
+    });
+    expect(width === 40, `a local picture did not load: ${width}`);
+    expect((await local.getAttribute("src")).startsWith("data:image/svg+xml;base64,"), "the local picture is not inlined");
     await tab.locator("#file-scripts").click();
     await said.getByText("end").waitFor();
     const told = await said.innerText();

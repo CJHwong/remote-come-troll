@@ -112,8 +112,13 @@ SESSIONS = {
 
 
 # An HTML file that tries everything a file must not do, and says how far it came.
-HOSTILE = """<!doctype html><title>Report</title><style>h1 { color: rgb(1, 2, 3) }</style>
+HOSTILE = """<!doctype html><title>Report</title><link rel="stylesheet" href="report.css"><style>h1 { color: rgb(1, 2, 3) }</style>
 <h1>Report</h1><p id="said">scripts are off</p>
+<p id="linked">Linked style</p>
+<p id="more">Imported style</p>
+<div id="bg">Picture back</div>
+<div id="inline-bg" style="background-image: url('pic.svg')">Inline back</div>
+<img id="local-pic" src="pic.svg" alt="Local picture">
 <a id="out" href="https://example.invalid/click">out</a>
 <img src="https://example.invalid/pixel.png">
 <script>
@@ -154,6 +159,8 @@ FILES = {
     "docs/notes.md": NOTES,
     "docs/other.md": "# Other\n",
     "docs/pic.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="18"/></svg>',
+    "docs/report.css": '@import "report-more.css";\n#linked { color: rgb(4, 5, 6); }\n#bg { width: 10px; height: 10px; background-image: url("pic.svg"); }\n',
+    "docs/report-more.css": "#more { color: rgb(7, 8, 9); }\n",
     "docs/report.html": HOSTILE,
     "models.py": "accounts = 1\n",
 }
