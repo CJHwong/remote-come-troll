@@ -42,6 +42,7 @@ pub struct Event {
     cwd: Option<String>,
     title: Option<String>,
     tool: Option<String>,
+    questions: Option<u32>,
     source: Option<String>,
     message: Option<String>,
     tmux: Option<String>,
@@ -215,9 +216,13 @@ impl Session {
             | "StopFailure" | "Interrupt" | "SessionEnd" | "RunEnd" => self.blocking.clear(),
             _ => {}
         }
-        let question =
-            self.questions
-                .update(&self.agent, &e.event, e.tool.as_deref(), e.turn.as_deref());
+        let question = self.questions.update(
+            &self.agent,
+            &e.event,
+            e.tool.as_deref(),
+            e.turn.as_deref(),
+            e.questions.unwrap_or(1),
+        );
         if self.questions.pending() && self.blocking.is_empty() {
             self.blocking = "Waiting for your answer".into();
         }

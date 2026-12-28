@@ -25,6 +25,7 @@ struct Payload {
     model: Option<String>,
     session_title: Option<Value>,
     tool_name: Option<String>,
+    tool_input: Option<Value>,
     duration_ms: Option<serde_json::Number>,
     last_assistant_message: Option<String>,
     notification_type: Option<String>,
@@ -287,6 +288,25 @@ fn profile_metadata(
     (configured.map(|_| root), transcript)
 }
 
+fn count_questions(input: &Value) -> Option<u32> {
+    let count = input.get("questions")?.as_array()?.len();
+    (count > 0).then(|| u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// Keep the number of queued questions, never their text or choices.
+fn queued_questions(tool: Option<&str>, input: Option<&Value>) -> Option<u32> {
+    if tool != Some("request_user_input_async") {
+        return None;
+    }
+    match input? {
+        Value::String(text) => serde_json::from_str::<Value>(text)
+            .ok()
+            .as_ref()
+            .and_then(count_questions),
+        value => count_questions(value),
+    }
+}
+
 fn hook_record(agent: &str, payload: Payload, ts: i64, pid: i32) -> Option<Value> {
     let event = payload.hook_event_name.as_deref().unwrap_or("unknown");
     if payload.agent_id.is_some() && !matches!(event, "SubagentStart" | "SubagentStop") {
@@ -312,6 +332,7 @@ fn hook_record(agent: &str, payload: Payload, ts: i64, pid: i32) -> Option<Value
         }
         (!socket.is_empty()).then(|| socket.to_owned())
     });
+    let questions = queued_questions(payload.tool_name.as_deref(), payload.tool_input.as_ref());
     let mut record = json!({
         "v":1,"ts":ts,"agent":agent,"agent_pid":pid,"agent_start":start,"term":variable("TERM_PROGRAM"),
         "tmux":variable("TMUX_PANE"),"tmux_socket":tmux_socket,"tty":tty,"event":event,
@@ -319,6 +340,9 @@ fn hook_record(agent: &str, payload: Payload, ts: i64, pid: i32) -> Option<Value
         "turn":payload.prompt_id.or(payload.turn_id),"model":payload.model,"title":title,"tool":payload.tool_name,
         "dur_ms":payload.duration_ms,"message":payload.last_assistant_message.as_deref().map(|v|one_line(v,120))
     });
+    if let Some(count) = questions {
+        record["questions"] = json!(count);
+    }
     let (root, transcript) = profile_metadata(agent, session, payload.transcript_path.as_deref());
     if let Some(root) = root {
         record["agent_home"] = json!(root);
@@ -453,6 +477,33 @@ mod tests {
         let child = hook_record("claude", data, 101, 1).unwrap();
         assert_eq!(child["agent_id"], "child");
         assert!(child.get("notification_type").is_none());
+    }
+
+    #[test]
+    fn a_codex_question_count_keeps_only_the_number() {
+        let data = json!({
+            "hook_event_name": "PreToolUse", "tool_name": "request_user_input_async",
+            "tool_input": {"questions": [
+                {"title": "secret color", "options": []},
+                {"title": "secret food", "options": []}
+            ]}
+        });
+        let record = hook_record("codex", serde_json::from_value(data).unwrap(), 100, 45).unwrap();
+        assert_eq!(record["questions"], 2);
+        assert!(record.get("tool_input").is_none());
+        assert!(!record.to_string().contains("secret"));
+        let data = json!({
+            "hook_event_name": "PreToolUse", "tool_name": "request_user_input_async",
+            "tool_input": "{\"questions\": [{}, {}]}"
+        });
+        let record = hook_record("codex", serde_json::from_value(data).unwrap(), 100, 45).unwrap();
+        assert_eq!(record["questions"], 2);
+        let data = json!({
+            "hook_event_name": "PreToolUse", "tool_name": "request_user_input_async",
+            "tool_input": {"questions": "secret"}
+        });
+        let record = hook_record("codex", serde_json::from_value(data).unwrap(), 100, 45).unwrap();
+        assert!(record.get("questions").is_none());
     }
 
     #[test]

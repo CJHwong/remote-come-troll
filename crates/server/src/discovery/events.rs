@@ -303,6 +303,25 @@ mod tests {
     }
 
     #[test]
+    fn codex_call_with_two_questions_needs_two_replies() {
+        let mut s = Events::default();
+        let question =
+            json!({"tool":"request_user_input_async","turn":"one","agent_pid":22,"questions":2});
+        put(&mut s, 10, "PreToolUse", 10., question);
+        assert_eq!(s.latest["s"].state(10., None), "waiting");
+        put(&mut s, 20, "UserPromptSubmit", 20., json!({"turn":"one"}));
+        assert_eq!(
+            s.latest["s"].state(21., None),
+            "waiting",
+            "the first answer must keep the second question open"
+        );
+        assert_eq!(s.latest["s"].session.detail(21), "Waiting for your answer");
+        put(&mut s, 30, "UserPromptSubmit", 30., json!({"turn":"one"}));
+        assert!(!s.latest["s"].needs_input());
+        assert_eq!(s.latest["s"].state(31., None), "working");
+    }
+
+    #[test]
     fn receipt_covers_only_the_ask_it_named_even_in_one_second() {
         let mut s = Events::default();
         put(

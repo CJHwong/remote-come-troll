@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A Codex queued question call with several questions stays open until each question gets an
+  answer.
+
 ## [0.14.1] - 2026-12-28
 
 ### Changed
