@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-28
+
 ### Changed
 
 - The question terminal keys use the same grouped key buttons as the terminal panel.
