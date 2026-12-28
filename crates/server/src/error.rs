@@ -21,6 +21,10 @@ impl ApiError {
             detail: String::new(),
         }
     }
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
+    }
 }
 impl From<Failure> for ApiError {
     fn from(failure: Failure) -> Self {

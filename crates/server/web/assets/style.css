@@ -1127,6 +1127,10 @@ body::-webkit-scrollbar,
   margin-right: calc(-1 * var(--icon-inset));
 }
 
+.side-foot .side-new-session {
+  display: none;
+}
+
 .side-foot span {
   display: inline-flex;
   align-items: center;
@@ -3121,7 +3125,9 @@ a:active {
 #image-dialog.zoomed .plus { display: none; }
 
 #paste-dialog,
-#run-dialog {
+#run-dialog,
+#new-session-dialog,
+#folder-dialog {
   width: min(680px, 94vw);
   max-height: min(80dvh, 780px);
   padding: 0;
@@ -3131,10 +3137,137 @@ a:active {
   border-radius: 14px;
   box-shadow: var(--shadow);
 }
+#new-session-dialog,
+#folder-dialog { width: min(460px, 94vw); }
 #paste-dialog[open],
-#run-dialog[open] { display: flex; flex-direction: column; }
+#run-dialog[open],
+#new-session-dialog[open],
+#folder-dialog[open] { display: flex; flex-direction: column; }
 #paste-dialog::backdrop,
-#run-dialog::backdrop { background: rgb(10 18 14 / 40%); }
+#run-dialog::backdrop,
+#new-session-dialog::backdrop,
+#folder-dialog::backdrop { background: rgb(10 18 14 / 40%); }
+.new-session-body { display: flex; flex-direction: column; gap: 6px; }
+.new-session-body > label {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.new-session-body > label:first-child { margin-top: 0; }
+.new-session-body select,
+.new-session-body input[type="text"],
+.new-session-body textarea {
+  width: 100%;
+  min-height: 38px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 14px;
+}
+.new-session-body textarea { min-height: 58px; resize: vertical; line-height: 1.4; }
+.new-session-body select:focus-visible,
+.new-session-body input[type="text"]:focus-visible,
+.new-session-body textarea:focus-visible,
+.new-session-body input[type="checkbox"]:focus-visible {
+  outline: 3px solid var(--accent-line);
+  outline-offset: 2px;
+}
+.new-session-body .new-session-trust {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 14px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.new-session-trust input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.new-session-body .dialog-note { margin: 2px 0 0; }
+.new-session-error {
+  margin: 8px 0 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+  color: var(--danger);
+  padding: 8px 10px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.new-session-folder-row { display: flex; align-items: stretch; gap: 8px; }
+.new-session-body .new-session-folder-row input[type="text"] { flex: 1; width: auto; min-width: 0; }
+.folder-browse-btn { flex: none; min-height: 38px; padding: 6px 12px; font-size: 14px; }
+.folder-dialog-body { display: flex; flex-direction: column; gap: 10px; }
+.folder-picker-head { display: flex; align-items: center; gap: 8px; }
+.folder-up-btn { flex: none; min-height: 34px; padding: 4px 10px; font-size: 13px; }
+.folder-path {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(40dvh, 300px);
+  padding: 4px 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.folder-list:empty { display: none; }
+.folder-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+.folder-item::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 2px;
+  border-top: 1.6px solid var(--muted);
+  border-right: 1.6px solid var(--muted);
+  transform: rotate(45deg);
+}
+@media (hover: hover) {
+  .folder-browse-btn:hover:not(:disabled),
+  .folder-up-btn:hover:not(:disabled),
+  #folder-dialog .btn:not(.btn-primary):hover:not(:disabled) { background: var(--surface-2); border-color: var(--line-strong); }
+  .folder-item:hover { background: var(--surface-2); }
+}
+.folder-browse-btn:focus-visible,
+.folder-up-btn:focus-visible,
+.folder-item:focus-visible,
+#folder-dialog .btn:focus-visible { outline: 3px solid var(--accent-line); outline-offset: 2px; }
+.folder-name { min-width: 0; overflow-wrap: anywhere; }
+.folder-status { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.folder-status.negative { color: var(--danger); }
+#new-session-dialog .dialog-foot,
+#folder-dialog .dialog-foot { justify-content: space-between; }
+#new-session-dialog .btn,
+#folder-dialog .btn { min-height: 36px; font-size: 14.5px; }
 #paste-content,
 #run-command {
   margin: 0;
@@ -3148,6 +3281,24 @@ a:active {
 #run-dialog .dialog-foot { justify-content: space-between; }
 #paste-dialog .btn,
 #run-dialog .btn { min-height: 36px; font-size: 14.5px; }
+@media (pointer: coarse), (max-width: 599px) {
+  .new-session-body select,
+  .new-session-body input[type="text"],
+  .new-session-body textarea { min-height: 44px; font-size: 16px; }
+  .new-session-body textarea { min-height: 72px; }
+  .new-session-body .new-session-trust { min-height: 44px; margin-top: 10px; }
+  .new-session-trust input { width: 22px; height: 22px; }
+  #new-session-dialog .btn,
+  #run-dialog .btn,
+  #folder-dialog .btn { min-height: 44px; font-size: 15px; }
+  #new-session-dialog .dialog-head .icon-btn,
+  #run-dialog .dialog-head .icon-btn,
+  #folder-dialog .dialog-head .icon-btn { width: 44px; height: 44px; }
+  .folder-browse-btn { min-height: 44px; padding-inline: 14px; font-size: 15px; }
+  .folder-up-btn { min-height: 44px; font-size: 15px; }
+  .folder-item { min-height: 44px; font-size: 16px; }
+  .folder-picker-head { min-height: 44px; }
+}
 .composer.over { background: var(--accent-soft); }
 .composer.over,
 .composer:focus-within {
@@ -3352,6 +3503,10 @@ a:active {
 
   .side-foot .settings-btn {
     --icon-inset: 10px;
+    display: inline-grid;
+  }
+
+  .side-foot .side-new-session {
     display: inline-grid;
   }
 

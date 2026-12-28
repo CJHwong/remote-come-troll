@@ -38,6 +38,9 @@
           <img class="brand-icon" src="/static/app-icon.svg" alt="" width="30" height="30">
           <span class="brand-name">Remote Come Troll</span>
           <div class="brand-actions">
+            <button class="icon-btn" id="new-session-btn" type="button" aria-label="New session" title="New session" hidden>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+            </button>
             <button class="icon-btn" id="connect-btn" type="button" aria-label="Connect" title="Connect">
               <svg viewBox="0 0 20 20"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h2v2h-2zM15 15h2v2h-2z"/></svg>
             </button>
@@ -63,6 +66,10 @@
           <!-- The phone app fills this slot with a connection button that
                opens its native connection sheet. The browser leaves it empty. -->
           <span id="phone-connection-slot"></span>
+          <!-- The phone layout hides the header actions, so the owner starts a session here. -->
+          <button class="icon-btn side-new-session" id="new-session-mobile-btn" type="button" aria-label="New session" title="New session" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+          </button>
           <!-- A phone has no room for this in the header, and the thumb is here. -->
           <button class="icon-btn settings-btn" type="button" aria-label="Settings" title="Settings">
             <svg><use href="#i-settings"/></svg>
@@ -320,6 +327,69 @@
     <footer class="dialog-foot">
       <button type="button" class="btn" id="run-cancel">Cancel</button>
       <button type="button" class="btn btn-primary" id="run-confirm">Run command</button>
+    </footer>
+  </dialog>
+
+  <dialog id="new-session-dialog" aria-labelledby="new-session-title">
+    <header class="dialog-head">
+      <div>
+        <h2 id="new-session-title">Start a new session</h2>
+        <p class="dialog-note">It runs in a new tmux session on the selected machine.</p>
+      </div>
+      <button type="button" class="icon-btn" id="new-session-close" aria-label="Close new session">
+        <svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>
+      </button>
+    </header>
+    <div class="dialog-body new-session-body">
+      <label for="new-session-host">Machine</label>
+      <select id="new-session-host"></select>
+      <label for="new-session-runtime">Agent</label>
+      <select id="new-session-runtime">
+        <option value="claude">Claude Code</option>
+        <option value="codex">Codex</option>
+        <option value="pi">Pi</option>
+      </select>
+      <label for="new-session-folder">Folder</label>
+      <div class="new-session-folder-row">
+        <input id="new-session-folder" type="text" autocomplete="off" spellcheck="false" placeholder="/absolute/path">
+        <button class="btn folder-browse-btn" id="new-session-browse" type="button" aria-expanded="false" aria-controls="folder-dialog">Browse</button>
+      </div>
+      <label for="new-session-prompt">First message</label>
+      <textarea id="new-session-prompt" rows="2" placeholder="Optional for Claude Code and Pi. Codex needs one."></textarea>
+      <label class="new-session-trust">
+        <input id="new-session-trust" type="checkbox">
+        <span>Trust this folder and start</span>
+      </label>
+      <p class="dialog-note">Claude Code accepts its folder trust prompt. Codex runs its enabled hooks without review for this session. Project settings and hooks can run.</p>
+      <p class="new-session-error" id="new-session-error" role="alert" hidden></p>
+    </div>
+    <footer class="dialog-foot">
+      <button type="button" class="btn" id="new-session-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="new-session-submit">Start session</button>
+    </footer>
+  </dialog>
+
+  <dialog id="folder-dialog" aria-labelledby="folder-title">
+    <header class="dialog-head">
+      <div>
+        <h2 id="folder-title">Choose a folder</h2>
+        <p class="dialog-note" id="folder-machine"></p>
+      </div>
+      <button type="button" class="icon-btn" id="folder-close" aria-label="Close folder picker">
+        <svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>
+      </button>
+    </header>
+    <div class="dialog-body folder-dialog-body">
+      <div class="folder-picker-head">
+        <button class="btn folder-up-btn" id="folder-up" type="button" disabled>Up</button>
+        <p class="folder-path" id="folder-path" aria-live="polite"></p>
+      </div>
+      <div class="folder-list" id="folder-list" role="group" aria-label="Subfolders"></div>
+      <p class="folder-status" id="folder-status" role="status" hidden></p>
+    </div>
+    <footer class="dialog-foot">
+      <button type="button" class="btn" id="folder-back">Cancel</button>
+      <button type="button" class="btn btn-primary" id="folder-choose" disabled>Choose this folder</button>
     </footer>
   </dialog>
 

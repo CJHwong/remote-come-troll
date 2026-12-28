@@ -50,6 +50,7 @@ const state = {
   discoveryError: "",
   remoteErrors: {},
   remoteLoading: [],
+  hosts: [],
   connect: null,
 };
 
@@ -117,6 +118,11 @@ const ui = {
   loadingStartedAt: 0,
   sending: new Set(),
   confirmed: false,
+  folderOpen: false,
+  folderRequest: 0,
+  folderPath: "",
+  folderParent: null,
+  newSessionRequest: 0,
 };
 
 const storage = {
@@ -565,6 +571,7 @@ if (phoneView) {
 // The same rule as the drawer in style.css.
 const drawerLayout = window.matchMedia("(max-width: 599px), (pointer: coarse) and (max-device-height: 500px)");
 const phoneLayout = window.matchMedia("(max-width: 599px)");
+const compactDialog = window.matchMedia("(pointer: coarse), (max-width: 599px), (max-height: 520px)");
 const backdrop = $("#backdrop");
 const screenDialog = $("#screen-dialog");
 const screenText = $("#screen-text");
@@ -586,6 +593,28 @@ const runCommandEl = $("#run-command");
 const runClose = $("#run-close");
 const runCancel = $("#run-cancel");
 const runConfirm = $("#run-confirm");
+const newSessionBtn = $("#new-session-btn");
+const newSessionMobileBtn = $("#new-session-mobile-btn");
+const newSessionDialog = $("#new-session-dialog");
+const newSessionClose = $("#new-session-close");
+const newSessionCancel = $("#new-session-cancel");
+const newSessionSubmit = $("#new-session-submit");
+const newSessionHost = $("#new-session-host");
+const newSessionRuntime = $("#new-session-runtime");
+const newSessionFolder = $("#new-session-folder");
+const newSessionBrowse = $("#new-session-browse");
+const newSessionPrompt = $("#new-session-prompt");
+const newSessionTrust = $("#new-session-trust");
+const newSessionErrorEl = $("#new-session-error");
+const folderDialog = $("#folder-dialog");
+const folderClose = $("#folder-close");
+const folderMachine = $("#folder-machine");
+const folderPathEl = $("#folder-path");
+const folderUp = $("#folder-up");
+const folderList = $("#folder-list");
+const folderStatusEl = $("#folder-status");
+const folderBack = $("#folder-back");
+const folderChoose = $("#folder-choose");
 const filePanel = $("#file-panel");
 const fileBackdrop = $("#file-backdrop");
 const fileClose = $("#file-close");
@@ -2114,6 +2143,7 @@ function apply(data) {
   }
   state.discoveryError = data.discoveryError || "";
   state.remoteErrors = data.remoteErrors || {};
+  state.hosts = Array.isArray(data.hosts) ? data.hosts : [];
   if (panelRoute && hostOffline(state.sessions.find((s) => sameSelection(s)))) closePanel(false);
   if (terminalView) verifyTerminalTarget(terminalView);
   state.remoteLoading = Array.isArray(data.remoteLoading) ? data.remoteLoading : [];
@@ -2682,6 +2712,199 @@ function closeDialog(name) {
     ui.connectTimer = null;
   }
   if (name === "rotate") ui.rotateOpen = false;
+}
+
+function newSessionHosts() {
+  const hosts = new Set([...(state.hosts || []), ...Object.keys(state.remoteErrors || {}), ...(state.remoteLoading || [])]);
+  for (const session of state.sessions || []) hosts.add(groupOf(session));
+  return ["Local", ...[...hosts].filter((host) => host && host !== "Local").sort((a, b) => a.localeCompare(b))];
+}
+
+function showNewSessionError(message) {
+  newSessionErrorEl.textContent = message || "";
+  newSessionErrorEl.hidden = !message;
+}
+
+function setFolderStatus(message, negative = false) {
+  folderStatusEl.textContent = message || "";
+  folderStatusEl.hidden = !message;
+  folderStatusEl.classList.toggle("negative", Boolean(message) && negative);
+}
+
+function resetFolderPicker() {
+  ui.folderRequest += 1;
+  ui.folderOpen = false;
+  ui.folderPath = "";
+  ui.folderParent = null;
+  folderUp.disabled = true;
+  folderChoose.disabled = true;
+  folderList.replaceChildren();
+  folderPathEl.textContent = "";
+  newSessionBrowse.setAttribute("aria-expanded", "false");
+  setFolderStatus("");
+}
+
+function closeFolderPicker() {
+  if (folderDialog.open) folderDialog.close();
+  else resetFolderPicker();
+}
+
+function showFolderError(message) {
+  folderList.replaceChildren();
+  folderUp.disabled = true;
+  folderChoose.disabled = true;
+  setFolderStatus(message, true);
+}
+
+function focusFolderEntry() {
+  const target = folderList.querySelector(".folder-item")
+    || (folderUp.disabled ? null : folderUp)
+    || (folderChoose.disabled ? null : folderChoose)
+    || folderBack;
+  target?.focus({ preventScroll: true });
+}
+
+async function loadFolders(host, path, allowFallback = true, restoreFocus = false) {
+  const request = ++ui.folderRequest;
+  ui.folderOpen = true;
+  if (!folderDialog.open) folderDialog.showModal();
+  folderMachine.textContent = host === "Local" ? "On this Mac" : `On ${host}`;
+  newSessionBrowse.setAttribute("aria-expanded", "true");
+  folderList.replaceChildren();
+  folderUp.disabled = true;
+  folderChoose.disabled = true;
+  folderPathEl.textContent = path || "Home folder";
+  setFolderStatus("Reading folders");
+  try {
+    const params = new URLSearchParams({ host });
+    if (path) params.set("path", path);
+    const response = await fetch(`/api/folders?${params}`, { cache: "no-store" });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok && allowFallback && path && data.code === "cwd") {
+      if (request !== ui.folderRequest) return;
+      await loadFolders(host, "", false, restoreFocus);
+      return;
+    }
+    if (!response.ok) {
+      if (request !== ui.folderRequest) return;
+      showFolderError(data.error || `Could not read folders (${response.status}).`);
+      if (restoreFocus) focusFolderEntry();
+      return;
+    }
+    if (request !== ui.folderRequest) return;
+    ui.folderPath = typeof data.path === "string" ? data.path : "";
+    ui.folderParent = typeof data.parent === "string" && data.parent ? data.parent : null;
+    folderPathEl.textContent = ui.folderPath;
+    folderUp.disabled = !ui.folderParent;
+    folderChoose.disabled = !ui.folderPath;
+    const folders = Array.isArray(data.folders)
+      ? data.folders.filter((folder) => folder && typeof folder.name === "string" && typeof folder.path === "string")
+      : [];
+    folderList.replaceChildren(...folders.map((folder) => {
+      const button = el("button", "folder-item");
+      button.type = "button";
+      button.append(el("span", "folder-name", folder.name));
+      button.addEventListener("click", () => void loadFolders(host, folder.path, false, true));
+      return button;
+    }));
+    if (!folders.length) setFolderStatus("No subfolders. Choose this folder or go up.");
+    else if (data.truncated) setFolderStatus(`Showing the first ${folders.length} folders. Type the path to open another folder.`);
+    else setFolderStatus("");
+    if (restoreFocus) focusFolderEntry();
+  } catch (error) {
+    if (request !== ui.folderRequest) return;
+    showFolderError(error?.message || "The server did not answer. Try again.");
+    if (restoreFocus) focusFolderEntry();
+  }
+}
+
+function openFolderPicker() {
+  if (folderDialog.open) return;
+  void loadFolders(newSessionHost.value, newSessionFolder.value.trim(), true);
+}
+
+function chooseFolder() {
+  if (!ui.folderPath) return;
+  newSessionFolder.value = ui.folderPath;
+  newSessionTrust.checked = false;
+  showNewSessionError("");
+  closeFolderPicker();
+}
+
+function openNewSession() {
+  if (state.role !== "owner") return;
+  ui.newSessionRequest += 1;
+  const selected = state.selected;
+  const hosts = newSessionHosts();
+  newSessionHost.replaceChildren(...hosts.map((host) => {
+    const option = el("option", "", host);
+    option.value = host;
+    return option;
+  }));
+  newSessionHost.value = selected?.host && hosts.includes(selected.host) ? selected.host : "Local";
+  newSessionRuntime.value = ["claude", "codex", "pi"].includes(selected?.runtime) ? selected.runtime : "claude";
+  newSessionFolder.value = selected?.host === newSessionHost.value && selected?.cwd ? selected.cwd : "";
+  newSessionPrompt.value = "";
+  newSessionTrust.checked = false;
+  showNewSessionError("");
+  if (folderDialog.open) folderDialog.close();
+  resetFolderPicker();
+  newSessionSubmit.disabled = false;
+  newSessionSubmit.textContent = "Start session";
+  newSessionDialog.showModal();
+  if (compactDialog.matches) newSessionClose.focus({ preventScroll: true });
+  else newSessionFolder.focus();
+}
+
+async function submitNewSession() {
+  if (newSessionSubmit.disabled) return;
+  const host = newSessionHost.value;
+  const runtime = newSessionRuntime.value;
+  const cwd = newSessionFolder.value.trim();
+  if (!cwd) {
+    showNewSessionError("Enter the absolute path of a folder.");
+    if (!compactDialog.matches) newSessionFolder.focus();
+    return;
+  }
+  if (ui.folderOpen) closeFolderPicker();
+  const request = ui.newSessionRequest;
+  newSessionSubmit.disabled = true;
+  newSessionSubmit.textContent = "Starting";
+  showNewSessionError("");
+  try {
+    const response = await fetch("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host, runtime, cwd, trust: newSessionTrust.checked, prompt: newSessionPrompt.value }),
+    });
+    if (request !== ui.newSessionRequest || !newSessionDialog.open) return;
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const message = data.error || `Could not start the session (HTTP ${response.status}).`;
+      showNewSessionError(data.code === "needs_trust" ? `${message} Tick Trust this folder and start, then try again.` : message);
+      if (data.code === "needs_trust") newSessionTrust.focus();
+      return;
+    }
+    const row = data.session;
+    newSessionDialog.close();
+    if (row?.id) {
+      try {
+        apply(await fetchState());
+      } catch {
+        /* the selection opens when the next state arrives */
+      }
+      selectSession(row.id, row.host || host);
+      toast(`${agentName(runtime)} session started.`);
+    }
+  } catch (error) {
+    if (request !== ui.newSessionRequest || !newSessionDialog.open) return;
+    showNewSessionError(error.message || "The server did not answer. Try again.");
+  } finally {
+    if (request === ui.newSessionRequest) {
+      newSessionSubmit.disabled = false;
+      newSessionSubmit.textContent = "Start session";
+    }
+  }
 }
 
 const panelTabs = [...filePanel.querySelectorAll("[role=tab]")];
@@ -4583,6 +4806,50 @@ function bind() {
   runDialog.addEventListener("close", () => {
     pendingRun = null;
   });
+  newSessionBtn.addEventListener("click", openNewSession);
+  newSessionMobileBtn.addEventListener("click", openNewSession);
+  newSessionClose.addEventListener("click", () => newSessionDialog.close());
+  newSessionCancel.addEventListener("click", () => newSessionDialog.close());
+  newSessionSubmit.addEventListener("click", () => void submitNewSession());
+  newSessionBrowse.addEventListener("click", openFolderPicker);
+  folderClose.addEventListener("click", () => folderDialog.close());
+  folderUp.addEventListener("click", () => {
+    if (ui.folderOpen && ui.folderParent) void loadFolders(newSessionHost.value, ui.folderParent, false, true);
+  });
+  folderBack.addEventListener("click", () => folderDialog.close());
+  folderChoose.addEventListener("click", chooseFolder);
+  folderDialog.addEventListener("close", () => resetFolderPicker());
+  newSessionFolder.addEventListener("input", () => {
+    newSessionTrust.checked = false;
+  });
+  newSessionRuntime.addEventListener("change", () => {
+    newSessionTrust.checked = false;
+  });
+  newSessionFolder.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    void submitNewSession();
+  });
+  newSessionHost.addEventListener("change", () => {
+    closeFolderPicker();
+    newSessionTrust.checked = false;
+    newSessionFolder.value = "";
+    showNewSessionError("");
+  });
+  newSessionDialog.addEventListener("cancel", (event) => {
+    if (folderDialog.open) {
+      event.preventDefault();
+      folderDialog.close();
+    }
+  });
+  newSessionDialog.addEventListener("close", () => {
+    ui.newSessionRequest += 1;
+    if (folderDialog.open) folderDialog.close();
+    resetFolderPicker();
+    newSessionSubmit.disabled = false;
+    newSessionSubmit.textContent = "Start session";
+    showNewSessionError("");
+  });
   document.querySelectorAll("[data-close]").forEach((node) => {
     node.addEventListener("click", () => closeDialog(node.getAttribute("data-close")));
   });
@@ -4691,6 +4958,8 @@ async function boot() {
       connect.disabled = true;
     }
   }
+  newSessionBtn.hidden = state.role !== "owner" || phoneView;
+  newSessionMobileBtn.hidden = state.role !== "owner" || phoneView;
   applyTheme();
   bind();
   startCushions();

@@ -951,6 +951,8 @@ pub fn router(a: Shared) -> Router {
         .route("/api/shaman", get(crate::shaman::status).post(crate::shaman::change))
         .route("/api/usage", get(usage))
         .route("/api/usage/refresh", post(usage_refresh))
+        .route("/api/sessions", post(crate::start::start))
+        .route("/api/folders", get(crate::folders::list))
         .route(
             "/api/sessions/{id}/{*action}",
             get(session_get).post(session_post),

@@ -8,7 +8,7 @@ boundaries, the credentials, and the limits the code enforces.
 
 | Identity | What it can do | How it is proved |
 | --- | --- | --- |
-| Desktop owner | Read and type in every session, start and stop remote access, pair and revoke phones | The owner token in a 0600 file in the private state directory |
+| Desktop owner | Read and type in every session, start a new session, start and stop remote access, pair and revoke phones | The owner token in a 0600 file in the private state directory |
 | Enrolled phone | Read and type in every session | A device token issued at pairing, stored in the phone's secure storage |
 | Agent on this Mac | List the sessions, send them messages and read the replies. Only while the owner has messages between agents turned on | The agent token in a 0600 file in the private state directory |
 | Unknown Iroh peer | Nothing | It is not in the pipe allowlist and has no valid pairing code |
@@ -201,6 +201,33 @@ the identity, or revoke a device.
 The multipart attachment route also requires the `X-RC-Troll-Attachments: 1`
 header, which a third-party HTML form cannot set. SSE uses the same session
 cookie; EventSource sends it on the same origin.
+
+## Start a new session
+
+Only the desktop owner can start a new session through `POST /api/sessions`. A phone token gets
+403, and the agent token opens only `/api/a2a/`. The request names a machine, one of the three
+agents and an existing absolute folder. The server starts no arbitrary command. It starts the
+configured agent binary in a new detached tmux session. The agent then runs with the rights and
+the default profile of the account that owns the server. The optional first message is passed
+as the first user message; Codex requires one before it creates a session.
+
+The first try does not trust a folder. If Claude Code shows its folder trust prompt or Codex
+shows its hook review prompt, the server stops the new tmux session and returns `needs_trust`.
+A second request with `trust: true` records an explicit owner choice. Claude Code then accepts
+its folder prompt, and Codex starts with `--dangerously-bypass-hook-trust` for that launch. The
+Codex flag applies to every enabled hook for that invocation, including user, plugin and project
+hooks. Claude Code folder trust lets the project settings, hooks and MCP servers of that folder
+run. Use this choice only for folders that the owner trusts. The audit log records each start,
+its machine, agent, folder and trust value.
+
+The server returns the discovered session after its first hook event. It ends its new tmux
+session when the agent exits, asks for trust, or does not appear before the wait ends.
+
+Only the desktop owner can list folders through `GET /api/folders`. The route returns direct
+subfolder names only, leaves out hidden folders, and accepts only an existing absolute folder on
+the selected machine. A phone token gets 403, and the agent token opens only `/api/a2a/`. The
+folder picker in the console uses this route. The start request still checks the folder and does
+not rely on the picker.
 
 ## Messages between agents
 

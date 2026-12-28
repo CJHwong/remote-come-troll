@@ -1597,10 +1597,347 @@ async (page) => {
     return "";
   }
 
+  async function checkNewSession() {
+    const { tab, close } = await open(DESKTOP, false);
+    const sent = [];
+    const folderCalls = [];
+    let folderTree = {};
+    await tab.route("**/api/folders*", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const url = new URL(route.request().url());
+      const host = url.searchParams.get("host");
+      const path = url.searchParams.get("path") || "";
+      folderCalls.push({ host, path });
+      const node = folderTree[path];
+      if (!node) {
+        await route.fulfill({
+          status: 400,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "The folder does not exist or cannot be opened.", code: "cwd" }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ host, path, parent: node.parent, folders: node.folders, truncated: false }),
+      });
+    });
+    let reply = {
+      status: 409,
+      json: {
+        error: "Codex has hooks that need review. Choose Trust and start.",
+        code: "needs_trust",
+        detail: "",
+      },
+    };
+    await tab.route("**/api/sessions", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      sent.push(route.request().postDataJSON());
+      await route.fulfill(reply);
+    });
+    await tab.locator("#new-session-btn").click();
+    await tab.locator("#new-session-dialog").waitFor();
+    expect(await tab.locator("#new-session-dialog").isVisible(), "the new session dialog did not open");
+    expect((await tab.locator("#new-session-host option").first().innerText()) === "Local", "the machine list has no Local");
+    const folder = await tab.locator("#new-session-folder").inputValue();
+    expect(folder.length > 0, "the selected folder was not offered");
+
+    const child = `${folder}/child`;
+    folderTree = {
+      [folder]: { parent: "/Users/example", folders: [{ name: "child", path: child }] },
+      [child]: { parent: folder, folders: [] },
+    };
+    await tab.locator("#new-session-browse").click();
+    await tab.locator(".folder-item").waitFor();
+    expect((await tab.locator("#folder-path").innerText()) === folder, "the picker did not open at the folder");
+    expect(
+      folderCalls.length === 1 && folderCalls[0].host === "Local" && folderCalls[0].path === folder,
+      JSON.stringify(folderCalls),
+    );
+    await tab.locator(".folder-item").click();
+    await tab.waitForFunction(() => document.querySelector("#folder-status")?.textContent.includes("No subfolders"));
+    expect((await tab.locator("#folder-path").innerText()) === child, "the picker did not enter the child folder");
+    expect(await tab.locator("#folder-up").isEnabled(), "Up is off for a subfolder");
+    expect((await tab.evaluate(() => document.activeElement?.id)) === "folder-up", "folder navigation did not restore keyboard focus");
+    await tab.locator("#folder-up").click();
+    await tab.waitForFunction(() => document.querySelectorAll(".folder-item").length === 1);
+    expect((await tab.locator("#folder-path").innerText()) === folder, "Up did not open the parent folder");
+    expect((await tab.evaluate(() => document.activeElement?.className)) === "folder-item", "Up did not restore keyboard focus to the list");
+    await tab.locator(".folder-item").click();
+    await tab.waitForFunction(() => document.querySelector("#folder-status")?.textContent.includes("No subfolders"));
+    expect((await tab.locator("#folder-path").innerText()) === child, "the picker did not re-enter the child folder");
+    await tab.locator("#folder-choose").click();
+    await tab.locator("#folder-dialog").waitFor({ state: "hidden" });
+    expect((await tab.locator("#new-session-folder").inputValue()) === child, "Choose did not set the folder");
+
+    await tab.locator("#new-session-runtime").selectOption("codex");
+    await tab.locator("#new-session-prompt").fill("Check the failing tests");
+    await tab.locator("#new-session-submit").click();
+    await tab.locator("#new-session-error").waitFor();
+    expect((await tab.locator("#new-session-error").innerText()).includes("Trust this folder"), "the dialog did not ask for trust");
+    expect(!(await tab.locator("#new-session-trust").isChecked()), "trust was checked without the person");
+    expect(
+      sent.length === 1 && sent[0].host === "Local" && sent[0].trust === false && sent[0].runtime === "codex" &&
+        sent[0].cwd === child && sent[0].prompt === "Check the failing tests",
+      JSON.stringify(sent),
+    );
+    await tab.locator("#new-session-trust").check();
+    await tab.locator("#new-session-folder").fill(`${child}/`);
+    expect(!(await tab.locator("#new-session-trust").isChecked()), "editing the folder kept trust checked");
+    await tab.locator("#new-session-folder").fill(child);
+    await tab.locator("#new-session-trust").check();
+    await tab.locator("#new-session-runtime").selectOption("claude");
+    expect(!(await tab.locator("#new-session-trust").isChecked()), "changing the agent kept trust checked");
+    await tab.locator("#new-session-runtime").selectOption("codex");
+    await tab.locator("#new-session-trust").check();
+    reply = { status: 200, json: { session: { id: "needle", host: "Local", runtime: "codex" } } };
+    await tab.locator("#new-session-submit").click();
+    await tab.locator("#new-session-dialog").waitFor({ state: "hidden" });
+    expect(
+      sent.length === 2 && sent[1].host === "Local" && sent[1].trust === true && sent[1].runtime === "codex" &&
+        sent[1].cwd === child && sent[1].prompt === "Check the failing tests",
+      JSON.stringify(sent),
+    );
+    await tab.locator('.thread[data-session="needle"][aria-current="true"]').waitFor();
+    expect((await tab.locator("#toast").innerText()).includes("Codex session started"), "the started session did not announce itself");
+    await close();
+  }
+
+  async function checkNewSessionHostChange() {
+    const { tab, close } = await open(DESKTOP, false);
+    await tab.locator("#new-session-btn").click();
+    await tab.locator("#new-session-dialog[open]").waitFor();
+    expect((await tab.locator("#new-session-folder").inputValue()).length > 0, "the selected folder was not offered");
+    await tab.locator("#new-session-trust").check();
+    await tab.evaluate(() => {
+      const host = document.querySelector("#new-session-host");
+      const option = document.createElement("option");
+      option.value = "office";
+      option.textContent = "office";
+      host.append(option);
+      host.value = "office";
+      host.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect((await tab.locator("#new-session-folder").inputValue()) === "", "a machine change kept the old folder");
+    expect(!(await tab.locator("#new-session-trust").isChecked()), "a machine change kept trust checked");
+    await tab.locator("#new-session-cancel").click();
+    await tab.locator("#new-session-dialog").waitFor({ state: "hidden" });
+    await close();
+  }
+
+  async function checkFolderErrors() {
+    const { tab, close } = await open(DESKTOP, false);
+    const calls = [];
+    await tab.route("**/api/folders*", async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path") || "";
+      calls.push(path);
+      if (path === "/missing") {
+        await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "The folder does not exist or cannot be opened.", code: "cwd" }) });
+      } else if (path === "/broken") {
+        await route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ error: "office did not answer.", code: "host" }) });
+      } else if (!path) {
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ host: "Local", path: "/Users/example", parent: null, folders: [{ name: "work", path: "/Users/example/work" }], truncated: false }) });
+      } else {
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ host: "Local", path, parent: null, folders: [], truncated: false }) });
+      }
+    });
+    await tab.locator("#new-session-btn").click();
+    await tab.locator("#new-session-dialog[open]").waitFor();
+    await tab.locator("#new-session-folder").fill("/missing");
+    await tab.locator("#new-session-browse").click();
+    await tab.waitForFunction(() => document.querySelector("#folder-path")?.textContent === "/Users/example");
+    expect(calls.join("|") === "/missing|", `a missing folder did not fall back to home: ${JSON.stringify(calls)}`);
+    expect((await tab.locator(".folder-item").innerText()).includes("work"), "the home fallback has no folders");
+    await tab.locator("#folder-back").click();
+    await tab.locator("#folder-dialog").waitFor({ state: "hidden" });
+
+    await tab.locator("#new-session-folder").fill("/broken");
+    await tab.locator("#new-session-browse").click();
+    await tab.waitForFunction(() => document.querySelector("#folder-status")?.textContent.includes("did not answer"));
+    expect(await tab.locator("#folder-status").evaluate((node) => node.classList.contains("negative")), "a folder error is not marked as an error");
+    expect(await tab.locator("#folder-choose").isDisabled(), "a folder error left Choose enabled");
+    await tab.locator("#folder-back").click();
+    await tab.locator("#folder-dialog").waitFor({ state: "hidden" });
+    await tab.locator("#new-session-cancel").click();
+    await close();
+  }
+
+  async function checkNewSessionCancel() {
+    const { tab, close } = await open(DESKTOP, false);
+    let release;
+    let requestSeen;
+    const posted = new Promise((resolve) => { requestSeen = resolve; });
+    const gate = new Promise((resolve) => { release = resolve; });
+    await tab.route("**/api/sessions", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      requestSeen();
+      await gate;
+      await route.fulfill({ status: 200, json: { session: { id: "asks", host: "Local", runtime: "claude" } } });
+    });
+    await tab.locator("#new-session-btn").click();
+    await tab.locator("#new-session-dialog[open]").waitFor();
+    await tab.locator("#new-session-submit").click();
+    await posted;
+    await tab.locator("#new-session-cancel").click();
+    await tab.locator("#new-session-dialog").waitFor({ state: "hidden" });
+    await tab.locator("#new-session-btn").click();
+    await tab.locator("#new-session-dialog[open]").waitFor();
+    release();
+    await tab.waitForTimeout(350);
+    expect(await tab.locator("#new-session-dialog").isVisible(), "a late Start response closed the reopened dialog");
+    expect(
+      (await tab.locator("#new-session-submit").innerText()) === "Start session" &&
+        await tab.locator("#new-session-submit").isEnabled(),
+      "a late Start response left the reopened dialog busy",
+    );
+    await tab.locator("#new-session-cancel").click();
+    await tab.locator("#new-session-dialog").waitFor({ state: "hidden" });
+    await close();
+  }
+
+  async function checkNewSessionMobile() {
+    const { tab, close } = await open(PHONE, true);
+    if (!(await tab.locator(".app.menu-open").count())) {
+      await tab.locator("#menu-btn").click();
+      await tab.waitForTimeout(350);
+    }
+    expect(!(await tab.locator("#new-session-btn").isVisible()), "the desktop new session button shows on a phone");
+    const entry = tab.locator("#new-session-mobile-btn");
+    expect(await entry.isVisible(), "the phone layout has no new session button");
+    await entry.click();
+    await tab.locator("#new-session-dialog[open]").waitFor();
+    await tab.waitForTimeout(300);
+    const folder = await tab.locator("#new-session-folder").inputValue();
+    const sizes = await tab.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const font = (selector) => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize);
+      const dialog = box("#new-session-dialog");
+      return {
+        fits: dialog.left >= 0 && dialog.right <= innerWidth && dialog.top >= 0 && dialog.bottom <= innerHeight,
+        folderFont: font("#new-session-folder"),
+        folderHeight: box("#new-session-folder").height,
+        selectHeight: box("#new-session-runtime").height,
+        browseHeight: box("#new-session-browse").height,
+        submitHeight: box("#new-session-submit").height,
+        cancelHeight: box("#new-session-cancel").height,
+        closeHeight: box("#new-session-close").height,
+        trustHeight: box(".new-session-trust").height,
+        folderFocused: document.activeElement === document.querySelector("#new-session-folder"),
+      };
+    });
+    expect(sizes.fits, `the new session dialog does not fit a phone: ${JSON.stringify(sizes)}`);
+    expect(sizes.folderFont >= 16, `the phone zooms a 14 px input: ${sizes.folderFont}`);
+    expect(
+      sizes.folderHeight >= 44 && sizes.selectHeight >= 44 && sizes.browseHeight >= 44 &&
+        sizes.submitHeight >= 44 && sizes.cancelHeight >= 44 && sizes.closeHeight >= 44 && sizes.trustHeight >= 44,
+      `small phone controls: ${JSON.stringify(sizes)}`,
+    );
+    expect(!sizes.folderFocused, "opening the dialog on a phone focuses the folder and opens the keyboard");
+
+    const child = `${folder}/child`;
+    const tree = {
+      [folder]: { parent: "/Users/example", folders: [{ name: "child", path: child }] },
+      [child]: { parent: folder, folders: [] },
+    };
+    await tab.route("**/api/folders*", async (route) => {
+      const url = new URL(route.request().url());
+      const path = url.searchParams.get("path") || "";
+      const node = tree[path] || { parent: null, folders: [] };
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          host: "Local", path: path || folder, parent: node.parent, folders: node.folders, truncated: false,
+        }),
+      });
+    });
+    await tab.locator("#new-session-browse").click();
+    await tab.locator(".folder-item").waitFor();
+    const picker = await tab.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const dialog = box("#folder-dialog");
+      return {
+        item: box(".folder-item").height,
+        up: box("#folder-up").height,
+        choose: box("#folder-choose").height,
+        back: box("#folder-back").height,
+        browse: box("#new-session-browse").height,
+        close: box("#folder-close").height,
+        fits: dialog.left >= 0 && dialog.right <= innerWidth && dialog.top >= 0 && dialog.bottom <= innerHeight,
+      };
+    });
+    expect(
+      picker.fits && [picker.item, picker.up, picker.choose, picker.back, picker.browse, picker.close].every((height) => height >= 44),
+      `small folder picker controls: ${JSON.stringify(picker)}`,
+    );
+    await tab.locator(".folder-item").click();
+    await tab.waitForFunction(() => document.querySelector("#folder-status")?.textContent.includes("No subfolders"));
+    expect((await tab.locator("#folder-path").innerText()) === child, "a touch did not enter the child folder");
+    expect(await tab.locator("#folder-choose").isEnabled(), "Choose is off for an empty child folder");
+    await tab.locator("#folder-choose").click();
+    await tab.locator("#folder-dialog").waitFor({ state: "hidden" });
+    expect((await tab.locator("#new-session-folder").inputValue()) === child, "a touch on Choose did not set the folder");
+
+    await tab.locator("#new-session-folder").fill(folder);
+    await tab.setViewportSize({ width: 320, height: 568 });
+    await tab.waitForTimeout(350);
+    await tab.locator("#new-session-browse").click();
+    await tab.locator("#folder-dialog[open]").waitFor();
+    await tab.locator(".folder-item").waitFor();
+    const small = await tab.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const dialog = box("#folder-dialog");
+      const choose = box("#folder-choose");
+      const cancel = box("#folder-back");
+      return {
+        fits: dialog.left >= 0 && dialog.right <= innerWidth && dialog.top >= 0 && dialog.bottom <= innerHeight,
+        actions: choose.top >= 0 && choose.bottom <= innerHeight && cancel.top >= 0 && cancel.bottom <= innerHeight,
+        choose: choose.height,
+        item: box(".folder-item").height,
+      };
+    });
+    expect(
+      small.fits && small.actions && small.choose >= 44 && small.item >= 44,
+      `small folder dialog does not fit a 320 px screen: ${JSON.stringify(small)}`,
+    );
+    await tab.locator("#folder-back").click();
+    await tab.locator("#folder-dialog").waitFor({ state: "hidden" });
+    const newSmall = await tab.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const dialog = box("#new-session-dialog");
+      const submit = box("#new-session-submit");
+      const cancel = box("#new-session-cancel");
+      return {
+        fits: dialog.left >= 0 && dialog.right <= innerWidth && dialog.top >= 0 && dialog.bottom <= innerHeight,
+        actions: submit.top >= 0 && submit.bottom <= innerHeight && cancel.top >= 0 && cancel.bottom <= innerHeight,
+      };
+    });
+    expect(newSmall.fits && newSmall.actions, `the new session dialog does not fit a 320 px screen: ${JSON.stringify(newSmall)}`);
+
+    await tab.setViewportSize({ width: 390, height: 420 });
+    await tab.waitForTimeout(350);
+    const short = await tab.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const dialog = box("#new-session-dialog");
+      const submit = box("#new-session-submit");
+      return {
+        fits: dialog.left >= 0 && dialog.right <= innerWidth && dialog.top >= 0 && dialog.bottom <= innerHeight,
+        action: submit.top >= 0 && submit.bottom <= innerHeight,
+      };
+    });
+    expect(short.fits && short.action, `the new session dialog does not fit a short screen: ${JSON.stringify(short)}`);
+    await tab.locator("#new-session-close").click();
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkAnswers();
-    await Promise.all([checkKeys(), checkAgents()]);
+    await Promise.all([
+      checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
+      checkFolderErrors(), checkNewSessionMobile(),
+    ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await checkLargeScreen();
     return "";

@@ -11,6 +11,7 @@ pub use desktop::{Desktop, Listener, PhoneAction};
 pub mod doctor;
 mod error;
 mod files;
+mod folders;
 mod held;
 mod html_preview;
 pub mod images;
@@ -18,6 +19,7 @@ pub use files::remote_files;
 mod reload;
 mod safe_file;
 mod shaman;
+mod start;
 pub mod stream;
 mod terminal;
 #[cfg(test)]

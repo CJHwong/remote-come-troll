@@ -28,6 +28,7 @@ changing the code. Keep that split.
 | `rc-troll setup --remote HOST` | Inspect the remote installation over SSH. |
 | `rc-troll usage [--json] [ollama\|codex\|claude]` | Read plan usage on this machine through each tool's own interface: Ollama `/api/balance`, `codex app-server`, and `claude --safe-mode -p /usage`. Claude takes about 10 seconds. |
 | `python3 tests/live-probe.py` | Launch both clients in a disposable home. Review the Codex hooks in the interactive prompt. |
+| `python3 tests/new-session-probe.py target/debug/rc-troll` | The owner-only new session API, folder listing, trust prompts, explicit trust and cleanup, with real tmux and fake agents. |
 | `python3 tests/connect-panel-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Connect panel in Playwright, and the pairing code rules over HTTP, on an isolated server and pipe. |
 | `python3 tests/phone-auth-probe.py target/debug/rc-troll` | The phone view renews its session after a server restart without a reload, and a removed device gets `auth-failed`, on a real isolated server. |
 | `python3 tests/status-clear-probe.py target/debug/rc-troll` | Clears unread sessions in the web console with a dot press, a row click and a keyboard, on an isolated server and tmux. |
