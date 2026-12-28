@@ -73,6 +73,7 @@ pub struct Record {
     pub agent_id: Option<String>,
     pub agent: Option<String>,
     pub tool: Option<String>,
+    pub questions: Option<u32>,
     pub notification_type: Option<String>,
     pub turn: Option<String>,
     pub agent_pid: Option<u32>,
@@ -281,6 +282,7 @@ impl Reader {
             &record.event,
             record.tool.as_deref(),
             record.turn.as_deref(),
+            record.questions.unwrap_or(1),
         );
         if opened || !session.questions.pending() || record.event == "PermissionRequest" {
             session.attention = record.position;
@@ -641,6 +643,23 @@ mod tests {
             assert_eq!(state(parent, false, 10.), phase);
             assert_eq!(parent.attention, format!("day:{marker}"));
         }
+    }
+
+    #[test]
+    fn a_codex_question_call_with_two_questions_stays_waiting_after_one_answer() {
+        let mut reader = Reader::new(PathBuf::new(), "test".into());
+        reader.apply(Record {
+            agent: Some("codex".into()),
+            tool: Some("request_user_input_async".into()),
+            questions: Some(2),
+            position: "day:1".into(),
+            ..event("PreToolUse", 1., Some(9), None)
+        });
+        reader.apply(event("PostToolUse", 2., Some(9), None));
+        reader.apply(event("UserPromptSubmit", 3., Some(9), None));
+        assert_eq!(state(&reader.sessions["parent"], false, 4.), "waiting");
+        reader.apply(event("UserPromptSubmit", 4., Some(9), None));
+        assert_eq!(state(&reader.sessions["parent"], false, 5.), "working");
     }
 
     #[test]

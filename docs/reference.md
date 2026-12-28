@@ -67,11 +67,12 @@ Codex records no such question that the console can answer. The keys include **S
 to review the queued question. A synchronous
 `request_user_input` question shows [its choices](guides.md#answer-a-question).
 
-The recorder keeps the tool name and turn ID. It does not record the question
-or your answer. Each `UserPromptSubmit` in that turn counts as a response to one
-pending request, including a free-form follow-up. A new turn, interruption or
-turn end clears remaining requests. The synchronous `request_user_input` tool
-also clears when its own `PostToolUse` arrives.
+The recorder keeps the tool name, turn ID and number of queued questions. It does
+not record the question text, choices or your answer. Each `UserPromptSubmit` in
+that turn counts as a response to one pending question, including a free-form
+follow-up. A new turn, interruption or turn end clears remaining questions. The
+synchronous `request_user_input` tool also clears when its own `PostToolUse`
+arrives.
 
 ## The events file
 

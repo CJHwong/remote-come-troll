@@ -29,6 +29,7 @@ impl Questions {
         event: &str,
         tool: Option<&str>,
         turn: Option<&str>,
+        count: u32,
     ) -> bool {
         let opened = Self::opens(agent, event, tool);
         if !opened && !self.pending() {
@@ -51,7 +52,7 @@ impl Questions {
         if opened {
             self.turn = turn.map(str::to_owned);
             if tool == Some(ASYNC) {
-                self.outstanding = self.outstanding.saturating_add(1);
+                self.outstanding = self.outstanding.saturating_add(count.max(1));
             } else {
                 self.synchronous = true;
             }
@@ -76,35 +77,51 @@ mod tests {
     fn async_replies_consume_one_request_each_and_reset_on_turn_changes() {
         let mut q = Questions::default();
         for _ in 0..2 {
-            assert!(q.update("codex", "PreToolUse", Some(ASYNC), Some("a")));
-            assert!(!q.update("codex", "PostToolUse", Some(ASYNC), Some("a")));
+            assert!(q.update("codex", "PreToolUse", Some(ASYNC), Some("a"), 1));
+            assert!(!q.update("codex", "PostToolUse", Some(ASYNC), Some("a"), 1));
         }
-        q.update("codex", "UserPromptSubmit", None, Some("a"));
+        q.update("codex", "UserPromptSubmit", None, Some("a"), 1);
         assert!(q.pending());
-        q.update("codex", "UserPromptSubmit", None, Some("a"));
+        q.update("codex", "UserPromptSubmit", None, Some("a"), 1);
         assert!(!q.pending());
         for _ in 0..2 {
-            q.update("codex", "PreToolUse", Some(ASYNC), Some("a"));
+            q.update("codex", "PreToolUse", Some(ASYNC), Some("a"), 1);
         }
-        q.update("codex", "UserPromptSubmit", None, Some("b"));
+        q.update("codex", "UserPromptSubmit", None, Some("b"), 1);
+        assert!(!q.pending());
+    }
+
+    #[test]
+    fn one_async_call_with_several_questions_needs_one_reply_each() {
+        let mut q = Questions::default();
+        assert!(q.update("codex", "PreToolUse", Some(ASYNC), Some("a"), 2));
+        assert!(!q.update("codex", "PostToolUse", Some(ASYNC), Some("a"), 1));
+        assert!(q.pending());
+        q.update("codex", "UserPromptSubmit", None, Some("a"), 1);
+        assert!(
+            q.pending(),
+            "the first answer must keep the next question open"
+        );
+        q.update("codex", "UserPromptSubmit", None, Some("a"), 1);
         assert!(!q.pending());
     }
 
     #[test]
     fn only_codex_questions_wait_and_sync_returns_resolve_the_question() {
         let mut q = Questions::default();
-        assert!(!q.update("claude", "PreToolUse", Some(ASYNC), None));
+        assert!(!q.update("claude", "PreToolUse", Some(ASYNC), None, 1));
         assert!(!q.update(
             "codex",
             "PreToolUse",
             Some("send_message_to_user_async"),
-            None
+            None,
+            1
         ));
         assert!(!q.pending());
-        assert!(q.update("codex", "PreToolUse", Some(SYNC), None));
-        q.update("codex", "PostToolUse", Some("Bash"), None);
+        assert!(q.update("codex", "PreToolUse", Some(SYNC), None, 1));
+        q.update("codex", "PostToolUse", Some("Bash"), None, 1);
         assert!(q.pending());
-        q.update("codex", "PostToolUse", Some(SYNC), None);
+        q.update("codex", "PostToolUse", Some(SYNC), None, 1);
         assert!(!q.pending());
     }
 
@@ -119,8 +136,8 @@ mod tests {
             "RunEnd",
         ] {
             let mut q = Questions::default();
-            q.update("codex", "PreToolUse", Some(ASYNC), None);
-            q.update("codex", event, None, None);
+            q.update("codex", "PreToolUse", Some(ASYNC), None, 1);
+            q.update("codex", event, None, None, 1);
             assert!(!q.pending(), "{event}");
         }
     }
