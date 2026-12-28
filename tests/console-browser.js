@@ -181,14 +181,26 @@ async (page) => {
 
   async function checkKeys() {
     const { tab, close } = await open(DESKTOP, false);
+    const server = await withAgents(tab);
+    await choose(tab, "needle");
     await choose(tab, "permission");
     expect((await title(tab)) === "Claude needs you", await title(tab));
     await tab.waitForFunction(() => document.querySelector(".dock-screen").textContent.includes("Do you want to proceed?"));
     const cut = await tab.locator(".dock-screen").evaluate((view) => view.scrollHeight - view.clientHeight);
     expect(cut <= 1, `the short prompt is cut by ${cut} px`);
+    expect((await tab.locator(".dock-keys button").count()) === 8, "a non-Codex session shows Shift+←");
+    const groups = () => tab.locator(".dock-keys .key-group").evaluateAll((nodes) =>
+      nodes.map((node) => [...node.querySelectorAll("button")].map((button) => button.textContent)));
+    expect(JSON.stringify(await groups()) === JSON.stringify([["1", "2", "3"], ["Esc", "Tab"], ["↑", "↓"], ["Enter"]]), `the Claude key groups changed: ${JSON.stringify(await groups())}`);
     const sent = tab.waitForRequest("**/keys");
     await tab.locator(".dock-keys").getByText("Enter", { exact: true }).click();
     expect((await sent).postDataJSON().key === "Enter", "the wrong key was sent");
+    await choose(tab, "needle");
+    await server.tell("permission", { runtime: "codex" });
+    await choose(tab, "permission");
+    expect((await title(tab)) === "Codex needs you", await title(tab));
+    await tab.locator(".dock-keys").getByText("Shift+←", { exact: true }).waitFor();
+    expect(JSON.stringify(await groups()) === JSON.stringify([["1", "2", "3"], ["Esc", "Tab"], ["↑", "↓", "Shift+←"], ["Enter"]]), `the Codex key groups changed: ${JSON.stringify(await groups())}`);
     const shifted = tab.waitForRequest("**/keys");
     await tab.locator(".dock-keys").getByText("Shift+←", { exact: true }).click();
     expect((await shifted).postDataJSON().key === "S-Left", "the wrong shift key was sent");
@@ -201,6 +213,18 @@ async (page) => {
     await tab.locator(".other-line").press("3");
     expect((await tab.locator('.choice[aria-pressed="true"]').count()) === 1, "a typed digit picked a choice");
     await close();
+
+    const { tab: phone, close: closePhone } = await open({ width: 320, height: 640 }, true);
+    const phoneServer = await withAgents(phone);
+    await choose(phone, "needle");
+    await phoneServer.tell("permission", { runtime: "codex" });
+    await choose(phone, "permission");
+    await phone.locator(".dock-keys").getByText("Shift+←", { exact: true }).waitFor();
+    const fit = await phone.locator(".dock-keys").evaluate((node) => node.scrollWidth <= node.clientWidth + 1);
+    expect(fit, "the Codex question keys overflow at 320 px");
+    const problems = await phone.evaluate(inspect, true);
+    expect(!problems.length, `the Codex question keys at 320 px:\n${problems.join("\n")}`);
+    await closePhone();
   }
 
   // A new name shows at once, and the old one comes back when the agent does not get it.
