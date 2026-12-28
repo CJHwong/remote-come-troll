@@ -300,6 +300,21 @@ impl Discovery {
             _ => Ok(found),
         }
     }
+    /// Look at this one machine now for the row that owns `pane`. A new tmux session has
+    /// no session id yet, so the pane is the only identity that the server knows.
+    pub async fn pane_now(&self, host: &str, pane: &str) -> Result<Option<Session>, String> {
+        let rows = self.view_for(Fresh::Host(host), Scope::Tmux).await;
+        if let Some(found) = rows
+            .into_iter()
+            .find(|row| row.host == host && row.pane_id == pane)
+        {
+            return Ok(Some(found));
+        }
+        match self.trouble(host).await {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
+    }
     /// Why the last look at this machine failed.
     async fn trouble(&self, host: &str) -> Option<String> {
         let error = if host == "Local" {
@@ -513,7 +528,12 @@ impl Discovery {
             }
         }
         let available = crate::transport::local_program("tmux").is_some();
-        json!({"discoveryError":self.local.lock().await.error,"tmuxAvailable":available,"remoteErrors":errors,"remoteLoading":loading})
+        let hosts: Vec<String> = ["Local"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(self.remotes.iter().map(|remote| remote.config.name.clone()))
+            .collect();
+        json!({"discoveryError":self.local.lock().await.error,"tmuxAvailable":available,"remoteErrors":errors,"remoteLoading":loading,"hosts":hosts})
     }
     pub async fn confirms_thread(&self, s: &Session) -> bool {
         if !s.thread_verified {

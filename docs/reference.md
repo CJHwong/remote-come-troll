@@ -63,7 +63,8 @@ When Codex calls `request_user_input_async`, its immediate tool return confirms
 that the question was posted. The menu, tmux sidebar and web console keep it
 pending while Codex continues working. Visiting the pane clears the unread
 indicator. The web and phone console shows the end of the terminal and its keys, because
-Codex records no such question that the console can answer. A synchronous
+Codex records no such question that the console can answer. The keys include **Shift+←**
+to review the queued question. A synchronous
 `request_user_input` question shows [its choices](guides.md#answer-a-question).
 
 The recorder keeps the tool name and turn ID. It does not record the question
@@ -170,6 +171,63 @@ The shared socket and its locks use a private temporary directory.
 See the [terminal files reference](../crates/tmux/docs/reference.md#files-and-environment) for that exception and the deployment flags.
 
 Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md).
+
+## Start a new session
+
+The desktop owner and an enrolled phone start a new session with the **+** button in the web
+console. On a narrow layout or in the phone app, the button is in the session list footer. The
+same operation accepts a direct request. The agent token gets 401.
+
+```json
+POST /api/sessions
+{
+  "host": "Local",
+  "runtime": "claude",
+  "cwd": "/absolute/path",
+  "prompt": "Check the failing tests",
+  "trust": false
+}
+```
+
+`host` is `Local` or a configured remote name. `runtime` is `claude`, `codex` or `pi`. `cwd`
+must be an existing absolute folder on that machine. `prompt` is optional for Claude Code and
+Pi, and required for Codex. It is passed as the first message. `trust` is optional and defaults
+to false. The web console sends `trust: true` and warns that folder trust is on. The server
+starts the agent in a new detached tmux session with the default profile. It returns the
+session after its first hook event:
+
+```json
+{"session": {"id": "…", "host": "Local", "runtime": "claude", "cwd": "/absolute/path", "paneId": "%3"}}
+```
+
+A folder or hook review that needs trust returns 409 `needs_trust`. Repeat the request with
+`trust: true` after the owner confirms. Other errors are 400 `invalid_request`, `host`, `runtime`,
+`cwd` or `prompt`, 409 `trust_failed`, 502 `tmux`, `host` or `agent_start`, and 504 `timeout`.
+If the start fails, the server ends its new tmux session.
+
+The **Browse** button uses a folder list for the desktop owner and enrolled phones. The agent
+token gets 401.
+
+```text
+GET /api/folders?host=Local&path=/absolute/path
+```
+
+`path` is optional. An empty path opens the home folder of the selected machine. The response
+contains the resolved folder, its parent and its direct subfolders. Hidden folders are left out.
+The list is sorted by name and stops at 500 entries.
+
+```json
+{
+  "host": "Local",
+  "path": "/Users/me/work",
+  "parent": "/Users/me",
+  "folders": [{"name": "api", "path": "/Users/me/work/api"}],
+  "truncated": false
+}
+```
+
+Errors are 400 `host` or `cwd` for an unknown machine or missing folder, and 502 `host` or
+`folders` when the machine does not answer or returns data that the server cannot read.
 
 ## Messages between agents
 

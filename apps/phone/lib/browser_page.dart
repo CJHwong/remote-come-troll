@@ -117,46 +117,6 @@ class _BrowserPageState extends State<BrowserPage> {
       uri.host == '127.0.0.1' &&
       uri.port == widget.port;
 
-  /// The page owns an empty #phone-connection-slot in its sidebar footer. This
-  /// script fills it with a chevron button. A tap posts to PhoneBridge, which
-  /// opens the native connection sheet. An older page can put its slot in the
-  /// top bar, so the footer is the host unless the slot is already inside it.
-  static const _connectionTrigger = """
-(() => {
-  if (document.getElementById('phone-connection')) return;
-  const slot = document.getElementById('phone-connection-slot');
-  const footer = document.querySelector('.side-foot');
-  const host = slot && footer && footer.contains(slot) ? slot : footer;
-  if (!host) return;
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.id = 'phone-connection';
-  button.setAttribute('aria-label', 'Connection options');
-  button.title = 'Connection options';
-  button.textContent = '›';
-  button.style.display = 'inline-flex';
-  button.style.alignItems = 'center';
-  button.style.justifyContent = 'center';
-  button.style.width = '30px';
-  button.style.height = '30px';
-  button.style.padding = '0';
-  button.style.border = '0';
-  button.style.borderRadius = '8px';
-  button.style.background = 'transparent';
-  button.style.color = 'inherit';
-  button.style.fontFamily = 'inherit';
-  button.style.fontSize = '18px';
-  button.style.lineHeight = '1';
-  button.style.cursor = 'pointer';
-  button.style.flex = 'none';
-  button.addEventListener('click', () => {
-    if (window.rcTrollSay) window.rcTrollSay('connection');
-    else if (window.PhoneBridge) window.PhoneBridge.postMessage('connection');
-  });
-  host.appendChild(button);
-})();
-""";
-
   @override
   void initState() {
     super.initState();
@@ -193,8 +153,9 @@ class _BrowserPageState extends State<BrowserPage> {
             setState(() => _loading = false);
             _session.pageLoaded();
             _ready = true;
+            unawaited(_lockZoom());
             unawaited(_openTapped());
-            unawaited(_installConnectionTrigger());
+            unawaited(_installPhoneBridge());
           },
           onWebResourceError: (error) {
             if (!(error.isForMainFrame ?? true)) return;
@@ -249,16 +210,15 @@ class _BrowserPageState extends State<BrowserPage> {
     }
   }
 
-  Future<void> _installConnectionTrigger() async {
+  Future<void> _installPhoneBridge() async {
     try {
       final current = Uri.tryParse(await _controller.currentUrl() ?? '');
       if (current == null || !_trusted(current)) return;
       await _controller.runJavaScript(
         'if (window.rcTrollSeal) window.rcTrollSeal(${jsonEncode(_seal.key)});',
       );
-      await _controller.runJavaScript(_connectionTrigger);
     } catch (_) {
-      // The page still works without the header control.
+      // The page still works without the bridge key.
     }
   }
 
@@ -274,9 +234,22 @@ class _BrowserPageState extends State<BrowserPage> {
 
   void _tapped() => unawaited(_openTapped());
 
-  Future<void> _open() async {
+  Future<void> _lockZoom() async {
     try {
       await _controller.enableZoom(false);
+      final platform = _controller.platform;
+      if (platform is AndroidWebViewController) {
+        await platform.setTextZoom(100);
+        await _native.invokeMethod<void>('disableZoom');
+      }
+    } on Object {
+      // The page viewport still blocks zoom when the platform call is unavailable.
+    }
+  }
+
+  Future<void> _open() async {
+    try {
+      await _lockZoom();
       await _controller.loadRequest(await _page());
     } catch (error) {
       if (!mounted) return;

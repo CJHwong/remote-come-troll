@@ -107,6 +107,7 @@ python3 -m unittest discover -s "$HERE/tests" -p 'test_*.py'
 cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --lib --quiet
 cargo test --locked --manifest-path "$HERE/crates/tmux/Cargo.toml" --test remote_install --quiet
 if command -v tmux >/dev/null 2>&1; then
+    python3 "$HERE/tests/new-session-probe.py" "$RC_TROLL_TEST_BINARY"
     # These pty tests measure wall time. Concurrent tmux servers and renderers
     # compete for the same runner and distort the prefix and drag measurements.
     # Measure the optimized executable that users run, including process startup.

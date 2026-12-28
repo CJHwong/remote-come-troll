@@ -90,8 +90,14 @@ pub enum Profile {
     Default,
 }
 
-/// Variables that choose another profile, or mark a run inside an agent session.
-pub const SESSION_VARIABLES: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDECODE"];
+/// Variables that choose another profile, mark a run inside an agent session,
+/// or make Claude omit plan limits because a host application manages the provider.
+pub const SESSION_VARIABLES: [&str; 4] = [
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "CLAUDECODE",
+    "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+];
 
 /// Where the probes look for programs. The same search path goes to every
 /// child as its PATH, because a version-manager shim (mise, asdf) finds its
@@ -233,7 +239,12 @@ mod tests {
         let command = tools.command(PathBuf::from("/bin/sh"));
         assert_eq!(
             removed(&command),
-            ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+            [
+                "CLAUDECODE",
+                "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+                "CLAUDE_CONFIG_DIR",
+                "CODEX_HOME",
+            ]
         );
     }
 
