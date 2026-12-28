@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebView
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -112,6 +114,21 @@ class MainActivity : FlutterActivity() {
         return allowed
     }
 
+    /** The page is an app surface, not a document. Keep pinch and text zoom off. */
+    private fun disableWebViewZoom() {
+        fun visit(view: View) {
+            if (view is WebView) {
+                view.settings.setSupportZoom(false)
+                view.settings.setBuiltInZoomControls(false)
+                view.settings.setDisplayZoomControls(false)
+                view.settings.setTextZoom(100)
+            } else if (view is ViewGroup) {
+                for (index in 0 until view.childCount) visit(view.getChildAt(index))
+            }
+        }
+        visit(window.decorView)
+    }
+
     /**
      * Android stops the network of a sleeping app, and Samsung goes further. The app works
      * without this, but alerts then come late.
@@ -201,6 +218,9 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "leave") {
                     // Like Home: the page and its connection stay ready behind the launcher.
                     moveTaskToBack(true)
+                    result.success(null)
+                } else if (call.method == "disableZoom") {
+                    disableWebViewZoom()
                     result.success(null)
                 } else {
                     result.notImplemented()

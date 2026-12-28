@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <title>Remote Come Troll</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
@@ -47,6 +47,14 @@
             <button class="icon-btn settings-btn" type="button" aria-label="Settings" title="Settings">
               <svg><use href="#i-settings"/></svg>
             </button>
+            <button class="icon-btn brand-menu-btn" id="brand-menu-btn" type="button" popovertarget="brand-menu" aria-label="More actions" title="More actions" aria-haspopup="menu" aria-expanded="false">
+              <svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg>
+            </button>
+            <div id="brand-menu" popover role="menu" aria-label="Actions">
+              <button type="button" role="menuitem" data-brand-action="new-session">New session</button>
+              <button type="button" role="menuitem" data-brand-action="connect">Connect</button>
+              <button type="button" role="menuitem" data-brand-action="settings">Settings</button>
+            </div>
           </div>
         </header>
 
@@ -63,9 +71,6 @@
 
         <footer class="side-foot">
           <span id="side-state" class="sse" role="status"><i></i>Connecting</span>
-          <!-- The phone app fills this slot with a connection button that
-               opens its native connection sheet. The browser leaves it empty. -->
-          <span id="phone-connection-slot"></span>
           <!-- The phone layout hides the header actions, so the owner starts a session here. -->
           <button class="icon-btn side-new-session" id="new-session-mobile-btn" type="button" aria-label="New session" title="New session" hidden>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
@@ -74,6 +79,8 @@
           <button class="icon-btn settings-btn" type="button" aria-label="Settings" title="Settings">
             <svg><use href="#i-settings"/></svg>
           </button>
+          <!-- The phone app fills this last slot with its connection button. -->
+          <span id="phone-connection-slot"></span>
         </footer>
       </div>
     </aside>
@@ -314,6 +321,7 @@
   </dialog>
 
   <dialog id="run-dialog" aria-labelledby="run-title">
+    <div class="sheet-grabber" aria-hidden="true"></div>
     <header class="dialog-head">
       <div>
         <h2 id="run-title">Run this command?</h2>
@@ -331,6 +339,7 @@
   </dialog>
 
   <dialog id="new-session-dialog" aria-labelledby="new-session-title">
+    <div class="sheet-grabber" aria-hidden="true"></div>
     <header class="dialog-head">
       <div>
         <h2 id="new-session-title">Start a new session</h2>
@@ -353,6 +362,9 @@
       <div class="new-session-folder-row">
         <input id="new-session-folder" type="text" autocomplete="off" spellcheck="false" placeholder="/absolute/path">
         <button class="btn folder-browse-btn" id="new-session-browse" type="button" aria-expanded="false" aria-controls="folder-dialog">Browse</button>
+        <button class="folder-field empty" id="new-session-folder-pick" type="button" aria-label="Choose a folder">
+          <span id="new-session-folder-pick-text">Choose a folder</span>
+        </button>
       </div>
       <label for="new-session-prompt">First message</label>
       <textarea id="new-session-prompt" rows="2" placeholder="Optional for Claude Code and Pi. Codex needs one."></textarea>
@@ -370,6 +382,7 @@
   </dialog>
 
   <dialog id="folder-dialog" aria-labelledby="folder-title">
+    <div class="sheet-grabber" aria-hidden="true"></div>
     <header class="dialog-head">
       <div>
         <h2 id="folder-title">Choose a folder</h2>

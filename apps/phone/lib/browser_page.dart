@@ -193,6 +193,7 @@ class _BrowserPageState extends State<BrowserPage> {
             setState(() => _loading = false);
             _session.pageLoaded();
             _ready = true;
+            unawaited(_lockZoom());
             unawaited(_openTapped());
             unawaited(_installConnectionTrigger());
           },
@@ -274,9 +275,22 @@ class _BrowserPageState extends State<BrowserPage> {
 
   void _tapped() => unawaited(_openTapped());
 
-  Future<void> _open() async {
+  Future<void> _lockZoom() async {
     try {
       await _controller.enableZoom(false);
+      final platform = _controller.platform;
+      if (platform is AndroidWebViewController) {
+        await platform.setTextZoom(100);
+        await _native.invokeMethod<void>('disableZoom');
+      }
+    } on Object {
+      // The page viewport still blocks zoom when the platform call is unavailable.
+    }
+  }
+
+  Future<void> _open() async {
+    try {
+      await _lockZoom();
       await _controller.loadRequest(await _page());
     } catch (error) {
       if (!mounted) return;

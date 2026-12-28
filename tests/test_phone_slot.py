@@ -100,6 +100,12 @@ class PhoneSlotContract(unittest.TestCase):
             self.parser.ids.index("phone-connection-slot"),
         )
 
+    def test_the_slot_stays_at_the_far_right_of_the_footer(self):
+        self.assertGreater(
+            self.parser.ids.index("phone-connection-slot"),
+            self.parser.ids.index("new-session-mobile-btn"),
+        )
+
     def test_the_slot_has_a_comment_that_names_its_owner(self):
         comment = self.parser.slots[0]["comment"].lower()
         self.assertIn("phone", comment)

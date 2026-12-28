@@ -61,6 +61,7 @@ async (page) => {
       };
     }, { fixtureText: text, fixtureRow: row });
     await tab.goto("ORIGIN" + suffix + "#token=TOKEN");
+    await tab.locator(".thread", { hasText: "Run commands" }).waitFor({ state: "attached" });
     if (mobile && !(await tab.locator(".app.menu-open").count())) {
       await tab.locator("#menu-btn").click();
       await tab.waitForTimeout(350);
@@ -77,8 +78,11 @@ async (page) => {
       const dialog = box("#run-dialog");
       const footer = box("#run-dialog .dialog-foot");
       const command = document.querySelector("#run-command");
+      const style = getComputedStyle(document.querySelector("#run-dialog"));
       return {
         fits: dialog.left >= 0 && dialog.right <= innerWidth && dialog.top >= 0 && dialog.bottom <= innerHeight,
+        sheet: dialog.left <= 1 && dialog.right >= innerWidth - 1 && dialog.bottom >= innerHeight - 1 &&
+          style.borderTopLeftRadius === "18px" && box("#run-dialog .sheet-grabber").height >= 4,
         footerIn: footer.top >= 0 && footer.bottom <= innerHeight,
         confirmHeight: box("#run-confirm").height,
         cancelHeight: box("#run-cancel").height,
@@ -144,9 +148,9 @@ async (page) => {
     await tab.locator("#run-dialog[open]").waitFor();
     await tab.waitForTimeout(250);
     const short = await metrics(tab);
-    expect(short.fits && short.footerIn, `the run dialog does not fit a phone: ${JSON.stringify(short)}`);
+    expect(short.fits && short.sheet && short.footerIn, `the run dialog is not a native sheet: ${JSON.stringify(short)}`);
     expect(
-      short.confirmHeight >= 44 && short.cancelHeight >= 44 && short.closeHeight >= 44,
+      short.confirmHeight >= 48 && short.cancelHeight >= 48 && short.closeHeight >= 44,
       `small phone controls: ${JSON.stringify(short)}`,
     );
     await closeDialog(tab);
@@ -155,7 +159,7 @@ async (page) => {
     await tab.locator("#run-dialog[open]").waitFor();
     await tab.waitForTimeout(250);
     const long = await metrics(tab);
-    expect(long.fits && long.footerIn && long.wrapWidth <= 0, `the long command breaks a phone dialog: ${JSON.stringify(long)}`);
+    expect(long.fits && long.sheet && long.footerIn && long.wrapWidth <= 0, `the long command breaks a phone dialog: ${JSON.stringify(long)}`);
     expect(
       (await tab.locator("#run-command").innerText()) === "! afplay public/audio/voice_warm_end_spared.mp3",
       "the long command text changed in the phone dialog",
@@ -168,7 +172,7 @@ async (page) => {
     await tab.locator("#run-dialog[open]").waitFor();
     await tab.waitForTimeout(250);
     const narrow = await metrics(tab);
-    expect(narrow.fits && narrow.footerIn && narrow.wrapWidth <= 0, `the long command breaks a 320 px dialog: ${JSON.stringify(narrow)}`);
+    expect(narrow.fits && narrow.sheet && narrow.footerIn && narrow.wrapWidth <= 0, `the long command breaks a 320 px dialog: ${JSON.stringify(narrow)}`);
     await closeDialog(tab);
 
     await tab.setViewportSize({ width: 390, height: 420 });
@@ -177,7 +181,7 @@ async (page) => {
     await tab.locator("#run-dialog[open]").waitFor();
     await tab.waitForTimeout(250);
     const low = await metrics(tab);
-    expect(low.fits && low.footerIn, `the run dialog does not fit a short viewport: ${JSON.stringify(low)}`);
+    expect(low.fits && low.sheet && low.footerIn, `the run dialog does not fit a short viewport: ${JSON.stringify(low)}`);
     await closeDialog(tab);
     expect(sent.length === 0, `Cancelling sent ${sent.length} requests`);
     expect(!errors.length, errors.join("\n"));
@@ -192,7 +196,7 @@ async (page) => {
     await tab.locator("#run-dialog[open]").waitFor();
     await tab.waitForTimeout(250);
     const view = await metrics(tab);
-    expect(view.fits && view.footerIn && view.confirmHeight >= 44 && view.closeHeight >= 44, `the phone view run dialog failed: ${JSON.stringify(view)}`);
+    expect(view.fits && view.sheet && view.footerIn && view.confirmHeight >= 48 && view.closeHeight >= 44, `the phone view run dialog failed: ${JSON.stringify(view)}`);
     await closeDialog(tab);
     expect(!errors.length, errors.join("\n"));
   } finally {

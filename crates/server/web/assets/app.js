@@ -572,6 +572,14 @@ if (phoneView) {
 const drawerLayout = window.matchMedia("(max-width: 599px), (pointer: coarse) and (max-device-height: 500px)");
 const phoneLayout = window.matchMedia("(max-width: 599px)");
 const compactDialog = window.matchMedia("(pointer: coarse), (max-width: 599px), (max-height: 520px)");
+const touchDialog = window.matchMedia("(pointer: coarse), (max-width: 599px)");
+if (window.matchMedia("(pointer: coarse)").matches) {
+  // The console behaves like an app on a phone, so stop pinch and gesture zoom.
+  document.addEventListener("gesturestart", (event) => event.preventDefault());
+  document.addEventListener("touchmove", (event) => {
+    if (event.touches.length > 1) event.preventDefault();
+  }, { passive: false });
+}
 const backdrop = $("#backdrop");
 const screenDialog = $("#screen-dialog");
 const screenText = $("#screen-text");
@@ -603,6 +611,8 @@ const newSessionHost = $("#new-session-host");
 const newSessionRuntime = $("#new-session-runtime");
 const newSessionFolder = $("#new-session-folder");
 const newSessionBrowse = $("#new-session-browse");
+const folderPickBtn = $("#new-session-folder-pick");
+const folderPickText = $("#new-session-folder-pick-text");
 const newSessionPrompt = $("#new-session-prompt");
 const newSessionTrust = $("#new-session-trust");
 const newSessionErrorEl = $("#new-session-error");
@@ -615,6 +625,8 @@ const folderList = $("#folder-list");
 const folderStatusEl = $("#folder-status");
 const folderBack = $("#folder-back");
 const folderChoose = $("#folder-choose");
+const brandMenuBtn = $("#brand-menu-btn");
+const brandMenu = $("#brand-menu");
 const filePanel = $("#file-panel");
 const fileBackdrop = $("#file-backdrop");
 const fileClose = $("#file-close");
@@ -2725,6 +2737,19 @@ function showNewSessionError(message) {
   newSessionErrorEl.hidden = !message;
 }
 
+function syncFolderField() {
+  const value = newSessionFolder.value;
+  folderPickText.textContent = value || "Choose a folder";
+  folderPickBtn.classList.toggle("empty", !value);
+  folderPickBtn.setAttribute("aria-label", value ? `Folder: ${value}` : "Choose a folder");
+}
+
+function syncBrandMenu() {
+  const coarse = window.matchMedia("(pointer: coarse)").matches;
+  brandMenu.querySelector('[data-brand-action="new-session"]').hidden = !canStartSession();
+  brandMenu.querySelector('[data-brand-action="connect"]').hidden = state.role !== "owner" || coarse;
+}
+
 function setFolderStatus(message, negative = false) {
   folderStatusEl.textContent = message || "";
   folderStatusEl.hidden = !message;
@@ -2828,6 +2853,7 @@ function chooseFolder() {
   newSessionFolder.value = ui.folderPath;
   newSessionTrust.checked = false;
   showNewSessionError("");
+  syncFolderField();
   closeFolderPicker();
 }
 
@@ -2848,6 +2874,7 @@ function openNewSession() {
   newSessionHost.value = selected?.host && hosts.includes(selected.host) ? selected.host : "Local";
   newSessionRuntime.value = ["claude", "codex", "pi"].includes(selected?.runtime) ? selected.runtime : "claude";
   newSessionFolder.value = selected?.host === newSessionHost.value && selected?.cwd ? selected.cwd : "";
+  syncFolderField();
   newSessionPrompt.value = "";
   newSessionTrust.checked = false;
   showNewSessionError("");
@@ -2866,8 +2893,10 @@ async function submitNewSession() {
   const runtime = newSessionRuntime.value;
   const cwd = newSessionFolder.value.trim();
   if (!cwd) {
-    showNewSessionError("Enter the absolute path of a folder.");
-    if (!compactDialog.matches) newSessionFolder.focus();
+    const touch = touchDialog.matches;
+    showNewSessionError(touch ? "Choose a folder." : "Enter the absolute path of a folder.");
+    if (touch) folderPickBtn.focus();
+    else newSessionFolder.focus();
     return;
   }
   if (ui.folderOpen) closeFolderPicker();
@@ -4816,6 +4845,20 @@ function bind() {
   newSessionCancel.addEventListener("click", () => newSessionDialog.close());
   newSessionSubmit.addEventListener("click", () => void submitNewSession());
   newSessionBrowse.addEventListener("click", openFolderPicker);
+  folderPickBtn.addEventListener("click", openFolderPicker);
+  brandMenuBtn.addEventListener("click", syncBrandMenu);
+  brandMenu.addEventListener("toggle", () => {
+    brandMenuBtn.setAttribute("aria-expanded", String(brandMenu.matches(":popover-open")));
+  });
+  brandMenu.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-brand-action]");
+    if (!item) return;
+    const action = item.dataset.brandAction;
+    brandMenu.hidePopover();
+    if (action === "new-session") newSessionBtn.click();
+    else if (action === "connect") $("#connect-btn").click();
+    else if (action === "settings") $(".brand-actions .settings-btn")?.click();
+  });
   folderClose.addEventListener("click", () => folderDialog.close());
   folderUp.addEventListener("click", () => {
     if (ui.folderOpen && ui.folderParent) void loadFolders(newSessionHost.value, ui.folderParent, false, true);
@@ -4825,6 +4868,7 @@ function bind() {
   folderDialog.addEventListener("close", () => resetFolderPicker());
   newSessionFolder.addEventListener("input", () => {
     newSessionTrust.checked = false;
+    syncFolderField();
   });
   newSessionRuntime.addEventListener("change", () => {
     newSessionTrust.checked = false;
@@ -4838,6 +4882,7 @@ function bind() {
     closeFolderPicker();
     newSessionTrust.checked = false;
     newSessionFolder.value = "";
+    syncFolderField();
     showNewSessionError("");
   });
   newSessionDialog.addEventListener("cancel", (event) => {

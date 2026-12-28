@@ -15,8 +15,10 @@ All notable changes to this project are recorded here. The format follows
   **Browse** lists subfolders on the selected machine through a folder list for the owner and
   enrolled phones. In the phone app or a narrow layout, the **+** button sits in the session list
   footer.
-- Touch screens use 16 px inputs and 44 px controls in the new session, folder picker and run
-  command dialogs.
+- Touch screens use 16 px inputs. Phone dialogs open as bottom sheets with a drag handle and
+  48 px controls, and the folder field is a read-only picker. The console blocks page zoom. In
+  medium layouts the header actions collapse into one menu, and the phone connection control
+  stays at the far right of the footer.
 
 ### Fixed
 
