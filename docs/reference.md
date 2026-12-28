@@ -173,8 +173,9 @@ Tests, probes and the other development aids are in [../CLAUDE.md](../CLAUDE.md)
 
 ## Start a new session
 
-The desktop owner starts a new session with the **+** button in the web console. The same
-operation accepts a direct request. A phone token gets 403, and the agent token gets 401.
+The desktop owner and an enrolled phone start a new session with the **+** button in the web
+console. On a narrow layout or in the phone app, the button is in the session list footer. The
+same operation accepts a direct request. The agent token gets 401.
 
 ```json
 POST /api/sessions
@@ -202,8 +203,8 @@ A folder or hook review that needs trust returns 409 `needs_trust`. Repeat the r
 `cwd` or `prompt`, 409 `trust_failed`, 502 `tmux`, `host` or `agent_start`, and 504 `timeout`.
 If the start fails, the server ends its new tmux session.
 
-The **Browse** button uses an owner-only folder list. A phone token gets 403, and the agent token
-gets 401.
+The **Browse** button uses a folder list for the desktop owner and enrolled phones. The agent
+token gets 401.
 
 ```text
 GET /api/folders?host=Local&path=/absolute/path

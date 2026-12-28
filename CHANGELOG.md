@@ -8,12 +8,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- The desktop owner can start a new Claude Code, Codex or Pi session from the web console. It
-  runs in a new detached tmux session on this Mac or a configured remote, with an optional first
-  message. Codex needs a first message. A folder that needs trust requires the separate **Trust
-  this folder and start** choice. The session uses the default profile. **Browse** lists
-  subfolders on the selected machine through an owner-only folder list. On a narrow owner
-  layout, the **+** button sits in the session list footer.
+- The desktop owner and enrolled phones can start a new Claude Code, Codex or Pi session from the
+  web console. It runs in a new detached tmux session on this Mac or a configured remote, with an
+  optional first message. Codex needs a first message. A folder that needs trust requires the
+  separate **Trust this folder and start** choice. The session uses the default profile.
+  **Browse** lists subfolders on the selected machine through a folder list for the owner and
+  enrolled phones. In the phone app or a narrow layout, the **+** button sits in the session list
+  footer.
 - Touch screens use 16 px inputs and 44 px controls in the new session, folder picker and run
   command dialogs.
 

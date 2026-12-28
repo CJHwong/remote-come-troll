@@ -2831,8 +2831,12 @@ function chooseFolder() {
   closeFolderPicker();
 }
 
+function canStartSession() {
+  return state.role === "owner" || state.role === "device";
+}
+
 function openNewSession() {
-  if (state.role !== "owner") return;
+  if (!canStartSession()) return;
   ui.newSessionRequest += 1;
   const selected = state.selected;
   const hosts = newSessionHosts();
@@ -4958,8 +4962,9 @@ async function boot() {
       connect.disabled = true;
     }
   }
-  newSessionBtn.hidden = state.role !== "owner" || phoneView;
-  newSessionMobileBtn.hidden = state.role !== "owner" || phoneView;
+  const canStart = canStartSession();
+  newSessionBtn.hidden = !canStart;
+  newSessionMobileBtn.hidden = !canStart;
   applyTheme();
   bind();
   startCushions();

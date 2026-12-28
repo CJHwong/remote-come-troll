@@ -11,7 +11,7 @@ async (page) => {
   const DESKTOP = { width: 1280, height: 800 };
   const browser = page.context().browser();
 
-  async function open(viewport, touch, colorScheme = "light", screen = viewport) {
+  async function open(viewport, touch, colorScheme = "light", screen = viewport, before = null, urlPath = "/") {
     const context = await browser.newContext({ viewport, screen, hasTouch: touch, isMobile: touch, colorScheme });
     const tab = await context.newPage();
     tab.setDefaultTimeout(8000);
@@ -19,7 +19,8 @@ async (page) => {
     tab.setDefaultNavigationTimeout(30000);
     const errors = [];
     tab.on("pageerror", (error) => errors.push(String(error)));
-    await tab.goto("ORIGIN/#token=TOKEN");
+    if (before) await before(tab);
+    await tab.goto(`ORIGIN${urlPath}#token=TOKEN`);
     await tab.locator('.thread[data-session="asks"]').waitFor({ state: "attached" });
     // The page picks a session by itself, and then a phone closes the list.
     await tab.locator('.thread[aria-current="true"]').waitFor({ state: "attached" });
@@ -1797,7 +1798,20 @@ async (page) => {
   }
 
   async function checkNewSessionMobile() {
-    const { tab, close } = await open(PHONE, true);
+    const { tab, close } = await open(
+      PHONE,
+      true,
+      "light",
+      PHONE,
+      async (tab) => {
+        await tab.route("**/api/session", (route) => route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ role: "device", host: "Local" }),
+        }));
+      },
+      "/?view=phone",
+    );
     if (!(await tab.locator(".app.menu-open").count())) {
       await tab.locator("#menu-btn").click();
       await tab.waitForTimeout(350);

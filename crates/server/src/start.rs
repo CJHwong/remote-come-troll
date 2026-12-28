@@ -1,7 +1,7 @@
-//! Start a new agent session in a new detached tmux session. Only the desktop owner may
-//! use it, and a folder that needs trust needs an explicit owner choice.
+//! Start a new agent session in a new detached tmux session. The desktop owner and an
+//! enrolled phone may use it, and a folder that needs trust needs an explicit choice.
 use crate::{
-    auth::{Context, Role},
+    auth::Context,
     config::Config,
     discovery::{Discovery, Session},
     error::ApiError,
@@ -398,15 +398,7 @@ async fn wait(
 }
 
 async fn run(app: &Arc<App>, context: Context, body: &[u8]) -> Result<Value, ApiError> {
-    if context.role != Role::Owner {
-        app.trust
-            .record(context, "session.start", "deny", "owner only");
-        return Err(ApiError::new(
-            403,
-            "forbidden",
-            "Only the desktop owner can start a new session.",
-        ));
-    }
+    // The auth guard admits the desktop owner and enrolled phones on this route.
     let request: Request = serde_json::from_slice(body).map_err(|_| {
         invalid(
             "invalid_request",
@@ -513,7 +505,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_owner_can_start_a_session() {
+    async fn the_owner_and_a_phone_can_start_a_session() {
         let folder = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.agents.state_dir = folder.path().into();
@@ -527,8 +519,13 @@ mod tests {
         let app = test_app(&config, Discovery::new(config.clone()), trust.clone());
         let body = r#"{"host":"Local","runtime":"claude","cwd":"relative"}"#;
         assert_eq!(call(&app, trust.agent_token(), body).await.0, 401);
+        let (status, answer) = call(&app, &phone, "{}").await;
+        assert_eq!(
+            (status, answer["code"].as_str()),
+            (400, Some("invalid_request"))
+        );
         let (status, answer) = call(&app, &phone, body).await;
-        assert_eq!((status, answer["code"].as_str()), (403, Some("forbidden")));
+        assert_eq!((status, answer["code"].as_str()), (400, Some("cwd")));
         let owner = trust.owner_fragment().to_owned();
         let (status, answer) = call(&app, &owner, "{}").await;
         assert_eq!(

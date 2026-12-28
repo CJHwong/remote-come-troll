@@ -10,6 +10,7 @@ event or client registry record that the real clients write. The probe needs no 
 and sends nothing out.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -129,6 +130,24 @@ def check(binary):
     config.write_text(
         f'version=1\n[server]\nport={port}\n[agents]\nstate_dir="{state}"\n'
     )
+    device_token = "d" * 64
+    trust = state / "trust.json"
+    trust.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "devices": [
+                    {
+                        "peer": "a" * 64,
+                        "token_hash": hashlib.sha256(device_token.encode()).hexdigest(),
+                    }
+                ],
+                "revoked": [],
+                "configured": [],
+            }
+        )
+    )
+    trust.chmod(0o600)
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "HOME": str(home),
@@ -152,13 +171,13 @@ def check(binary):
         )
         owner = (state / "owner.token").read_text().strip()
 
-        def call(body):
+        def call(body, token=owner):
             request = urllib.request.Request(
                 f"http://127.0.0.1:{port}/api/sessions",
                 data=json.dumps(body).encode(),
                 method="POST",
                 headers={
-                    "Authorization": f"Bearer {owner}",
+                    "Authorization": f"Bearer {token}",
                     "Content-Type": "application/json",
                     "Origin": f"http://127.0.0.1:{port}",
                 },
@@ -206,6 +225,13 @@ def check(binary):
             item["path"].startswith(str(resolved) + "/") for item in answer["folders"]
         ), answer
         assert answer["truncated"] is False, answer
+
+        status, answer = folders(
+            f"host=Local&path={urllib.parse.quote(str(resolved), safe='')}",
+            token=device_token,
+        )
+        assert status == 200, (status, answer)
+        assert answer["path"] == str(resolved), answer
 
         status, answer = folders("host=Local")
         assert status == 200, (status, answer)
@@ -273,7 +299,10 @@ def check(binary):
         claude = answer["session"]
         assert (claude["runtime"], claude["host"]) == ("claude", "Local"), claude
 
-        status, answer = call({"host": "Local", "runtime": "pi", "cwd": str(project)})
+        status, answer = call(
+            {"host": "Local", "runtime": "pi", "cwd": str(project)},
+            token=device_token,
+        )
         assert status == 200, (status, answer)
         pi = answer["session"]
         assert (pi["runtime"], pi["host"]) == ("pi", "Local"), pi
@@ -283,6 +312,7 @@ def check(binary):
         for session in (codex, claude, pi):
             assert ("Local", session["id"]) in listed, (session, listed)
         assert "Local" in rows["hosts"], rows["hosts"]
+        print("ok     enrolled phone lists folders and starts Pi")
         print("ok     new session starts Claude, Codex and Pi with explicit trust")
     finally:
         server.terminate()

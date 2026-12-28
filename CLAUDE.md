@@ -28,7 +28,7 @@ changing the code. Keep that split.
 | `rc-troll setup --remote HOST` | Inspect the remote installation over SSH. |
 | `rc-troll usage [--json] [ollama\|codex\|claude]` | Read plan usage on this machine through each tool's own interface: Ollama `/api/balance`, `codex app-server`, and `claude --safe-mode -p /usage`. Claude takes about 10 seconds. |
 | `python3 tests/live-probe.py` | Launch both clients in a disposable home. Review the Codex hooks in the interactive prompt. |
-| `python3 tests/new-session-probe.py target/debug/rc-troll` | The owner-only new session API, folder listing, trust prompts, explicit trust and cleanup, with real tmux and fake agents. |
+| `python3 tests/new-session-probe.py target/debug/rc-troll` | The new session API for the owner and enrolled phones, folder listing, trust prompts, explicit trust and cleanup, with real tmux and fake agents. |
 | `python3 tests/connect-panel-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Connect panel in Playwright, and the pairing code rules over HTTP, on an isolated server and pipe. |
 | `python3 tests/phone-auth-probe.py target/debug/rc-troll` | The phone view renews its session after a server restart without a reload, and a removed device gets `auth-failed`, on a real isolated server. |
 | `python3 tests/status-clear-probe.py target/debug/rc-troll` | Clears unread sessions in the web console with a dot press, a row click and a keyboard, on an isolated server and tmux. |
@@ -81,8 +81,10 @@ The x64 Linux job also runs the connect panel probe against the real pipe, and t
    the owner browser, a phone and another local application all arrive from
    127.0.0.1. Every `/api/` route except `/api/health` and `POST /api/auth`
    requires a session cookie or bearer token. Never add a route that trusts a
-   source address. Administrative routes require the owner role; a device token
-   gets 403. The model is in `crates/server/src/auth.rs` and `docs/security.md`.
+   source address. Administrative routes, such as `/api/connect/*`, require the
+   owner role; a device token gets 403. Session start and folder listing accept
+   the owner and enrolled phones. The model is in `crates/server/src/auth.rs` and
+   `docs/security.md`.
 10. **An empty allowlist denies every peer.** A pairing code is random, single
     use, and expires. It lives only in the server's memory. The owner issues each
     code with `POST /api/connect/pair`. Starting, status polls, and QR loads never

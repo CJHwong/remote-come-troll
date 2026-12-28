@@ -1,13 +1,13 @@
-//! List folders for the new session dialog. Only the desktop owner may browse folders.
+//! List folders for the new session dialog. The desktop owner and an enrolled phone
+//! may browse folders.
 use crate::{
-    auth::{Context, Role},
     config::Config,
     error::ApiError,
     transport::{Host, quote},
     web::App,
 };
 use axum::{
-    Extension, Json,
+    Json,
     extract::{Query, State},
     response::{IntoResponse, Response},
 };
@@ -98,14 +98,8 @@ fn join(path: &str, name: &str) -> String {
     }
 }
 
-async fn run(config: &Config, context: Context, request: &Request) -> Result<Value, ApiError> {
-    if context.role != Role::Owner {
-        return Err(ApiError::new(
-            403,
-            "forbidden",
-            "Only the desktop owner can browse folders.",
-        ));
-    }
+async fn run(config: &Config, request: &Request) -> Result<Value, ApiError> {
+    // The auth guard admits the desktop owner and enrolled phones on this route.
     let name = request.host.trim();
     if name.is_empty() {
         return Err(ApiError::new(
@@ -165,13 +159,9 @@ async fn run(config: &Config, context: Context, request: &Request) -> Result<Val
     }))
 }
 
-pub async fn list(
-    State(app): State<Arc<App>>,
-    Extension(context): Extension<Context>,
-    Query(request): Query<Request>,
-) -> Response {
+pub async fn list(State(app): State<Arc<App>>, Query(request): Query<Request>) -> Response {
     let runtime = app.runtime.borrow().clone();
-    match run(&runtime.config, context, &request).await {
+    match run(&runtime.config, &request).await {
         Ok(value) => Json(value).into_response(),
         Err(error) => error.into_response(),
     }
@@ -209,7 +199,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_owner_can_list_folders() {
+    async fn the_owner_and_a_phone_can_list_folders() {
         let folder = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.agents.state_dir = folder.path().into();
@@ -223,12 +213,14 @@ mod tests {
         let app = test_app(&config, Discovery::new(config.clone()), trust.clone());
         let query = format!("host=Local&path={}", folder.path().display());
         assert_eq!(call(&app, trust.agent_token(), &query).await.0, 401);
-        let (status, answer) = call(&app, &phone, &query).await;
-        assert_eq!((status, answer["code"].as_str()), (403, Some("forbidden")));
         let owner = trust.owner_fragment().to_owned();
-        let (status, answer) = call(&app, &owner, "host=nowhere&path=%2F").await;
+        for token in [&phone, &owner] {
+            let (status, answer) = call(&app, token, &query).await;
+            assert_eq!(status, 200, "{answer}");
+        }
+        let (status, answer) = call(&app, &phone, "host=nowhere&path=%2F").await;
         assert_eq!((status, answer["code"].as_str()), (400, Some("host")));
-        let (status, answer) = call(&app, &owner, "host=Local&path=relative").await;
+        let (status, answer) = call(&app, &phone, "host=Local&path=relative").await;
         assert_eq!((status, answer["code"].as_str()), (400, Some("cwd")));
     }
 
