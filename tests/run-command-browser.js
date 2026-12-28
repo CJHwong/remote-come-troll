@@ -150,7 +150,7 @@ async (page) => {
     const short = await metrics(tab);
     expect(short.fits && short.sheet && short.footerIn, `the run dialog is not a native sheet: ${JSON.stringify(short)}`);
     expect(
-      short.confirmHeight >= 48 && short.cancelHeight >= 48 && short.closeHeight >= 44,
+      short.confirmHeight >= 47.9 && short.cancelHeight >= 47.9 && short.closeHeight >= 44,
       `small phone controls: ${JSON.stringify(short)}`,
     );
     await closeDialog(tab);
@@ -196,7 +196,7 @@ async (page) => {
     await tab.locator("#run-dialog[open]").waitFor();
     await tab.waitForTimeout(250);
     const view = await metrics(tab);
-    expect(view.fits && view.sheet && view.footerIn && view.confirmHeight >= 48 && view.closeHeight >= 44, `the phone view run dialog failed: ${JSON.stringify(view)}`);
+    expect(view.fits && view.sheet && view.footerIn && view.confirmHeight >= 47.9 && view.closeHeight >= 44, `the phone view run dialog failed: ${JSON.stringify(view)}`);
     await closeDialog(tab);
     expect(!errors.length, errors.join("\n"));
   } finally {

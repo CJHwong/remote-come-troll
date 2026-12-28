@@ -191,8 +191,9 @@ POST /api/sessions
 `host` is `Local` or a configured remote name. `runtime` is `claude`, `codex` or `pi`. `cwd`
 must be an existing absolute folder on that machine. `prompt` is optional for Claude Code and
 Pi, and required for Codex. It is passed as the first message. `trust` is optional and defaults
-to false. The server starts the agent in a new detached tmux session with the default profile.
-It returns the session after its first hook event:
+to false. The web console sends `trust: true` and warns that folder trust is on. The server
+starts the agent in a new detached tmux session with the default profile. It returns the
+session after its first hook event:
 
 ```json
 {"session": {"id": "…", "host": "Local", "runtime": "claude", "cwd": "/absolute/path", "paneId": "%3"}}

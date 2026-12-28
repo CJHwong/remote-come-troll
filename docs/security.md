@@ -211,14 +211,18 @@ configured agent binary in a new detached tmux session. The agent then runs with
 the default profile of the account that owns the server. The optional first message is passed
 as the first user message; Codex requires one before it creates a session.
 
-The first try does not trust a folder. If Claude Code shows its folder trust prompt or Codex
-shows its hook review prompt, the server stops the new tmux session and returns `needs_trust`.
-A second request with `trust: true` records an explicit owner or phone choice. Claude Code then
-accepts its folder prompt, and Codex starts with `--dangerously-bypass-hook-trust` for that
-launch. The Codex flag applies to every enabled hook for that invocation, including user, plugin
-and project hooks. Claude Code folder trust lets the project settings, hooks and MCP servers of
-that folder run. Use this choice only for folders that the owner trusts. The audit log records
-each start, its role and device key, machine, agent, folder and trust value.
+The web console sends `trust: true` when the person starts a session and shows that folder
+trust is on. Claude Code then accepts its folder prompt, and Codex starts with
+`--dangerously-bypass-hook-trust`. The Codex flag applies to every enabled hook for that
+invocation, including user, plugin and project hooks. Claude Code folder trust lets the project
+settings, hooks and MCP servers of that folder run. Use the console only for folders that the
+owner trusts.
+
+A direct request to `POST /api/sessions` still defaults `trust` to false. If Claude Code shows
+its folder trust prompt or Codex shows its hook review prompt with that default, the server
+stops the new tmux session and returns `needs_trust`. A second request with `trust: true`
+records an explicit owner or phone choice. The audit log records each start, its role and
+device key, machine, agent, folder and trust value.
 
 An enrolled phone has the same start and trust rights as the owner. Pair only a device that the
 owner trusts.

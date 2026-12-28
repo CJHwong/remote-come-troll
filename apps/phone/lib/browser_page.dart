@@ -131,24 +131,10 @@ class _BrowserPageState extends State<BrowserPage> {
   const button = document.createElement('button');
   button.type = 'button';
   button.id = 'phone-connection';
+  button.className = 'icon-btn';
   button.setAttribute('aria-label', 'Connection options');
   button.title = 'Connection options';
-  button.textContent = '›';
-  button.style.display = 'inline-flex';
-  button.style.alignItems = 'center';
-  button.style.justifyContent = 'center';
-  button.style.width = '30px';
-  button.style.height = '30px';
-  button.style.padding = '0';
-  button.style.border = '0';
-  button.style.borderRadius = '8px';
-  button.style.background = 'transparent';
-  button.style.color = 'inherit';
-  button.style.fontFamily = 'inherit';
-  button.style.fontSize = '18px';
-  button.style.lineHeight = '1';
-  button.style.cursor = 'pointer';
-  button.style.flex = 'none';
+  button.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l6 5-6 5"/></svg>';
   button.addEventListener('click', () => {
     if (window.rcTrollSay) window.rcTrollSay('connection');
     else if (window.PhoneBridge) window.PhoneBridge.postMessage('connection');

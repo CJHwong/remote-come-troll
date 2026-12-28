@@ -29,6 +29,10 @@
         <circle fill="none" stroke="currentColor" stroke-width="1.6" cx="12" cy="6" r="2"/>
         <circle fill="none" stroke="currentColor" stroke-width="1.6" cx="8" cy="14" r="2"/>
       </symbol>
+      <symbol id="i-machine" viewBox="0 0 20 20">
+        <rect fill="none" stroke="currentColor" stroke-width="1.6" x="2.5" y="3.5" width="15" height="10" rx="2"/>
+        <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M7 16.5h6M10 13.5v3"/>
+      </symbol>
     </defs>
   </svg>
   <div class="app" id="app">
@@ -51,9 +55,18 @@
               <svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg>
             </button>
             <div id="brand-menu" popover role="menu" aria-label="Actions">
-              <button type="button" role="menuitem" data-brand-action="new-session">New session</button>
-              <button type="button" role="menuitem" data-brand-action="connect">Connect</button>
-              <button type="button" role="menuitem" data-brand-action="settings">Settings</button>
+              <button type="button" role="menuitem" data-brand-action="new-session">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+                <span>New session</span>
+              </button>
+              <button type="button" role="menuitem" data-brand-action="connect">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h2v2h-2zM15 15h2v2h-2z"/></svg>
+                <span>Connect</span>
+              </button>
+              <button type="button" role="menuitem" data-brand-action="settings">
+                <svg aria-hidden="true"><use href="#i-settings"/></svg>
+                <span>Settings</span>
+              </button>
             </div>
           </div>
         </header>
@@ -119,10 +132,19 @@
           <button class="icon-btn" id="tools-toggle" type="button" popovertarget="tools-popover" aria-label="Session tools" title="Session tools" disabled>
             <svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor"><circle cx="4" cy="10" r="1.25"/><circle cx="10" cy="10" r="1.25"/><circle cx="16" cy="10" r="1.25"/></svg>
           </button>
-          <div id="tools-popover" popover>
-            <button type="button" data-tool="tasks">Tasks</button>
-            <button type="button" data-tool="files">Files</button>
-            <button type="button" data-tool="terminal">Terminal</button>
+          <div id="tools-popover" popover role="menu" aria-label="Session tools">
+            <button type="button" role="menuitem" data-tool="tasks">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 5h10M6.5 10h10M6.5 15h10"/><circle cx="3.2" cy="5" r=".8"/><circle cx="3.2" cy="10" r=".8"/><circle cx="3.2" cy="15" r=".8"/></svg>
+              <span>Tasks</span>
+            </button>
+            <button type="button" role="menuitem" data-tool="files">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h7l3 3v11H5zM12 3v4h3M8 10.5h4M8 13.5h4"/></svg>
+              <span>Files</span>
+            </button>
+            <button type="button" role="menuitem" data-tool="terminal">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zM6 8l2.5 2L6 12M11 12h3"/></svg>
+              <span>Terminal</span>
+            </button>
           </div>
         </div>
       </header>
@@ -200,11 +222,15 @@
         <div class="panel-content" id="file-index"><div class="file-list" id="files-list"></div></div>
         <p class="file-none" id="file-none" hidden>Choose a file to read it here.</p>
         <div class="file-tools" id="file-tools" role="toolbar" aria-label="File display" hidden>
-          <div class="view-switch">
-            <button id="file-as-page" type="button" aria-pressed="false">Preview</button>
-            <button id="file-as-text" type="button" aria-pressed="false">Raw</button>
-          </div>
           <button class="btn" id="file-scripts" type="button" aria-pressed="false" title="Let the scripts in this file run" hidden>Run scripts</button>
+          <div class="view-switch" role="group" aria-label="File view">
+            <button id="file-as-page" type="button" aria-pressed="false" aria-label="Preview" title="Preview">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 10s2.7-5 7.5-5 7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5Z"/><circle cx="10" cy="10" r="2.2"/></svg>
+            </button>
+            <button id="file-as-text" type="button" aria-pressed="false" aria-label="Raw" title="Raw">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l-4 5 4 5M13 5l4 5-4 5M11 4l-2 12"/></svg>
+            </button>
+          </div>
         </div>
         <div class="file-body" id="file-preview" tabindex="0" aria-label="File contents" hidden>
           <pre class="file-screen"><code id="file-text"></code></pre>
@@ -350,14 +376,30 @@
       </button>
     </header>
     <div class="dialog-body new-session-body">
-      <label for="new-session-host">Machine</label>
-      <select id="new-session-host"></select>
-      <label for="new-session-runtime">Agent</label>
-      <select id="new-session-runtime">
-        <option value="claude">Claude Code</option>
-        <option value="codex">Codex</option>
-        <option value="pi">Pi</option>
-      </select>
+      <label for="new-session-host-trigger" id="new-session-host-label">Machine</label>
+      <div class="new-session-select">
+        <button class="select-trigger" id="new-session-host-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="new-session-host-label new-session-host-value">
+          <span class="select-icon" id="new-session-host-icon" aria-hidden="true"><svg><use href="#i-machine"/></svg></span>
+          <span class="select-value" id="new-session-host-value">Local</span>
+          <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.5l5 5 5-5"/></svg>
+        </button>
+        <div class="select-menu" id="new-session-host-menu" popover role="listbox" aria-labelledby="new-session-host-label"></div>
+        <select id="new-session-host" hidden></select>
+      </div>
+      <label for="new-session-runtime-trigger" id="new-session-runtime-label">Agent</label>
+      <div class="new-session-select">
+        <button class="select-trigger" id="new-session-runtime-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="new-session-runtime-label new-session-runtime-value">
+          <span class="select-icon" id="new-session-runtime-icon" data-agent="claude" aria-hidden="true"><svg><use href="#i-claude"/></svg></span>
+          <span class="select-value" id="new-session-runtime-value">Claude Code</span>
+          <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.5l5 5 5-5"/></svg>
+        </button>
+        <div class="select-menu" id="new-session-runtime-menu" popover role="listbox" aria-labelledby="new-session-runtime-label"></div>
+        <select id="new-session-runtime" hidden>
+          <option value="claude">Claude Code</option>
+          <option value="codex">Codex</option>
+          <option value="pi">Pi</option>
+        </select>
+      </div>
       <label for="new-session-folder">Folder</label>
       <div class="new-session-folder-row">
         <input id="new-session-folder" type="text" autocomplete="off" spellcheck="false" placeholder="/absolute/path">
@@ -368,11 +410,7 @@
       </div>
       <label for="new-session-prompt">First message</label>
       <textarea id="new-session-prompt" rows="2" placeholder="Optional for Claude Code and Pi. Codex needs one."></textarea>
-      <label class="new-session-trust">
-        <input id="new-session-trust" type="checkbox">
-        <span>Trust this folder and start</span>
-      </label>
-      <p class="dialog-note">Claude Code accepts its folder trust prompt. Codex runs its enabled hooks without review for this session. Project settings and hooks can run.</p>
+      <p class="new-session-trust-note"><strong>Folder trust is on.</strong> Claude Code accepts its folder trust prompt. Codex runs its enabled hooks without review for this start. Project settings and hooks can run.</p>
       <p class="new-session-error" id="new-session-error" role="alert" hidden></p>
     </div>
     <footer class="dialog-foot">
@@ -394,7 +432,9 @@
     </header>
     <div class="dialog-body folder-dialog-body">
       <div class="folder-picker-head">
-        <button class="btn folder-up-btn" id="folder-up" type="button" disabled>Up</button>
+        <button class="btn folder-up-btn" id="folder-up" type="button" aria-label="Up one folder" title="Up one folder" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5"/></svg>
+        </button>
         <p class="folder-path" id="folder-path" aria-live="polite"></p>
       </div>
       <div class="folder-list" id="folder-list" role="group" aria-label="Subfolders"></div>

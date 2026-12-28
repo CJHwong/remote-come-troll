@@ -118,6 +118,8 @@ class PhoneSlotContract(unittest.TestCase):
         self.assertIn("window.PhoneBridge", self.phone)
         self.assertIn("postMessage('connection')", self.phone)
         self.assertIn("button.id = 'phone-connection'", self.phone)
+        self.assertIn("button.className = 'icon-btn'", self.phone)
+        self.assertNotIn("button.style.width = '30px'", self.phone)
 
 
 if __name__ == "__main__":

@@ -1127,6 +1127,12 @@ body::-webkit-scrollbar,
   margin-right: calc(-1 * var(--icon-inset));
 }
 
+@media (pointer: coarse) {
+  #phone-connection-slot:not(:empty) {
+    --icon-inset: 10px;
+  }
+}
+
 .side-foot .settings-btn {
   display: none;
   margin-right: calc(-1 * var(--icon-inset));
@@ -3178,6 +3184,93 @@ a:active {
   font-size: 14px;
 }
 .new-session-body textarea { min-height: 58px; resize: vertical; line-height: 1.4; }
+.new-session-select { position: relative; width: 100%; }
+.select-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+.select-trigger[aria-expanded="true"] { border-color: var(--accent); }
+.select-trigger:focus-visible { outline: 3px solid var(--accent-line); outline-offset: 2px; }
+.select-trigger .select-icon { flex: none; display: grid; place-items: center; width: 20px; height: 20px; color: var(--muted); pointer-events: none; }
+.select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.18s ease;
+}
+.select-trigger[aria-expanded="true"] .select-chevron { transform: rotate(180deg); }
+.select-icon svg { display: block; width: 20px; height: 20px; }
+.select-icon[data-agent="claude"] { color: var(--claude); }
+.select-icon[data-agent="codex"] { color: var(--codex); }
+.select-icon[data-agent="pi"] { color: var(--pi); }
+.select-menu {
+  min-width: 200px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 12px 32px rgb(8 12 10 / 22%), 0 2px 6px rgb(8 12 10 / 12%);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.select-menu:popover-open {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  animation: menu-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.select-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+.select-menu button + button { margin-top: 2px; }
+.select-menu button:is(:hover, :focus-visible) { background: var(--surface-2); }
+.select-menu button[aria-selected="true"] { background: var(--accent-soft); font-weight: 600; }
+.select-menu .select-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+}
+.select-menu button[aria-selected="true"] .select-check { opacity: 1; }
 .new-session-body select:focus-visible,
 .new-session-body input[type="text"]:focus-visible,
 .new-session-body textarea:focus-visible,
@@ -3185,17 +3278,16 @@ a:active {
   outline: 3px solid var(--accent-line);
   outline-offset: 2px;
 }
-.new-session-body .new-session-trust {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin-top: 14px;
+.new-session-trust-note {
+  margin: 14px 0 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warn) 11%, transparent);
   color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.45;
 }
-.new-session-trust input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.new-session-trust-note strong { font-weight: 650; }
 .new-session-body .dialog-note { margin: 2px 0 0; }
 .new-session-error {
   margin: 8px 0 0;
@@ -3244,9 +3336,11 @@ a:active {
 }
 .folder-field.empty { color: var(--muted); }
 .folder-field:focus-visible { outline: 3px solid var(--accent-line); outline-offset: 2px; }
-.folder-dialog-body { display: flex; flex-direction: column; gap: 10px; }
-.folder-picker-head { display: flex; align-items: center; gap: 8px; }
-.folder-up-btn { flex: none; min-height: 34px; padding: 4px 10px; font-size: 13px; }
+.folder-dialog-body { display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+#folder-dialog .folder-list { flex: 1 1 auto; min-height: 0; }
+.folder-picker-head { display: flex; flex: none; align-items: center; gap: 8px; }
+.folder-up-btn { flex: none; display: grid; place-items: center; width: 38px; min-height: 34px; padding: 4px; }
+.folder-up-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .folder-path {
   flex: 1;
   min-width: 0;
@@ -3338,17 +3432,10 @@ a:active {
     font-size: 16px;
   }
   .new-session-body select { padding-block: 8px; }
+  .select-trigger { min-height: 48px; padding: 10px 12px; border-radius: 12px; font-size: 16px; }
+  .select-menu button { min-height: 48px; font-size: 16px; }
   .new-session-body textarea { min-height: 88px; }
-  .new-session-body .new-session-trust {
-    min-height: 48px;
-    margin-top: 12px;
-    padding: 0 12px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--surface-2);
-    font-size: 15px;
-  }
-  .new-session-trust input { width: 22px; height: 22px; }
+  .new-session-trust-note { margin-top: 12px; border-radius: 12px; padding: 10px 12px; font-size: 13.5px; }
   .new-session-body .dialog-note { margin-top: 8px; font-size: 13px; line-height: 1.45; }
   .new-session-error { padding: 10px 12px; border-radius: 12px; font-size: 14px; }
   .new-session-folder-row input[type="text"],
@@ -3360,7 +3447,8 @@ a:active {
   #new-session-dialog .dialog-head .icon-btn,
   #run-dialog .dialog-head .icon-btn,
   #folder-dialog .dialog-head .icon-btn { width: 44px; height: 44px; }
-  .folder-up-btn { min-height: 48px; border-radius: 12px; font-size: 15px; }
+  .folder-up-btn { width: 48px; min-height: 48px; padding: 0; border-radius: 12px; }
+  .folder-up-btn svg { width: 20px; height: 20px; }
   .folder-item { min-height: 48px; font-size: 16px; }
   .folder-picker-head { min-height: 48px; }
 }
@@ -3372,7 +3460,7 @@ a:active {
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
 }
-@media (max-width: 599px) {
+@media (max-width: 599px), (pointer: coarse) and (max-width: 1099px) {
   #new-session-dialog,
   #folder-dialog,
   #run-dialog {
@@ -3426,10 +3514,12 @@ a:active {
   #folder-dialog .folder-picker-head { padding: 4px 20px 12px; gap: 10px; }
   #folder-dialog .folder-path { font-size: 13px; line-height: 1.45; }
   #folder-dialog .folder-list {
+    flex: 1 1 auto;
+    min-height: 0;
     gap: 0;
     max-height: none;
     padding: 0;
-    overflow: visible;
+    overflow-y: auto;
     border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
   }
@@ -3449,10 +3539,15 @@ a:active {
     line-height: 1.55;
   }
 }
-@media (max-width: 599px) and (prefers-reduced-motion: reduce) {
-  #new-session-dialog[open],
-  #folder-dialog[open],
-  #run-dialog[open] { animation: none; }
+@media (max-width: 599px), (pointer: coarse) and (max-width: 1099px) {
+  #folder-dialog .folder-dialog-body { overflow: hidden; }
+}
+@media (max-width: 599px), (pointer: coarse) and (max-width: 1099px) {
+  @media (prefers-reduced-motion: reduce) {
+    #new-session-dialog[open],
+    #folder-dialog[open],
+    #run-dialog[open] { animation: none; }
+  }
 }
 .composer.over { background: var(--accent-soft); }
 .composer.over,
@@ -3985,28 +4080,62 @@ a:active {
 #tools-popover {
   inset: auto max(12px, var(--edge-right)) auto auto;
   margin: 0;
-  min-width: 10rem;
-  padding: 4px;
+  min-width: 210px;
+  padding: 6px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: var(--shadow);
+  box-shadow: 0 12px 32px rgb(8 12 10 / 22%), 0 2px 6px rgb(8 12 10 / 12%);
+}
+
+#tools-popover:popover-open {
+  animation: menu-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 #tools-popover button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   width: 100%;
-  min-height: 44px;
-  padding-inline: 12px;
+  min-height: 48px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
   text-align: start;
+  cursor: pointer;
+}
+
+#tools-popover button svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--muted);
+}
+
+#tools-popover button svg circle {
+  fill: currentColor;
+  stroke: none;
 }
 
 #tools-popover button:is(:hover, :focus-visible) {
   background: var(--surface-2);
+}
+
+.head-actions:has(#tools-popover:popover-open) #tools-toggle {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
 }
 
 .brand-menu-btn {
@@ -4014,13 +4143,13 @@ a:active {
 }
 
 #brand-menu {
-  min-width: 190px;
+  min-width: 210px;
   padding: 6px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: var(--shadow);
+  box-shadow: 0 12px 32px rgb(8 12 10 / 22%), 0 2px 6px rgb(8 12 10 / 12%);
 }
 
 #brand-menu:popover-open {
@@ -4031,23 +4160,61 @@ a:active {
   margin: 0;
 }
 
+#brand-menu:popover-open {
+  animation: menu-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 #brand-menu button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   width: 100%;
-  min-height: 46px;
-  padding: 10px 12px;
+  min-height: 48px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
   color: var(--ink);
   font: inherit;
   font-size: 15px;
+  font-weight: 500;
   text-align: start;
   cursor: pointer;
 }
 
+#brand-menu button svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--muted);
+}
+
+#brand-menu button + button { margin-top: 2px; }
+
+#brand-menu button[data-brand-action="settings"] {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 10px 10px;
+}
+
 #brand-menu button:is(:hover, :focus-visible) {
   background: var(--surface-2);
+}
+
+#brand-menu-btn[aria-expanded="true"] {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--band-ink) 10%, transparent);
+  color: inherit;
 }
 
 @media (pointer: coarse) {
@@ -4463,9 +4630,11 @@ a:active {
 }
 
 .file-tools {
-  justify-content: space-between;
-  padding-block: 10px;
+  justify-content: flex-end;
+  padding-block: 6px;
 }
+
+#file-scripts { margin-right: auto; }
 
 .file-tools .btn {
   min-height: 34px;
@@ -4485,15 +4654,15 @@ a:active {
   display: grid;
   grid-template-columns: 1fr 1fr;
   isolation: isolate;
-  padding: 3px;
-  border-radius: 10px;
+  padding: 2px;
+  border-radius: 9px;
   background: var(--surface-2);
 }
 
 .view-switch::before {
   content: "";
   position: absolute;
-  inset: 3px 50% 3px 3px;
+  inset: 2px 50% 2px 2px;
   z-index: -1;
   border-radius: 7px;
   background: var(--piece);
@@ -4506,19 +4675,34 @@ a:active {
 }
 
 .view-switch button {
-  min-width: 76px;
+  display: grid;
+  place-items: center;
+  width: 32px;
   min-height: 28px;
   border: 0;
   border-radius: 7px;
   background: transparent;
-  padding: 0 12px;
+  padding: 0;
   color: var(--muted);
-  font-size: 14px;
+  cursor: pointer;
+}
+
+.view-switch button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .view-switch button[aria-pressed="true"] {
   color: var(--ink);
-  font-weight: 600;
+}
+
+@media (pointer: coarse), (max-width: 599px) {
+  .view-switch button { width: 40px; min-height: 40px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

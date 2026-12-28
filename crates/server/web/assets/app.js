@@ -608,13 +608,19 @@ const newSessionClose = $("#new-session-close");
 const newSessionCancel = $("#new-session-cancel");
 const newSessionSubmit = $("#new-session-submit");
 const newSessionHost = $("#new-session-host");
+const newSessionHostTrigger = $("#new-session-host-trigger");
+const newSessionHostValue = $("#new-session-host-value");
+const newSessionHostMenu = $("#new-session-host-menu");
 const newSessionRuntime = $("#new-session-runtime");
+const newSessionRuntimeTrigger = $("#new-session-runtime-trigger");
+const newSessionRuntimeValue = $("#new-session-runtime-value");
+const newSessionRuntimeMenu = $("#new-session-runtime-menu");
+const newSessionRuntimeIcon = $("#new-session-runtime-icon");
 const newSessionFolder = $("#new-session-folder");
 const newSessionBrowse = $("#new-session-browse");
 const folderPickBtn = $("#new-session-folder-pick");
 const folderPickText = $("#new-session-folder-pick-text");
 const newSessionPrompt = $("#new-session-prompt");
-const newSessionTrust = $("#new-session-trust");
 const newSessionErrorEl = $("#new-session-error");
 const folderDialog = $("#folder-dialog");
 const folderClose = $("#folder-close");
@@ -2737,6 +2743,131 @@ function showNewSessionError(message) {
   newSessionErrorEl.hidden = !message;
 }
 
+const AGENT_SYMBOLS = { claude: "#i-claude", codex: "#i-openai", pi: "#i-pi" };
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgIcon(symbol, className = "") {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("aria-hidden", "true");
+  if (className) svg.setAttribute("class", className);
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", symbol);
+  svg.append(use);
+  return svg;
+}
+
+function checkIcon() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "select-check");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M4 10l4 4 8-8");
+  svg.append(path);
+  return svg;
+}
+
+function syncAgentIcon() {
+  const runtime = newSessionRuntime.value || "claude";
+  const symbol = AGENT_SYMBOLS[runtime] || AGENT_SYMBOLS.claude;
+  const option = newSessionRuntime.selectedOptions[0];
+  newSessionRuntimeIcon.dataset.agent = runtime;
+  newSessionRuntimeIcon.querySelector("use")?.setAttribute("href", symbol);
+  newSessionRuntimeValue.textContent = option ? option.textContent : "Claude Code";
+}
+
+function syncHostSelect() {
+  const option = newSessionHost.selectedOptions[0];
+  newSessionHostValue.textContent = option ? option.textContent : "Local";
+}
+
+function fillSelectMenu(menu, select, symbolFor) {
+  menu.replaceChildren(...[...select.options].map((option) => {
+    const button = el("button");
+    button.type = "button";
+    button.setAttribute("role", "option");
+    button.dataset.value = option.value;
+    button.setAttribute("aria-selected", String(option.selected));
+    const icon = el("span", "select-icon");
+    icon.setAttribute("aria-hidden", "true");
+    if (Object.hasOwn(AGENT_SYMBOLS, option.value)) icon.dataset.agent = option.value;
+    icon.append(svgIcon(symbolFor(option.value)));
+    button.append(icon, el("span", "select-value", option.textContent), checkIcon());
+    return button;
+  }));
+}
+
+function placeSelectMenu(menu, trigger) {
+  const box = trigger.getBoundingClientRect();
+  const width = Math.min(box.width, innerWidth - 16);
+  const left = Math.max(8, Math.min(box.left, innerWidth - width - 8));
+  const below = innerHeight - box.bottom - 12;
+  const above = box.top - 12;
+  menu.style.left = `${left}px`;
+  menu.style.width = `${width}px`;
+  if (below < 180 && above > below) {
+    menu.style.top = "auto";
+    menu.style.bottom = `${innerHeight - box.top + 6}px`;
+    menu.style.maxHeight = `${Math.max(120, Math.min(300, above))}px`;
+  } else {
+    menu.style.bottom = "auto";
+    menu.style.top = `${box.bottom + 6}px`;
+    menu.style.maxHeight = `${Math.max(120, Math.min(300, below))}px`;
+  }
+}
+
+function bindSelect(trigger, menu, select, symbolFor) {
+  let closing = false;
+  trigger.addEventListener("pointerdown", () => {
+    if (menu.matches(":popover-open")) {
+      closing = true;
+      menu.hidePopover();
+    }
+  });
+  trigger.addEventListener("click", () => {
+    if (closing) {
+      closing = false;
+      return;
+    }
+    fillSelectMenu(menu, select, symbolFor);
+    placeSelectMenu(menu, trigger);
+    menu.showPopover();
+    trigger.setAttribute("aria-expanded", "true");
+    const selected = menu.querySelector('[aria-selected="true"]') || menu.querySelector("[role=option]");
+    selected?.focus({ preventScroll: true });
+  });
+  menu.addEventListener("toggle", () => {
+    trigger.setAttribute("aria-expanded", String(menu.matches(":popover-open")));
+  });
+  menu.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-value]");
+    if (!item) return;
+    select.value = item.dataset.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    menu.hidePopover();
+    trigger.focus({ preventScroll: true });
+  });
+  menu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      menu.hidePopover();
+      trigger.focus({ preventScroll: true });
+      return;
+    }
+    const items = [...menu.querySelectorAll("[role=option]")];
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement);
+    let next;
+    if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    else if (event.key === "ArrowDown") next = (at + 1 + items.length) % items.length;
+    else if (event.key === "ArrowUp") next = (at - 1 + items.length) % items.length;
+    else return;
+    event.preventDefault();
+    items[next].focus({ preventScroll: true });
+  });
+}
+
 function syncFolderField() {
   const value = newSessionFolder.value;
   folderPickText.textContent = value || "Choose a folder";
@@ -2832,6 +2963,7 @@ async function loadFolders(host, path, allowFallback = true, restoreFocus = fals
       button.addEventListener("click", () => void loadFolders(host, folder.path, false, true));
       return button;
     }));
+    folderList.scrollTop = 0;
     if (!folders.length) setFolderStatus("No subfolders. Choose this folder or go up.");
     else if (data.truncated) setFolderStatus(`Showing the first ${folders.length} folders. Type the path to open another folder.`);
     else setFolderStatus("");
@@ -2851,7 +2983,6 @@ function openFolderPicker() {
 function chooseFolder() {
   if (!ui.folderPath) return;
   newSessionFolder.value = ui.folderPath;
-  newSessionTrust.checked = false;
   showNewSessionError("");
   syncFolderField();
   closeFolderPicker();
@@ -2872,11 +3003,12 @@ function openNewSession() {
     return option;
   }));
   newSessionHost.value = selected?.host && hosts.includes(selected.host) ? selected.host : "Local";
+  syncHostSelect();
   newSessionRuntime.value = ["claude", "codex", "pi"].includes(selected?.runtime) ? selected.runtime : "claude";
+  syncAgentIcon();
   newSessionFolder.value = selected?.host === newSessionHost.value && selected?.cwd ? selected.cwd : "";
   syncFolderField();
   newSessionPrompt.value = "";
-  newSessionTrust.checked = false;
   showNewSessionError("");
   if (folderDialog.open) folderDialog.close();
   resetFolderPicker();
@@ -2908,14 +3040,12 @@ async function submitNewSession() {
     const response = await fetch("/api/sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ host, runtime, cwd, trust: newSessionTrust.checked, prompt: newSessionPrompt.value }),
+      body: JSON.stringify({ host, runtime, cwd, trust: true, prompt: newSessionPrompt.value }),
     });
     if (request !== ui.newSessionRequest || !newSessionDialog.open) return;
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const message = data.error || `Could not start the session (HTTP ${response.status}).`;
-      showNewSessionError(data.code === "needs_trust" ? `${message} Tick Trust this folder and start, then try again.` : message);
-      if (data.code === "needs_trust") newSessionTrust.focus();
+      showNewSessionError(data.error || `Could not start the session (HTTP ${response.status}).`);
       return;
     }
     const row = data.session;
@@ -4341,8 +4471,12 @@ function updateToolBadges() {
   tasksBtn.setAttribute("aria-label", tasksBtn.title);
   filesBtn.title = fileCount ? `Files: ${fileCount} in this session` : "Files";
   filesBtn.setAttribute("aria-label", filesBtn.title);
-  taskEntry.textContent = taskCount ? `Tasks (${taskCount})` : "Tasks";
-  fileEntry.textContent = fileCount ? `Files (${fileCount})` : "Files";
+  const setEntry = (button, text) => {
+    const label = button.querySelector("span") || button;
+    label.textContent = text;
+  };
+  setEntry(taskEntry, taskCount ? `Tasks (${taskCount})` : "Tasks");
+  setEntry(fileEntry, fileCount ? `Files (${fileCount})` : "Files");
 }
 
 function renderTasks() {
@@ -4867,20 +5001,19 @@ function bind() {
   folderChoose.addEventListener("click", chooseFolder);
   folderDialog.addEventListener("close", () => resetFolderPicker());
   newSessionFolder.addEventListener("input", () => {
-    newSessionTrust.checked = false;
     syncFolderField();
   });
-  newSessionRuntime.addEventListener("change", () => {
-    newSessionTrust.checked = false;
-  });
+  newSessionRuntime.addEventListener("change", syncAgentIcon);
+  bindSelect(newSessionHostTrigger, newSessionHostMenu, newSessionHost, () => "#i-machine");
+  bindSelect(newSessionRuntimeTrigger, newSessionRuntimeMenu, newSessionRuntime, (value) => AGENT_SYMBOLS[value] || AGENT_SYMBOLS.claude);
   newSessionFolder.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
     void submitNewSession();
   });
   newSessionHost.addEventListener("change", () => {
+    syncHostSelect();
     closeFolderPicker();
-    newSessionTrust.checked = false;
     newSessionFolder.value = "";
     syncFolderField();
     showNewSessionError("");

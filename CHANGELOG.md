@@ -10,15 +10,20 @@ All notable changes to this project are recorded here. The format follows
 
 - The desktop owner and enrolled phones can start a new Claude Code, Codex or Pi session from the
   web console. It runs in a new detached tmux session on this Mac or a configured remote, with an
-  optional first message. Codex needs a first message. A folder that needs trust requires the
-  separate **Trust this folder and start** choice. The session uses the default profile.
-  **Browse** lists subfolders on the selected machine through a folder list for the owner and
-  enrolled phones. In the phone app or a narrow layout, the **+** button sits in the session list
-  footer.
+  optional first message. Codex needs a first message. The web console trusts the selected
+  folder for the start and warns that project settings and hooks can run. The session uses the
+  default profile. **Browse** lists subfolders on the selected machine through a folder list for
+  the owner and enrolled phones. In the phone app or a narrow layout, the **+** button sits in
+  the session list footer.
 - Touch screens use 16 px inputs. Phone dialogs open as bottom sheets with a drag handle and
   48 px controls, and the folder field is a read-only picker. The console blocks page zoom. In
-  medium layouts the header actions collapse into one menu, and the phone connection control
-  stays at the far right of the footer.
+  medium layouts the header actions collapse into one styled menu, and the phone connection
+  control matches the other footer buttons at the far right. The folder path stays fixed while
+  the folder list scrolls, and phone dialogs keep their actions at the bottom edge. The folder
+  Up button uses an arrow icon. Machine and agent use styled dropdown menus with icons and a
+  check beside the current choice; no native select menu opens. The smallest phone layout uses
+  the same styled dropdown for Tasks, Files and Terminal. The file preview and raw switch is
+  compact, icon-only and sits at the top right of the preview.
 
 ### Fixed
 
