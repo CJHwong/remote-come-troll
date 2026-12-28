@@ -17,6 +17,12 @@ All notable changes to this project are recorded here. The format follows
 - Touch screens use 16 px inputs and 44 px controls in the new session, folder picker and run
   command dialogs.
 
+### Fixed
+
+- Claude usage reads the default plan again when the app inherits
+  `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`. Before, `/usage` returned generic cost output and the
+  panel showed **Not working**.
+
 ## [0.13.0] - 2026-12-27
 
 ### Added

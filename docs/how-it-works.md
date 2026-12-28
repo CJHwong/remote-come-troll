@@ -183,10 +183,10 @@ The app reads on this schedule from launch, also while the web server is
 stopped.
 
 The app always reads the default Claude and Codex profiles. It starts each tool
-without `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `CLAUDECODE`, because the app
-inherits the environment of whatever started it. A launch from a terminal that
-runs under another profile would otherwise show that profile's account, with
-nothing to say so. `rc-troll usage` typed in a terminal keeps that terminal's
+without `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CLAUDECODE` and
+`CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`, because the app inherits the environment
+of whatever started it. A launch from a terminal that runs under another profile
+would otherwise show that profile's account, with nothing to say so. `rc-troll usage` typed in a terminal keeps that terminal's
 profile, so `CLAUDE_CONFIG_DIR=~/.claude-work rc-troll usage claude` reads the
 work account.
 

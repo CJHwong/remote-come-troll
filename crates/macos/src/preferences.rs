@@ -2271,7 +2271,15 @@ mod tests {
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
         removed.sort();
-        assert_eq!(removed, ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+        assert_eq!(
+            removed,
+            [
+                "CLAUDECODE",
+                "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+                "CLAUDE_CONFIG_DIR",
+                "CODEX_HOME",
+            ]
+        );
     }
     #[test]
     fn only_revoke_skips_its_confirm_in_a_check() {
