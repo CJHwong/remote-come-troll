@@ -28,6 +28,9 @@ AGENTS = """
 import json, os, socket, sys, time, uuid
 from pathlib import Path
 agent = Path(sys.argv[0]).name
+if agent == "claude" and "--json" in sys.argv:
+    print("[]", flush=True)
+    sys.exit(0)
 
 def write_event(agent, session, title):
     home = Path(os.environ["HOME"])
@@ -58,7 +61,7 @@ if agent == "codex" and "--dangerously-bypass-hook-trust" not in sys.argv:
         "  3. Continue without trusting (hooks won't run)",
         flush=True,
     )
-    time.sleep(60)
+    time.sleep(300)
     sys.exit(0)
 if agent == "claude":
     print(
@@ -67,7 +70,7 @@ if agent == "claude":
         flush=True,
     )
     if b"\\x1b[B" not in sys.stdin.buffer.read(4):
-        time.sleep(60)
+        time.sleep(300)
         sys.exit(0)
     session = str(uuid.uuid4())
     path = Path(os.environ["HOME"]) / ".claude/sessions" / f"{os.getpid()}.json"
@@ -84,11 +87,11 @@ if agent == "claude":
         )
     )
     write_event("claude", session, "Fake Claude")
-    time.sleep(60)
+    time.sleep(300)
     sys.exit(0)
 session = str(uuid.uuid4())
 write_event(agent, session, f"Fake {agent}")
-time.sleep(60)
+time.sleep(300)
 """
 
 
