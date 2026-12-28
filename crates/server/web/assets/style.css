@@ -2730,16 +2730,33 @@ body::-webkit-scrollbar,
   overflow-wrap: anywhere;
 }
 
+/* Question keys use the same grouped keys as the terminal sidebar. */
 .dock-keys {
-  display: grid;
-  grid-template-columns: repeat(9, minmax(0, 1fr));
-  gap: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
 }
 
-.dock-keys .btn {
+.dock-keys .key-group {
+  flex: none;
+  border-radius: 10px;
+}
+
+.dock-keys .key-group .key {
+  flex: 0 0 auto;
+  min-width: 44px;
   min-height: 42px;
-  padding: 0;
-  background: var(--surface);
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.dock-keys .key-group.answers .key {
+  color: var(--accent);
+  font-weight: 650;
 }
 
 .dock-foot.keys {
@@ -3841,14 +3858,52 @@ a:active {
   }
 }
 
-/* Touch widths under a desktop breakpoint get two rows, so every key stays 40 px wide. */
+/* Touch widths under a desktop breakpoint get two rows, so every key stays wide enough. */
 @media (max-width: 599px), (pointer: coarse) and (max-width: 1099px) {
   .dock-keys {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
   }
 
-  .dock-keys .btn {
+  .dock-keys .key-group,
+  .dock-keys .key-group.arrows,
+  .dock-keys .key-group.controls {
+    flex: 2 1 auto;
+  }
+
+  .dock-keys .key-group.answers {
+    flex: 1 0 100%;
+  }
+
+  .dock-keys .key-group.enter {
+    flex: 1 1 auto;
+  }
+
+  .dock-keys .key-group .key {
+    flex: 1 1 auto;
+    min-width: 42px;
     min-height: 46px;
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 379px) {
+  .dock-keys {
+    gap: 4px;
+  }
+
+  .dock-keys .key-group.controls,
+  .dock-keys .key-group.arrows {
+    flex: 2 1 auto;
+    order: 0;
+  }
+
+  .dock-keys .key-group.enter {
+    flex: 1 1 auto;
+  }
+
+  .dock-keys .key-group .key {
+    padding: 0 4px;
+    font-size: 14px;
   }
 }
 
@@ -4648,67 +4703,51 @@ a:active {
   color: var(--accent);
 }
 
-/* One track with two sides. The raised piece slides to the side in use. */
+/* The preview and raw switch shares the grouped key shape of the terminal buttons. */
 .view-switch {
-  position: relative;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  isolation: isolate;
-  padding: 2px;
-  border-radius: 9px;
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 10px;
   background: var(--surface-2);
-}
-
-.view-switch::before {
-  content: "";
-  position: absolute;
-  inset: 2px 50% 2px 2px;
-  z-index: -1;
-  border-radius: 7px;
-  background: var(--piece);
-  box-shadow: 0 1px 3px var(--cast);
-  transition: translate 0.24s cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-.view-switch:has(#file-as-text[aria-pressed="true"])::before {
-  translate: 100% 0;
 }
 
 .view-switch button {
   display: grid;
   place-items: center;
-  width: 32px;
-  min-height: 28px;
+  width: 38px;
+  min-height: 34px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 10px;
   background: transparent;
   padding: 0;
   color: var(--muted);
   cursor: pointer;
 }
 
+@media (hover: hover) {
+  .view-switch button:hover:not([aria-pressed="true"]) {
+    background: var(--surface-3);
+    color: var(--ink);
+  }
+}
+
 .view-switch button svg {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.7;
+  stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 .view-switch button[aria-pressed="true"] {
-  color: var(--ink);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 @media (pointer: coarse), (max-width: 599px) {
-  .view-switch button { width: 40px; min-height: 40px; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .view-switch::before {
-    transition: none;
-  }
+  .view-switch button { width: 42px; min-height: 42px; }
 }
 
 .screen-wrap {

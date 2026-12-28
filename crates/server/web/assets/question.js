@@ -1,12 +1,19 @@
 // The panel that takes the place of the message box while an agent waits for you.
 // It shows the agent's question with its choices. For a prompt that the server cannot
 // read, such as a permission request, it shows the end of the terminal and its keys.
+import { agentKind } from "./agents.js";
 import { peek } from "./troll.js";
 
-const KEYS = [
-  ["Esc", "Escape"], ["Tab", "Tab"], ["1", "1"], ["2", "2"], ["3", "3"],
-  ["↑", "Up"], ["↓", "Down"], ["Shift+←", "S-Left", "Shift+Left"], ["Enter", "Enter"],
+const KEY_GROUPS = [
+  ["answers", [["1", "1"], ["2", "2"], ["3", "3"]]],
+  ["controls", [["Esc", "Escape"], ["Tab", "Tab"]]],
+  ["arrows", [["↑", "Up"], ["↓", "Down"], ["Shift+←", "S-Left", "Shift+Left"]]],
+  ["enter", [["Enter", "Enter"]]],
 ];
+/** Only Codex uses Shift+Left to reopen its queued question. */
+const keysFor = (session) => KEY_GROUPS
+  .map(([group, keys]) => [group, keys.filter(([, key]) => key !== "S-Left" || agentKind(session.runtime) === "codex")])
+  .filter(([, keys]) => keys.length);
 const READ_EVERY = 1500;
 const LAST_LINES = 60;
 /** The agent's own hook clears the prompt soon after the answer. */
@@ -240,12 +247,16 @@ export function questionPanel(root, api) {
 
   function drawKeys() {
     screen = el("pre", { className: "screen dock-screen", tabIndex: 0, ariaLabel: "End of the terminal", textContent: "Reading the terminal" });
-    const keys = KEYS.map(([label, key, spoken]) => {
-      const node = button("btn", () => press(key), label);
-      node.ariaLabel = `Send ${spoken || key}`;
-      return node;
-    });
-    const row = el("div", { className: "dock-keys", role: "group", ariaLabel: "Terminal keys" }, ...keys);
+    const groups = keysFor(session).map(([group, keys]) => el(
+      "div",
+      { className: `key-group ${group}` },
+      ...keys.map(([label, key, spoken]) => {
+        const node = button("key", () => press(key), label);
+        node.ariaLabel = `Send ${spoken || key}`;
+        return node;
+      }),
+    ));
+    const row = el("div", { className: "dock-keys", role: "group", ariaLabel: "Terminal keys" }, ...groups);
     const known = session.question;
     const back = known && draft().state === "open" && button("plain", () => {
       draft().byKeys = false;
