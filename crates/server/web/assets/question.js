@@ -5,7 +5,7 @@ import { peek } from "./troll.js";
 
 const KEYS = [
   ["Esc", "Escape"], ["Tab", "Tab"], ["1", "1"], ["2", "2"], ["3", "3"],
-  ["↑", "Up"], ["↓", "Down"], ["Enter", "Enter"],
+  ["↑", "Up"], ["↓", "Down"], ["Shift+←", "S-Left", "Shift+Left"], ["Enter", "Enter"],
 ];
 const READ_EVERY = 1500;
 const LAST_LINES = 60;
@@ -240,9 +240,9 @@ export function questionPanel(root, api) {
 
   function drawKeys() {
     screen = el("pre", { className: "screen dock-screen", tabIndex: 0, ariaLabel: "End of the terminal", textContent: "Reading the terminal" });
-    const keys = KEYS.map(([label, key]) => {
+    const keys = KEYS.map(([label, key, spoken]) => {
       const node = button("btn", () => press(key), label);
-      node.ariaLabel = `Send ${key}`;
+      node.ariaLabel = `Send ${spoken || key}`;
       return node;
     });
     const row = el("div", { className: "dock-keys", role: "group", ariaLabel: "Terminal keys" }, ...keys);

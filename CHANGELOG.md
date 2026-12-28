@@ -19,13 +19,14 @@ All notable changes to this project are recorded here. The format follows
   the session list footer.
 - Touch screens use 16 px inputs. Phone dialogs open as bottom sheets with a drag handle and
   48 px controls, and the folder field is a read-only picker. The console blocks page zoom. In
-  medium layouts the header actions collapse into one styled menu, and the phone connection
-  control matches the other footer buttons at the far right. The folder path stays fixed while
-  the folder list scrolls, and phone dialogs keep their actions at the bottom edge. The folder
-  Up button uses an arrow icon. Machine and agent use styled dropdown menus with icons and a
-  check beside the current choice; no native select menu opens. The smallest phone layout uses
-  the same styled dropdown for Tasks, Files and Terminal. The file preview and raw switch is
-  compact, icon-only and sits at the top right of the preview.
+  medium layouts the header actions collapse into one styled menu. In the phone app, press the
+  server status message to open the connection menu; the footer has no injected button. The
+  folder path stays fixed while the folder list scrolls, and phone dialogs keep their actions
+  at the bottom edge. The folder Up button uses an arrow icon. Machine and agent use styled
+  dropdown menus with icons and a check beside the current choice; no native select menu
+  opens. The smallest phone layout uses the same styled dropdown for Tasks, Files and Terminal.
+  The file preview and raw switch is compact, icon-only and sits at the top right of the
+  preview. Codex queued questions include a **Shift+←** key in the console.
 
 ### Fixed
 

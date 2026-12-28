@@ -4715,6 +4715,20 @@ function closeMenu() {
 /* Bindings */
 
 function bind() {
+  if (phoneBridge()) {
+    sideState.classList.add("phone-action");
+    sideState.setAttribute("role", "button");
+    sideState.setAttribute("aria-live", "polite");
+    sideState.setAttribute("aria-haspopup", "dialog");
+    sideState.tabIndex = 0;
+    const openPhoneConnection = () => sayToPhone("connection");
+    sideState.addEventListener("click", openPhoneConnection);
+    sideState.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      openPhoneConnection();
+    });
+  }
   const remembered = storage.get("rct.selected");
   if (remembered) {
     ui.selectedId = remembered;

@@ -187,8 +187,11 @@ async (page) => {
     const cut = await tab.locator(".dock-screen").evaluate((view) => view.scrollHeight - view.clientHeight);
     expect(cut <= 1, `the short prompt is cut by ${cut} px`);
     const sent = tab.waitForRequest("**/keys");
-    await tab.locator(".dock-keys").getByText("Enter").click();
+    await tab.locator(".dock-keys").getByText("Enter", { exact: true }).click();
     expect((await sent).postDataJSON().key === "Enter", "the wrong key was sent");
+    const shifted = tab.waitForRequest("**/keys");
+    await tab.locator(".dock-keys").getByText("Shift+←", { exact: true }).click();
+    expect((await shifted).postDataJSON().key === "S-Left", "the wrong shift key was sent");
     await tab.locator(".dock-head").click();
     await tab.locator(".dock-screen").waitFor({ state: "hidden" });
     await choose(tab, "asks");
@@ -1815,6 +1818,10 @@ async (page) => {
       "light",
       PHONE,
       async (tab) => {
+        await tab.addInitScript(() => {
+          window.__phone = [];
+          window.PhoneBridge = { postMessage: (text) => window.__phone.push(text) };
+        });
         await tab.route("**/api/session", (route) => route.fulfill({
           status: 200,
           contentType: "application/json",
@@ -1828,6 +1835,9 @@ async (page) => {
       await tab.waitForTimeout(350);
     }
     expect(!(await tab.locator("#new-session-btn").isVisible()), "the desktop new session button shows on a phone");
+    expect(!(await tab.locator("#phone-connection-slot, #phone-connection").count()), "the injected connection control is still in the footer");
+    await tab.locator("#side-state").click();
+    expect((await tab.evaluate(() => window.__phone || [])).includes("connection"), "the server status did not open the connection menu");
     const entry = tab.locator("#new-session-mobile-btn");
     expect(await entry.isVisible(), "the phone layout has no new session button");
     await entry.click();

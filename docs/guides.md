@@ -166,7 +166,7 @@ The panel shows the question that Claude Code or Codex asks, with its choices. P
 
 The server checks that the same question is still open, and then presses the keys in the agent's own dialog. If the question has changed, or someone moved it at the terminal, nothing is sent and the panel says so. If the server cannot confirm the answer, the panel opens **Terminal** and does not send it again.
 
-A permission prompt has no choices here, and neither has a dialog of a Pi extension. The panel shows the end of the terminal and the keys to answer it. **Terminal keys** shows the same view for a question. Press the title, or pull it down, to fold the panel and read the reply above it.
+A permission prompt has no choices here, and neither has a dialog of a Pi extension. The panel shows the end of the terminal and the keys to answer it. **Terminal keys** shows the same view for a question. For Codex, **Shift+←** opens the queued question that waits for an answer. Press the title, or pull it down, to fold the panel and read the reply above it.
 
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 

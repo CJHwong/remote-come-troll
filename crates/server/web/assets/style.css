@@ -1119,27 +1119,24 @@ body::-webkit-scrollbar,
   margin-right: auto;
 }
 
-#phone-connection-slot:empty {
-  display: none;
+.side-foot .sse.phone-action {
+  margin: -4px -6px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  cursor: pointer;
 }
 
-#phone-connection-slot:not(:empty) {
-  margin-right: calc(-1 * var(--icon-inset));
+@media (hover: hover) {
+  .side-foot .sse.phone-action:hover { background: var(--surface-2); color: var(--ink); }
 }
 
-@media (pointer: coarse) {
-  #phone-connection-slot:not(:empty) {
-    --icon-inset: 10px;
-  }
-}
+.side-foot .sse.phone-action:active { background: var(--surface-2); }
+
+.side-foot .sse.phone-action:focus-visible { outline: 3px solid var(--accent-line); outline-offset: 2px; }
 
 .side-foot .settings-btn {
   display: none;
   margin-right: calc(-1 * var(--icon-inset));
-}
-
-.side-foot:has(#phone-connection-slot:not(:empty)) .settings-btn {
-  margin-right: 0;
 }
 
 .side-foot .side-new-session {
@@ -2735,7 +2732,7 @@ body::-webkit-scrollbar,
 
 .dock-keys {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(9, minmax(0, 1fr));
   gap: 7px;
 }
 
@@ -3839,16 +3836,19 @@ a:active {
     display: none;
   }
 
+  .question .peek {
+    right: 26px;
+  }
+}
+
+/* Touch widths under a desktop breakpoint get two rows, so every key stays 40 px wide. */
+@media (max-width: 599px), (pointer: coarse) and (max-width: 1099px) {
   .dock-keys {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 
   .dock-keys .btn {
     min-height: 46px;
-  }
-
-  .question .peek {
-    right: 26px;
   }
 }
 

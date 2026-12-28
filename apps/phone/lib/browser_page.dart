@@ -117,32 +117,6 @@ class _BrowserPageState extends State<BrowserPage> {
       uri.host == '127.0.0.1' &&
       uri.port == widget.port;
 
-  /// The page owns an empty #phone-connection-slot in its sidebar footer. This
-  /// script fills it with a chevron button. A tap posts to PhoneBridge, which
-  /// opens the native connection sheet. An older page can put its slot in the
-  /// top bar, so the footer is the host unless the slot is already inside it.
-  static const _connectionTrigger = """
-(() => {
-  if (document.getElementById('phone-connection')) return;
-  const slot = document.getElementById('phone-connection-slot');
-  const footer = document.querySelector('.side-foot');
-  const host = slot && footer && footer.contains(slot) ? slot : footer;
-  if (!host) return;
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.id = 'phone-connection';
-  button.className = 'icon-btn';
-  button.setAttribute('aria-label', 'Connection options');
-  button.title = 'Connection options';
-  button.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l6 5-6 5"/></svg>';
-  button.addEventListener('click', () => {
-    if (window.rcTrollSay) window.rcTrollSay('connection');
-    else if (window.PhoneBridge) window.PhoneBridge.postMessage('connection');
-  });
-  host.appendChild(button);
-})();
-""";
-
   @override
   void initState() {
     super.initState();
@@ -181,7 +155,7 @@ class _BrowserPageState extends State<BrowserPage> {
             _ready = true;
             unawaited(_lockZoom());
             unawaited(_openTapped());
-            unawaited(_installConnectionTrigger());
+            unawaited(_installPhoneBridge());
           },
           onWebResourceError: (error) {
             if (!(error.isForMainFrame ?? true)) return;
@@ -236,16 +210,15 @@ class _BrowserPageState extends State<BrowserPage> {
     }
   }
 
-  Future<void> _installConnectionTrigger() async {
+  Future<void> _installPhoneBridge() async {
     try {
       final current = Uri.tryParse(await _controller.currentUrl() ?? '');
       if (current == null || !_trusted(current)) return;
       await _controller.runJavaScript(
         'if (window.rcTrollSeal) window.rcTrollSeal(${jsonEncode(_seal.key)});',
       );
-      await _controller.runJavaScript(_connectionTrigger);
     } catch (_) {
-      // The page still works without the header control.
+      // The page still works without the bridge key.
     }
   }
 
