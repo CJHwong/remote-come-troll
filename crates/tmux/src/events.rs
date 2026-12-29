@@ -1,4 +1,5 @@
 use crate::model::{Entry, Process, belongs};
+use rc_troll_session::{Event, Official, Position, State};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -65,79 +66,88 @@ fn local_day() -> io::Result<String> {
     ))
 }
 
-#[derive(Default, Deserialize)]
-pub struct Record {
-    #[serde(default)]
-    pub event: String,
-    pub session: Option<String>,
-    pub agent_id: Option<String>,
-    pub agent: Option<String>,
-    pub tool: Option<String>,
-    pub questions: Option<u32>,
-    pub notification_type: Option<String>,
-    pub turn: Option<String>,
-    pub agent_pid: Option<u32>,
-    pub agent_start: Option<String>,
-    pub tmux: Option<String>,
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub ts: f64,
-    #[serde(skip)]
-    pub position: String,
-}
-
-/// Seconds a subagent start counts with no stop, on the parent clock.
-///
-/// A subagent sends nothing between its start and its stop, and a cancelled one
-/// sends no stop at all. Without a limit, one lost stop keeps the row working for
-/// the life of the session. A teammate starts again on every message, so each
-/// start renews it. The menu bar panel uses the same limit.
-const CHILD_LIMIT: f64 = rc_troll_session::SUBAGENT_TTL_SECONDS as f64;
-
+/// One session of this machine. The shared reducer owns every rule about its state, so the
+/// sidebar, the menu and the web console cannot disagree.
 #[derive(Default)]
-struct Session {
-    pane: String,
-    agent: String,
-    pid: u32,
-    started: String,
-    phase: Option<rc_troll_session::State>,
-    questions: rc_troll_session::Questions,
-    /// Running subagents by id, with the time of the latest start.
-    children: HashMap<String, f64>,
+struct Tracked {
+    session: rc_troll_session::Session,
     sequence: u64,
-    cwd: String,
-    updated: f64,
-    completion: String,
-    attention: String,
-    /// When the agent last stopped or asked. A later reminder does not move it.
-    needs_since: f64,
+    /// When the last subagent of a finished turn stopped. The wait starts there.
+    rested: i64,
 }
 
-impl Session {
-    fn child(&mut self, event: &str, child: String, ts: f64, completion: &str) {
-        if event == "SubagentStart" {
-            self.children.insert(child, ts);
-            return;
-        }
-        if event != "SubagentStop" {
-            return;
-        }
-        self.children.remove(&child);
-        // The sidebar acknowledges the last child's completion. The menu keeps the parent's Stop position.
-        if self.children.is_empty() && self.phase == Some(rc_troll_session::State::Idle) {
-            self.completion = completion.into();
-            self.attention = completion.into();
-            self.needs_since = ts;
-        }
+impl Tracked {
+    fn attention(&self) -> String {
+        let position = self.session.ask_position.as_ref();
+        position.map_or_else(String::new, |p| format!("{}:{}", p.file, p.offset))
     }
 
-    /// Forget every start older than the limit, measured from the newest parent
-    /// event. The completion stays at the last Stop: no later moment finished it.
-    fn forget_stale_children(&mut self) {
-        let updated = self.updated;
-        self.children
-            .retain(|_, started| updated - *started < CHILD_LIMIT);
+    /// `seen` is the tmux marker of the pane. It covers every ask up to its position.
+    fn acknowledged(&self, seen: &str) -> bool {
+        let Some(ask) = self.session.ask_position.as_ref() else {
+            return true;
+        };
+        let shared = self.session.acknowledged.as_ref();
+        shared.is_some_and(|end| end.covers(ask.parts()))
+            || rc_troll_session::marker_parts(seen).is_some_and(|end| end >= ask.parts())
     }
+
+    fn needs_since(&self) -> i64 {
+        self.session.asked.max(self.rested)
+    }
+
+    fn state(&self, official: Option<(Official, i64)>, now: i64) -> &'static str {
+        if self.session.position.is_none() {
+            return "";
+        }
+        if let Some((status, published)) = official
+            && rc_troll_session::supersedes(published, self.session.phase_time())
+        {
+            return status.phase(&self.session).label();
+        }
+        // A permission reminder can arrive without a request, so it leaves the state alone.
+        if !self.session.blocking.is_empty() {
+            return State::Waiting.label();
+        }
+        if self.session.busy_at(now) {
+            return State::Running.label();
+        }
+        self.session.state.label()
+    }
+
+    /// The background tasks that run while the agent does not.
+    fn tasks(&self, official: Option<(Official, i64)>) -> u32 {
+        official.map_or(self.session.tasks, |(status, published)| {
+            status.tasks(&self.session, published)
+        })
+    }
+
+    /// The status that Claude Code publishes for this process, and its time in milliseconds.
+    fn official(&self, identifier: &str) -> Option<(Official, i64)> {
+        let pid = self.session.pid?;
+        if self.session.agent != "claude" {
+            return None;
+        }
+        let home = if self.session.agent_home.is_empty() {
+            Path::new(&std::env::var_os("HOME")?).join(".claude")
+        } else {
+            PathBuf::from(&self.session.agent_home)
+        };
+        let text = fs::read(home.join(format!("sessions/{pid}.json"))).ok()?;
+        let published: Published = serde_json::from_slice(&text).ok()?;
+        (published.session_id == identifier)
+            .then(|| Some((Official::parse(&published.status)?, published.since)))?
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Published {
+    #[serde(rename = "sessionId")]
+    session_id: String,
+    status: String,
+    #[serde(rename = "statusUpdatedAt")]
+    since: i64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -159,7 +169,7 @@ pub struct Reader {
     root: PathBuf,
     host: String,
     cursors: HashMap<PathBuf, (u64, u64)>,
-    sessions: HashMap<String, Session>,
+    sessions: HashMap<String, Tracked>,
     sequence: u64,
 }
 
@@ -223,89 +233,37 @@ impl Reader {
                 break;
             }
             offset += count as u64;
-            if let Ok(mut record) = serde_json::from_slice::<Record>(&line) {
-                record.position = format!(
-                    "{}:{offset}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
+            if let Ok(record) = serde_json::from_slice::<Event>(&line) {
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                self.apply(
+                    record,
+                    Position {
+                        file: file.into_owned(),
+                        offset,
+                    },
                 );
-                self.apply(record);
             }
         }
         self.cursors.insert(path, (metadata.ino(), offset));
         Ok(false)
     }
 
-    pub fn apply(&mut self, record: Record) {
-        let Some(identifier) = record.session else {
+    fn apply(&mut self, record: Event, position: Position) {
+        let Some(identifier) = record.session.clone() else {
             return;
         };
-        // A sidebar press is not agent activity. Folding it in would move the
-        // attention position past the ask it covers and make the row unread again.
-        if record.event == ACKNOWLEDGED {
-            return;
+        let tracked = self.sessions.entry(identifier).or_default();
+        // A clear is not agent activity, so it does not choose which session owns the pane.
+        if record.event != ACKNOWLEDGED {
+            self.sequence += 1;
+            tracked.sequence = self.sequence;
         }
-        self.sequence += 1;
-        let session = self.sessions.entry(identifier).or_default();
-        session.sequence = self.sequence;
-        if let Some(child) = record.agent_id {
-            session.child(&record.event, child, record.ts, &record.position);
-            return;
-        }
-        session.updated = session.updated.max(record.ts);
-        session.forget_stale_children();
-        if let Some(cwd) = record.cwd {
-            session.cwd = cwd;
-        }
-        if let Some(agent) = record.agent {
-            session.agent = agent;
-        }
-        if let Some(pane) = record.tmux {
-            session.pane = pane;
-        }
-        if let Some(pid) = record.agent_pid {
-            // A subagent runs inside its parent process, so it ends with it. A
-            // cancelled or crashed one never sends a stop.
-            if pid != 0 && session.pid != pid {
-                session.children.clear();
-                session.questions = rc_troll_session::Questions::default();
-                // Only a session start carries the start time. The old one belongs to
-                // the other process and would reject this one as a reused pid.
-                session.started.clear();
-            }
-            session.pid = pid;
-        }
-        if let Some(started) = record.agent_start {
-            session.started = started.split_whitespace().collect::<Vec<_>>().join(" ");
-        }
-        let opened = session.questions.update(
-            &session.agent,
-            &record.event,
-            record.tool.as_deref(),
-            record.turn.as_deref(),
-            record.questions.unwrap_or(1),
-        );
-        if opened || !session.questions.pending() || record.event == "PermissionRequest" {
-            session.attention = record.position;
-        }
-        if record.event == "Stop" {
-            session.completion.clone_from(&session.attention);
-        }
-        let previous = session.phase.unwrap_or_default();
-        let prompt = record.event == "Notification"
-            && matches!(
-                record.notification_type.as_deref(),
-                Some("permission_prompt" | "sandbox_request" | "dialog_open" | "worker_request")
-            );
-        let next = if prompt || session.questions.pending() {
-            rc_troll_session::State::Waiting
-        } else {
-            previous.after(&record.event, &session.agent, session.phase.is_some())
-        };
-        if opened || next != previous || record.event == "Stop" {
-            session.needs_since = record.ts;
-        }
-        if next != previous || record.event == "SessionStart" {
-            session.phase = Some(next);
+        let now = record.ts;
+        let worked = tracked.session.busy_at(now);
+        let child = record.agent_id.as_ref().is_some_and(|id| !id.is_empty());
+        tracked.session.apply(record, position);
+        if child && worked && !tracked.session.busy_at(now) {
+            tracked.rested = now;
         }
     }
 
@@ -314,29 +272,35 @@ impl Reader {
         entries: &[Entry],
         processes: &HashMap<u32, Process>,
     ) -> HashMap<String, Agent> {
-        let now = epoch_seconds() as f64;
+        let now = epoch_seconds();
         let mut agents = HashMap::new();
         for entry in entries {
             let record = self
                 .sessions
                 .iter()
                 .filter(|(_, record)| {
-                    record.pane == entry.pane && valid(record, entry.root_pid, processes)
+                    record.session.pane == entry.pane
+                        && valid(&record.session, entry.root_pid, processes)
                 })
                 .max_by_key(|(_, record)| record.sequence);
             if let Some((identifier, record)) = record {
                 agents.insert(
                     entry.pane.clone(),
                     Agent {
-                        agent: record.agent.clone(),
+                        agent: record.session.agent.clone(),
                         session_id: identifier.clone(),
-                        pid: record.pid,
-                        start: record.started.clone(),
-                        state: state(record, false, now).into(),
-                        updated: record.updated,
-                        cwd: record.cwd.clone(),
+                        pid: process_id(&record.session),
+                        start: record
+                            .session
+                            .started
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        state: record.state(record.official(identifier), now).into(),
+                        updated: record.session.last as f64,
+                        cwd: record.session.cwd.clone(),
                         profile: String::new(),
-                        completion: record.completion.clone(),
+                        completion: record.attention(),
                         launch: Default::default(),
                     },
                 );
@@ -346,66 +310,76 @@ impl Reader {
     }
 
     pub fn decorate(&self, entries: &mut [Entry], processes: &HashMap<u32, Process>) {
-        let now = epoch_seconds() as f64;
+        let now = epoch_seconds();
         for entry in entries {
             let record = self
                 .sessions
                 .iter()
                 .filter(|(_, record)| {
-                    record.pane == entry.pane && valid(record, entry.root_pid, processes)
+                    record.session.pane == entry.pane
+                        && valid(&record.session, entry.root_pid, processes)
                 })
                 .max_by_key(|(_, record)| record.sequence);
             if let Some((identifier, record)) = record {
+                let official = record.official(identifier);
                 entry.session = identifier.clone();
-                entry.state = state(record, false, now).into();
-                entry.completion = record.completion.clone();
-                entry.attention = record.attention.clone();
+                entry.state = record.state(official, now).into();
+                entry.completion = record.attention();
+                entry.attention = record.attention();
                 entry.unread = matches!(entry.state.as_str(), "done" | "waiting")
-                    && !record.attention.is_empty()
-                    // tmux marks this exact pane token as seen. Stored menu receipts cover a range.
-                    && entry.seen != record.attention;
+                    && !record.acknowledged(&entry.seen);
                 if entry.unread {
-                    entry.waited = waited(record.needs_since, now);
+                    entry.waited = waited(record.needs_since(), now);
                 }
                 if entry.state == "done" && !entry.unread {
                     entry.state = "idle".into();
+                }
+                // The count of a working agent is old, and its sign is the same without it.
+                if entry.state != "working" {
+                    entry.tasks = record.tasks(official);
                 }
             }
         }
     }
 }
 
-fn valid(record: &Session, root: u32, processes: &HashMap<u32, Process>) -> bool {
-    let Some(process) = processes.get(&record.pid) else {
+fn process_id(session: &rc_troll_session::Session) -> u32 {
+    session
+        .pid
+        .and_then(|pid| u32::try_from(pid).ok())
+        .unwrap_or_default()
+}
+
+fn valid(
+    session: &rc_troll_session::Session,
+    root: u32,
+    processes: &HashMap<u32, Process>,
+) -> bool {
+    let pid = process_id(session);
+    let Some(process) = processes.get(&pid) else {
         return false;
     };
-    (record.started.is_empty() || record.started == process.started)
-        && belongs(record.pid, root, processes)
+    (session.started.is_empty()
+        || session
+            .started
+            .split_whitespace()
+            .eq(process.started.split_whitespace()))
+        && belongs(pid, root, processes)
 }
 
 /// Blank under a minute: a label in seconds would redraw the sidebar all the time.
-fn waited(since: f64, now: f64) -> String {
-    let seconds = (now - since) as i64;
-    if since <= 0.0 || seconds < 60 {
+fn waited(since: i64, now: i64) -> String {
+    let seconds = now - since;
+    if since <= 0 || seconds < 60 {
         return String::new();
     }
     rc_troll_session::duration(seconds)
 }
 
-/// `now` is the wall clock. A cancelled subagent under a parent that went quiet
-/// sends no record that could expire its start, so only the clock can.
-fn state(record: &Session, active: bool, now: f64) -> &str {
-    let running = |started: &f64| now - started < CHILD_LIMIT;
-    match record.phase.map_or("", |phase| phase.label()) {
-        "done" if record.children.values().any(running) => "working",
-        "done" if active => "idle",
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::Write;
 
     #[test]
@@ -418,7 +392,7 @@ mod tests {
             std::env::temp_dir().join(format!("rc-troll-rust-{}-{stamp}", std::process::id()));
         fs::create_dir_all(root.join("hosts")).expect("test directory");
         let path = root.join("hosts/test-2026-11-03.jsonl");
-        fs::write(&path, b"{\"session\":\"s\",\"event\":\"UserPromptSubmit\"}\n{broken}\n{\"session\":\"s\",\"event\":").expect("test history");
+        fs::write(&path, b"{\"session\":\"s\",\"ts\":1,\"event\":\"UserPromptSubmit\"}\n{broken}\n{\"session\":\"s\",\"ts\":1,\"event\":").expect("test history");
         fs::write(
             root.join("hosts/test-other-2026-11-03.jsonl"),
             b"{\"session\":\"foreign\",\"event\":\"Stop\"}\n",
@@ -427,7 +401,7 @@ mod tests {
         let mut reader = Reader::new(root.clone(), "test".into());
         reader.refresh().expect("initial read");
         assert_eq!(reader.sessions.len(), 1);
-        assert_eq!(reader.sessions["s"].phase.unwrap().label(), "working");
+        assert_eq!(reader.sessions["s"].session.state.label(), "working");
         let previous = reader.sequence;
         reader.refresh().expect("unchanged read");
         assert_eq!(reader.sequence, previous);
@@ -438,18 +412,15 @@ mod tests {
             .write_all(b"\"Stop\"}\n")
             .expect("complete line");
         reader.refresh().expect("incremental read");
-        assert_eq!(reader.sessions["s"].phase.unwrap().label(), "done");
+        assert_eq!(reader.sessions["s"].session.state.label(), "done");
         fs::write(
             &path,
-            b"{\"session\":\"replacement\",\"event\":\"SessionStart\"}\n",
+            b"{\"session\":\"replacement\",\"ts\":1,\"event\":\"SessionStart\"}\n",
         )
         .expect("rotation");
         reader.refresh().expect("rotated read");
         assert!(!reader.sessions.contains_key("s"));
-        assert_eq!(
-            reader.sessions["replacement"].phase.unwrap().label(),
-            "idle"
-        );
+        assert_eq!(reader.sessions["replacement"].session.state.label(), "idle");
         fs::remove_dir_all(root).expect("test cleanup");
     }
 
@@ -468,17 +439,18 @@ mod tests {
         ));
         fs::write(
             &path,
-            b"{\"session\":\"s\",\"event\":\"PermissionRequest\"}\n",
+            b"{\"session\":\"s\",\"ts\":1,\"event\":\"PermissionRequest\"}\n",
         )
         .expect("test history");
         let mut reader = Reader::new(root.clone(), "test".into());
         reader.refresh().expect("initial read");
-        let attention = reader.sessions["s"].attention.clone();
+        let attention = reader.sessions["s"].attention();
         let sequence = reader.sequence;
         acknowledge(&root, "test", "s", &attention).expect("acknowledgement");
         reader.refresh().expect("acknowledged read");
-        assert_eq!(reader.sessions["s"].phase.unwrap().label(), "waiting");
-        assert_eq!(reader.sessions["s"].attention, attention);
+        assert_eq!(reader.sessions["s"].session.state.label(), "waiting");
+        assert_eq!(reader.sessions["s"].attention(), attention);
+        assert!(reader.sessions["s"].acknowledged(""));
         assert_eq!(reader.sequence, sequence);
         let written = fs::read_to_string(&path).expect("history");
         let line = written.lines().last().expect("acknowledgement line");
@@ -498,45 +470,61 @@ mod tests {
         assert!(acknowledgement("s", "test-2026-12-07.jsonl:x", 1).is_err());
     }
 
-    #[test]
-    fn stale_process_and_codex_failure_are_not_reported_as_working() {
-        let process = Process {
-            parent: 11,
-            group: 12,
-            foreground: 12,
-            started: "new".into(),
-            command: String::new(),
-        };
-        let processes = HashMap::from([(12, process)]);
-        let record = Session {
-            pid: 12,
-            started: "old".into(),
-            ..Session::default()
-        };
-        assert!(!valid(&record, 11, &processes));
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        for event in ["UserPromptSubmit", "SessionEnd"] {
-            reader.apply(Record {
-                event: event.into(),
-                agent: Some("codex".into()),
-                session: Some("s".into()),
-                ..Record::default()
-            });
-        }
-        assert_eq!(reader.sessions["s"].phase.unwrap().label(), "failed");
+    /// Apply one record of the session `parent`, at the next place of one file.
+    fn put(reader: &mut Reader, mut record: serde_json::Value) {
+        record["session"] = "parent".into();
+        let offset = reader.sequence + 1;
+        let file = "day".into();
+        reader.apply(
+            serde_json::from_value(record).expect("a record"),
+            Position { file, offset },
+        );
     }
-    /// One session opened in a second pane for a moment. Only a session start carries the
-    /// process start time, so the first pane reports again without one.
-    #[test]
-    fn a_session_opened_twice_keeps_the_status_of_the_pane_that_stays() {
-        let process = |started: &str| Process {
+
+    fn event(reader: &mut Reader, kind: &str, ts: i64, pid: u32, child: Option<&str>) {
+        put(
+            reader,
+            json!({"event":kind,"ts":ts,"agent_pid":pid,"agent_id":child}),
+        );
+    }
+
+    fn reader() -> Reader {
+        Reader::new(PathBuf::new(), "test".into())
+    }
+
+    fn parent(reader: &Reader) -> &Tracked {
+        &reader.sessions["parent"]
+    }
+
+    fn process(started: &str) -> HashMap<u32, Process> {
+        let process = Process {
             parent: 11,
             group: 12,
             foreground: 12,
             started: started.into(),
             command: String::new(),
         };
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
+        HashMap::from([(12, process)])
+    }
+
+    #[test]
+    fn stale_process_and_codex_failure_are_not_reported_as_working() {
+        let mut record = rc_troll_session::Session::default();
+        record.pid = Some(12);
+        record.started = "old".into();
+        assert!(!valid(&record, 11, &process("new")));
+        let mut reader = reader();
+        for event in ["UserPromptSubmit", "SessionEnd"] {
+            put(&mut reader, json!({"event":event,"agent":"codex","ts":1}));
+        }
+        assert_eq!(parent(&reader).state(None, 1), "failed");
+    }
+
+    /// One session opened in a second pane for a moment. Only a session start carries the
+    /// process start time, so the first pane reports again without one.
+    #[test]
+    fn a_session_opened_twice_keeps_the_status_of_the_pane_that_stays() {
+        let mut reader = reader();
         for (event, pid, pane, start) in [
             ("SessionStart", 12, "%1", Some("first")),
             ("UserPromptSubmit", 12, "%1", None),
@@ -545,211 +533,238 @@ mod tests {
             ("SessionEnd", 13, "%2", None),
             ("PostToolUse", 12, "%1", None),
         ] {
-            reader.apply(Record {
-                event: event.into(),
-                agent: Some("claude".into()),
-                session: Some("s".into()),
-                agent_pid: Some(pid),
-                agent_start: start.map(Into::into),
-                tmux: Some(pane.into()),
-                ..Record::default()
-            });
+            put(
+                &mut reader,
+                json!({"event":event,"agent":"claude","agent_pid":pid,"agent_start":start,"tmux":pane,"ts":1}),
+            );
         }
-        let session = &reader.sessions["s"];
-        assert_eq!((session.pid, session.pane.as_str()), (12, "%1"));
-        assert!(valid(session, 11, &HashMap::from([(12, process("first"))])));
+        let session = &parent(&reader).session;
+        assert_eq!((session.pid, session.pane.as_str()), (Some(12), "%1"));
+        assert!(valid(session, 11, &process("first")));
         // A start time that belongs to the same process still rejects a reused pid.
-        reader.apply(Record {
-            event: "SessionStart".into(),
-            session: Some("s".into()),
-            agent_pid: Some(12),
-            agent_start: Some("first".into()),
-            ..Record::default()
-        });
-        let session = &reader.sessions["s"];
-        assert!(!valid(
-            session,
-            11,
-            &HashMap::from([(12, process("reused"))])
-        ));
-    }
-    #[test]
-    fn finished_parent_stays_working_until_children_stop() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        for event in ["SubagentStart", "Stop"] {
-            let record = Record {
-                event: event.into(),
-                session: Some("parent".into()),
-                agent_id: (event == "SubagentStart").then(|| "child".into()),
-                ..Record::default()
-            };
-            reader.apply(record);
-        }
-        assert_eq!(state(&reader.sessions["parent"], false, 0.0), "working");
-        reader.apply(Record {
-            event: "SubagentStop".into(),
-            session: Some("parent".into()),
-            agent_id: Some("child".into()),
-            position: "day.jsonl:12".into(),
-            ..Record::default()
-        });
-        assert_eq!(reader.sessions["parent"].attention, "day.jsonl:12");
-        assert_eq!(reader.sessions["parent"].completion, "day.jsonl:12");
-        assert_eq!(state(&reader.sessions["parent"], false, 0.0), "done");
-        assert_eq!(state(&reader.sessions["parent"], true, 0.0), "idle");
+        put(
+            &mut reader,
+            json!({"event":"SessionStart","agent_pid":12,"agent_start":"first","ts":1}),
+        );
+        assert!(!valid(&parent(&reader).session, 11, &process("reused")));
     }
 
-    fn event(kind: &str, ts: f64, pid: Option<u32>, child: Option<&str>) -> Record {
-        Record {
-            event: kind.into(),
-            session: Some("parent".into()),
-            agent_id: child.map(Into::into),
-            agent_pid: pid,
-            ts,
-            ..Record::default()
-        }
+    #[test]
+    fn finished_parent_stays_working_until_children_stop() {
+        let mut reader = reader();
+        event(&mut reader, "UserPromptSubmit", 1, 7, None);
+        event(&mut reader, "SubagentStart", 2, 7, Some("child"));
+        event(&mut reader, "Stop", 3, 7, None);
+        assert_eq!(parent(&reader).state(None, 4), "working");
+        event(&mut reader, "SubagentStop", 5, 7, Some("child"));
+        assert_eq!(parent(&reader).state(None, 5), "done");
+        assert_eq!(parent(&reader).needs_since(), 5, "the wait starts here");
+        assert_eq!(parent(&reader).attention(), "day:3", "the menu asks here");
+        assert!(!parent(&reader).acknowledged("day:2"));
+        assert!(parent(&reader).acknowledged("day:3"));
+    }
+
+    #[test]
+    fn a_marker_or_a_shared_clear_covers_each_ask_up_to_its_place() {
+        let mut reader = reader();
+        put(
+            &mut reader,
+            json!({"event":"UserPromptSubmit","ts":1,"turn":"a"}),
+        );
+        put(&mut reader, json!({"event":"Stop","ts":2,"turn":"a"}));
+        assert!(!parent(&reader).acknowledged(""));
+        assert!(parent(&reader).acknowledged("day:9"), "a later marker");
+        // Claude Code reminds after a minute. The menu does not ask again for it.
+        put(
+            &mut reader,
+            json!({"event":"Notification","ts":62,"turn":"a"}),
+        );
+        assert!(parent(&reader).acknowledged("day:2"), "only a reminder");
+        let sequence = reader.sequence;
+        put(
+            &mut reader,
+            json!({"event":ACKNOWLEDGED,"ts":70,"file":"day","offset":2}),
+        );
+        assert!(
+            parent(&reader).acknowledged(""),
+            "cleared in another sidebar"
+        );
+        assert_eq!(reader.sequence, sequence);
+        put(&mut reader, json!({"event":"Stop","ts":80,"turn":"b"}));
+        assert!(!parent(&reader).acknowledged("day:3"), "a new reply");
+    }
+
+    #[test]
+    fn the_status_of_claude_code_counts_when_it_is_later_than_the_hooks() {
+        let mut reader = reader();
+        put(&mut reader, json!({"event":"UserPromptSubmit","ts":100}));
+        let idle = |published| Some((Official::Idle, published));
+        assert_eq!(parent(&reader).state(idle(100_500), 101), "working");
+        assert_eq!(
+            parent(&reader).state(idle(140_000), 141),
+            "idle",
+            "interrupted"
+        );
+        put(&mut reader, json!({"event":"Stop","ts":200,"tasks":1}));
+        let shell = Some((Official::Shell, 200_300));
+        assert_eq!(parent(&reader).state(shell, 201), "done");
+        assert_eq!(parent(&reader).tasks(shell), 1);
+        assert_eq!(
+            parent(&reader).state(idle(260_000), 261),
+            "done",
+            "still unread"
+        );
+        assert_eq!(parent(&reader).tasks(idle(260_000)), 0, "the shell ended");
+        assert_eq!(parent(&reader).tasks(None), 1);
     }
 
     #[test]
     fn a_permission_notification_stays_yellow_until_the_tool_continues() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        let mut ask = event("Notification", 1., Some(7), None);
-        ask.notification_type = Some("permission_prompt".into());
-        reader.apply(ask);
-        assert_eq!(state(&reader.sessions["parent"], true, 2.), "waiting");
-        reader.apply(event("PostToolUse", 3., Some(7), None));
-        assert_eq!(state(&reader.sessions["parent"], true, 4.), "working");
+        let mut reader = reader();
+        event(&mut reader, "PreToolUse", 1, 7, None);
+        put(
+            &mut reader,
+            json!({"event":"Notification","ts":1,"agent_pid":7,"notification_type":"permission_prompt"}),
+        );
+        assert_eq!(parent(&reader).state(None, 2), "waiting");
+        event(&mut reader, "PostToolUse", 3, 7, None);
+        assert_eq!(parent(&reader).state(None, 4), "working");
     }
+
     #[test]
     fn codex_question_keeps_one_attention_marker_across_background_tools() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
+        let mut reader = reader();
         let ask = "request_user_input_async";
         for (offset, kind, tool, phase, marker) in [
             (1, "PreToolUse", ask, "waiting", 1),
             (2, "PostToolUse", ask, "waiting", 1),
             (3, "PreToolUse", "Bash", "waiting", 1),
             (4, "PostToolUse", "Bash", "waiting", 1),
-            (5, "UserPromptSubmit", "", "working", 5),
+            // Work asks for nothing, so the marker stays at the last question.
+            (5, "UserPromptSubmit", "", "working", 1),
             (6, "PreToolUse", ask, "waiting", 6),
             (7, "Stop", "", "done", 7),
         ] {
-            reader.apply(Record {
-                agent: Some("codex".into()),
-                tool: Some(tool.into()),
-                position: format!("day:{offset}"),
-                ..event(kind, offset as f64, Some(9), None)
-            });
-            let parent = &reader.sessions["parent"];
-            assert_eq!(state(parent, false, 10.), phase);
-            assert_eq!(parent.attention, format!("day:{marker}"));
+            put(
+                &mut reader,
+                json!({"event":kind,"ts":offset,"agent":"codex","agent_pid":9,"tool":tool}),
+            );
+            assert_eq!(parent(&reader).state(None, 10), phase);
+            assert_eq!(parent(&reader).attention(), format!("day:{marker}"));
         }
     }
 
     #[test]
     fn a_codex_question_call_with_two_questions_stays_waiting_after_one_answer() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        reader.apply(Record {
-            agent: Some("codex".into()),
-            tool: Some("request_user_input_async".into()),
-            questions: Some(2),
-            position: "day:1".into(),
-            ..event("PreToolUse", 1., Some(9), None)
-        });
-        reader.apply(event("PostToolUse", 2., Some(9), None));
-        reader.apply(event("UserPromptSubmit", 3., Some(9), None));
-        assert_eq!(state(&reader.sessions["parent"], false, 4.), "waiting");
-        reader.apply(event("UserPromptSubmit", 4., Some(9), None));
-        assert_eq!(state(&reader.sessions["parent"], false, 5.), "working");
+        let mut reader = reader();
+        put(
+            &mut reader,
+            json!({"event":"PreToolUse","ts":1,"agent":"codex","agent_pid":9,
+                "tool":"request_user_input_async","questions":2}),
+        );
+        event(&mut reader, "PostToolUse", 2, 9, None);
+        event(&mut reader, "UserPromptSubmit", 3, 9, None);
+        assert_eq!(parent(&reader).state(None, 4), "waiting");
+        event(&mut reader, "UserPromptSubmit", 4, 9, None);
+        assert_eq!(parent(&reader).state(None, 5), "working");
     }
 
     #[test]
     fn a_waiting_label_rounds_like_the_menu_and_starts_at_a_minute() {
         for (seconds, label) in [
-            (0.0, ""),
-            (59.0, ""),
-            (60.0, "1m"),
-            (100.0, "2m"),
-            (59.0 * 60.0, "59m"),
-            (100.0 * 60.0, "2h"),
-            (24.0 * 60.0 * 60.0, "1d"),
+            (0, ""),
+            (59, ""),
+            (60, "1m"),
+            (100, "2m"),
+            (59 * 60, "59m"),
+            (100 * 60, "2h"),
+            (24 * 60 * 60, "1d"),
         ] {
-            assert_eq!(waited(1000.0, 1000.0 + seconds), label);
+            assert_eq!(waited(1000, 1000 + seconds), label);
         }
-        assert_eq!(waited(0.0, 5000.0), "", "a record without a time");
-        assert_eq!(waited(5000.0, 1000.0), "", "a clock that moved back");
+        assert_eq!(waited(0, 5000), "", "a record without a time");
+        assert_eq!(waited(5000, 1000), "", "a clock that moved back");
     }
 
     #[test]
     fn the_wait_starts_when_the_agent_stops_or_asks() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        let since = |reader: &Reader| reader.sessions["parent"].needs_since;
-        reader.apply(event("UserPromptSubmit", 100.0, Some(7), None));
-        reader.apply(event("Stop", 200.0, Some(7), None));
-        assert_eq!(since(&reader), 200.0);
-        reader.apply(event("Notification", 260.0, Some(7), None));
-        assert_eq!(since(&reader), 200.0, "a reminder is not a new wait");
-        reader.apply(event("Stop", 300.0, Some(7), None));
-        assert_eq!(since(&reader), 300.0, "a turn without a prompt ended");
-        reader.apply(event("UserPromptSubmit", 400.0, Some(7), None));
-        reader.apply(event("PermissionRequest", 500.0, Some(7), None));
-        assert_eq!(since(&reader), 500.0);
+        let mut reader = reader();
+        let send = |reader: &mut Reader, kind: &str, ts: i64| {
+            put(
+                reader,
+                json!({"event":kind,"ts":ts,"agent_pid":7,"turn":"a"}),
+            );
+            parent(reader).needs_since()
+        };
+        send(&mut reader, "UserPromptSubmit", 100);
+        assert_eq!(send(&mut reader, "Stop", 200), 200);
+        assert_eq!(
+            send(&mut reader, "Notification", 260),
+            200,
+            "a reminder is not a new wait"
+        );
+        assert_eq!(
+            send(&mut reader, "Stop", 300),
+            300,
+            "a turn without a prompt ended"
+        );
+        send(&mut reader, "UserPromptSubmit", 400);
+        assert_eq!(send(&mut reader, "PermissionRequest", 500), 500);
     }
 
     #[test]
     fn the_wait_starts_at_the_last_child_of_a_finished_parent() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        reader.apply(event("UserPromptSubmit", 100.0, Some(7), None));
-        reader.apply(event("SubagentStart", 101.0, Some(7), Some("child")));
-        reader.apply(event("Stop", 200.0, Some(7), None));
-        reader.apply(event("SubagentStop", 350.0, Some(7), Some("child")));
-        assert_eq!(reader.sessions["parent"].needs_since, 350.0);
+        let mut reader = reader();
+        event(&mut reader, "UserPromptSubmit", 100, 7, None);
+        event(&mut reader, "SubagentStart", 101, 7, Some("child"));
+        event(&mut reader, "Stop", 200, 7, None);
+        event(&mut reader, "SubagentStop", 350, 7, Some("child"));
+        assert_eq!(parent(&reader).needs_since(), 350);
     }
 
     #[test]
     fn a_new_process_forgets_children_that_never_stopped() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        reader.apply(event("UserPromptSubmit", 100.0, Some(7), None));
-        reader.apply(event("SubagentStart", 101.0, Some(7), Some("lost")));
-        reader.apply(event("StopFailure", 102.0, Some(7), None));
-        reader.apply(event("UserPromptSubmit", 900.0, Some(8), None));
-        reader.apply(event("Stop", 910.0, Some(8), None));
-        assert!(reader.sessions["parent"].children.is_empty());
-        assert_eq!(state(&reader.sessions["parent"], false, 910.0), "done");
+        let mut reader = reader();
+        event(&mut reader, "UserPromptSubmit", 100, 7, None);
+        event(&mut reader, "SubagentStart", 101, 7, Some("lost"));
+        event(&mut reader, "StopFailure", 102, 7, None);
+        event(&mut reader, "UserPromptSubmit", 900, 8, None);
+        event(&mut reader, "Stop", 910, 8, None);
+        assert_eq!(parent(&reader).state(None, 910), "done");
     }
 
     #[test]
     fn a_start_two_hours_older_than_the_parent_work_stops_counting() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        reader.apply(event("UserPromptSubmit", 1000.0, Some(7), None));
-        reader.apply(event("SubagentStart", 1001.0, Some(7), Some("gone")));
-        reader.apply(event("Stop", 1010.0, Some(7), None));
-        assert_eq!(state(&reader.sessions["parent"], false, 1010.0), "working");
-        reader.apply(event("UserPromptSubmit", 9000.0, Some(7), None));
-        reader.apply(event("Stop", 9010.0, Some(7), None));
-        assert_eq!(state(&reader.sessions["parent"], false, 9010.0), "done");
+        let mut reader = reader();
+        event(&mut reader, "UserPromptSubmit", 1000, 7, None);
+        event(&mut reader, "SubagentStart", 1001, 7, Some("gone"));
+        event(&mut reader, "Stop", 1010, 7, None);
+        assert_eq!(parent(&reader).state(None, 1010), "working");
+        event(&mut reader, "UserPromptSubmit", 9000, 7, None);
+        event(&mut reader, "Stop", 9010, 7, None);
+        assert_eq!(parent(&reader).state(None, 9010), "done");
     }
 
     #[test]
     fn a_renewed_teammate_survives_compaction_and_still_counts() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        reader.apply(event("UserPromptSubmit", 1000.0, Some(7), None));
-        reader.apply(event("SubagentStart", 1001.0, Some(7), Some("mate")));
-        reader.apply(event("SubagentStop", 7000.0, Some(7), Some("mate")));
-        reader.apply(event("SubagentStart", 7000.0, Some(7), Some("mate")));
-        reader.apply(event("SessionStart", 7100.0, Some(7), None));
-        reader.apply(event("Stop", 9000.0, Some(7), None));
-        assert_eq!(state(&reader.sessions["parent"], false, 9000.0), "working");
+        let mut reader = reader();
+        event(&mut reader, "UserPromptSubmit", 1000, 7, None);
+        event(&mut reader, "SubagentStart", 1001, 7, Some("mate"));
+        event(&mut reader, "SubagentStop", 7000, 7, Some("mate"));
+        event(&mut reader, "SubagentStart", 7000, 7, Some("mate"));
+        event(&mut reader, "SessionStart", 7100, 7, None);
+        event(&mut reader, "Stop", 9000, 7, None);
+        assert_eq!(parent(&reader).state(None, 9000), "working");
     }
 
     #[test]
     fn a_lost_start_under_a_quiet_parent_stops_counting_on_the_clock() {
-        let mut reader = Reader::new(PathBuf::new(), "test".into());
-        reader.apply(event("UserPromptSubmit", 1000.0, Some(7), None));
-        reader.apply(event("SubagentStart", 1001.0, Some(7), Some("cancelled")));
-        reader.apply(event("Stop", 1038.0, Some(7), None));
-        let parent = &reader.sessions["parent"];
-        assert_eq!(state(parent, false, 1001.0 + CHILD_LIMIT - 1.0), "working");
-        assert_eq!(state(parent, false, 1001.0 + CHILD_LIMIT), "done");
-        assert_eq!(state(parent, true, 1001.0 + CHILD_LIMIT), "idle");
+        let mut reader = reader();
+        event(&mut reader, "UserPromptSubmit", 1000, 7, None);
+        event(&mut reader, "SubagentStart", 1001, 7, Some("cancelled"));
+        event(&mut reader, "Stop", 1038, 7, None);
+        let limit = 1001 + rc_troll_session::SUBAGENT_TTL_SECONDS;
+        assert_eq!(parent(&reader).state(None, limit - 1), "working");
+        assert_eq!(parent(&reader).state(None, limit), "done");
     }
 }

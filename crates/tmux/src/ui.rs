@@ -365,6 +365,31 @@ fn status_color(state: &str, _unread: bool) -> Option<u8> {
     }
 }
 
+/// The color says how the agent is. The shape says that its background task still runs.
+fn status_sign(entry: &Entry) -> char {
+    match entry.state.as_str() {
+        "waiting" => '?',
+        "working" => '●',
+        _ if entry.tasks > 0 => '◌',
+        _ => '●',
+    }
+}
+
+/// The right side of the second line: the running tasks, then the time that an unread row waits.
+fn row_note(entry: &Entry) -> String {
+    let tasks = match entry.tasks {
+        0 => String::new(),
+        1 => "1 task".into(),
+        count => format!("{count} tasks"),
+    };
+    let waited = if entry.unread { &entry.waited } else { "" };
+    [tasks.as_str(), waited]
+        .into_iter()
+        .filter(|note| !note.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn draw_entry(
     buffer: &mut Vec<u8>,
     entry: &Entry,
@@ -426,17 +451,13 @@ fn draw_entry(
             } else {
                 queue!(buffer, SetForegroundColor(Color::AnsiValue(color)))?;
             }
-            queue!(
-                buffer,
-                Print(if entry.state == "waiting" { "?" } else { "●" })
-            )?;
+            queue!(buffer, Print(status_sign(entry)))?;
         }
         let indent = if entry.child {
             4
         } else {
             entry.index.to_string().len() + 3
         };
-        let waited = if entry.unread { &entry.waited } else { "" };
         let columns = (width.saturating_sub(PADDING + 1) as usize).saturating_sub(indent);
         styled_line(
             buffer,
@@ -444,7 +465,7 @@ fn draw_entry(
             &format!(
                 "{}{}",
                 " ".repeat(indent),
-                folder_line(&entry.folder, waited, columns)
+                folder_line(&entry.folder, &row_note(entry), columns)
             ),
             width,
             Attribute::Dim,
@@ -1778,6 +1799,29 @@ mod tests {
             let frame = String::from_utf8(view.frame(28, 40).unwrap()).unwrap();
             assert!(frame.contains("example"));
             assert_eq!(frame.contains("14m"), unread);
+        }
+    }
+    #[test]
+    fn a_running_task_changes_the_shape_and_never_the_color() {
+        let mut entry = row(0, "@0", "%0", false, false);
+        entry.folder = "example".into();
+        entry.waited = "14m".into();
+        for (state, tasks, unread, sign, note) in [
+            ("idle", 0, false, '●', ""),
+            ("idle", 1, false, '◌', "1 task"),
+            ("done", 2, true, '◌', "2 tasks 14m"),
+            ("waiting", 1, true, '?', "1 task 14m"),
+            ("working", 0, false, '●', ""),
+        ] {
+            entry.state = state.into();
+            entry.tasks = tasks;
+            entry.unread = unread;
+            assert_eq!(status_sign(&entry), sign, "{state}");
+            assert_eq!(row_note(&entry), note, "{state}");
+            let mut view = SharedView::new();
+            view.refresh(vec![entry.clone()]);
+            let frame = String::from_utf8(view.frame(28, 40).unwrap()).unwrap();
+            assert!(frame.contains(sign) && frame.contains(note), "{state}");
         }
     }
     #[test]

@@ -43,6 +43,8 @@ pub struct Row {
     pub age: String,
     pub accent: Accent,
     pub working: bool,
+    /// Background tasks that run while the agent does not.
+    pub tasks: u32,
     pub target: Target,
     key: String,
     timestamp: i64,
@@ -113,6 +115,7 @@ impl Model {
             let prompt = s.needs_input && (local || s.connection == "connected");
             let needs = prompt || s.status == "needs_you";
             let working = !prompt && s.status == "busy";
+            let tasks = if working { 0 } else { s.tasks() };
             let accent = match s.dot() {
                 _ if prompt => Accent::Yellow,
                 "failed" => Accent::Orange,
@@ -164,20 +167,22 @@ impl Model {
                 title: title.clone(),
                 tab: title,
                 detail: if prompt {
-                    if s.status_detail.is_empty() {
+                    let ask = if s.status_detail.is_empty() {
                         "Needs you".into()
                     } else {
                         format!("Needs you · {}", s.status_detail)
-                    }
+                    };
+                    joined(ask, running(tasks))
                 } else if s.status_detail.is_empty() {
-                    s.title
+                    joined(running(tasks), s.title)
                 } else {
-                    s.status_detail
+                    joined(running(tasks), s.status_detail)
                 },
                 detail_primary: needs || s.status == "idle",
                 age: duration(now - updated),
                 accent,
                 working,
+                tasks,
                 target,
                 timestamp: updated,
                 position,
@@ -195,6 +200,22 @@ impl Model {
             ));
         }
         group_rows(visible, connections, self.events.exists())
+    }
+}
+
+fn running(tasks: u32) -> String {
+    match tasks {
+        0 => String::new(),
+        1 => "1 task running".into(),
+        count => format!("{count} tasks running"),
+    }
+}
+
+fn joined(first: String, second: String) -> String {
+    match (first.is_empty(), second.is_empty()) {
+        (true, _) => second,
+        (_, true) => first,
+        _ => format!("{first}, {second}"),
     }
 }
 
@@ -339,5 +360,41 @@ mod tests {
         assert_eq!(item.age, "2s");
         assert_eq!(item.position.as_ref(), Some(&pos));
         assert_eq!(item.accent, Accent::Red);
+        assert_eq!(item.tasks, 0);
+
+        let mut running = rc_troll_session::Session::default();
+        running.tasks = 2;
+        let mut rests = Session {
+            session_id: "a".into(),
+            host: "office".into(),
+            history: Some(running),
+            status_detail: "finished".into(),
+            ..Default::default()
+        };
+        let item = model
+            .build(vec![rests.clone()], 99)
+            .groups
+            .remove(0)
+            .rows
+            .remove(0);
+        assert_eq!(item.tasks, 2);
+        assert_eq!(item.detail, "2 tasks running, finished");
+        rests.connection = "connected".into();
+        rests.needs_input = true;
+        let item = model
+            .build(vec![rests.clone()], 99)
+            .groups
+            .remove(0)
+            .rows
+            .remove(0);
+        assert_eq!(item.detail, "Needs you · finished, 2 tasks running");
+        rests.needs_input = false;
+        rests.status = "busy".into();
+        let item = model.build(vec![rests], 99).groups.remove(0).rows.remove(0);
+        assert_eq!(
+            (item.tasks, item.working),
+            (0, true),
+            "work hides the count"
+        );
     }
 }

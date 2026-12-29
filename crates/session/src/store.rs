@@ -23,6 +23,8 @@ pub struct LiveRow {
     pub dot_state: String,
     pub needs_input: bool,
     pub status_official: bool,
+    /// What Claude Code itself says. `status` has no word for an idle agent with a running shell.
+    pub official: Option<crate::Official>,
     pub status_updated_at: Option<i64>,
     pub seen: String,
     pub cwd: String,
@@ -69,7 +71,7 @@ impl LiveRow {
             position: self
                 .history
                 .as_ref()
-                .filter(|event| !self.newer_status_than(event.phase_time()))
+                .filter(|event| !self.superseded(event))
                 .and_then(|event| event.position.clone()),
         }
     }
@@ -86,7 +88,23 @@ impl LiveRow {
         self.status_official
             && self
                 .status_updated_at
-                .is_some_and(|ts| ts > hook_seconds.saturating_mul(1000).saturating_add(1500))
+                .is_some_and(|ts| crate::supersedes(ts, hook_seconds))
+    }
+    /// Whether the published status replaces the state in the log. A finished turn keeps its
+    /// own state when the agent only stays idle, also after a background task ends.
+    pub fn superseded(&self, session: &Session) -> bool {
+        let rests = self.official.is_some_and(crate::Official::rests);
+        self.newer_status_than(session.phase_time()) && !(rests && session.state == State::Idle)
+    }
+    /// The ask that a person cleared here, if the tmux marker of the pane does not cover it.
+    pub fn unmarked(&self) -> Option<&Position> {
+        let session = self.history.as_ref()?;
+        let ask = session.ask_position.as_ref()?;
+        let cleared = matches!(session.state, State::Idle | State::Waiting)
+            && self.dot() == "ready"
+            && !self.pane_id.is_empty();
+        let marked = crate::marker_parts(&self.seen).is_some_and(|end| end >= ask.parts());
+        (cleared && !marked).then_some(ask)
     }
     pub fn dot(&self) -> &str {
         if !self.dot_state.is_empty() {
@@ -99,12 +117,21 @@ impl LiveRow {
             _ => "unknown",
         }
     }
+    /// Background tasks that run while the agent does not.
+    pub fn tasks(&self) -> u32 {
+        let nothing = Session::default();
+        let session = self.history.as_ref().unwrap_or(&nothing);
+        match self.official {
+            Some(official) => official.tasks(session, self.status_updated_at.unwrap_or_default()),
+            None => session.tasks,
+        }
+    }
     pub fn public(&self) -> Value {
         json!({"id":self.session_id,"runtime":self.runtime,"profile":self.profile,"title":self.title,
             "status":self.status,"statusDetail":self.status_detail,"dotState":self.dot(),"needsInput":self.needs_input,"cwd":self.cwd,"paneId":self.pane_id,
             "tmuxTarget":self.tmux_target,"startedAt":self.started_at,"updatedAt":self.updated_at,
             "hasTranscript":!self.transcript_path.is_empty(),"host":self.host,
-            "tasks":self.history.as_ref().map_or(0, |event| event.tasks),"receipt":self.receipt()})
+            "tasks":self.tasks(),"receipt":self.receipt()})
     }
 }
 /// The one acknowledgement and dismissal record, keyed by "host/id".
@@ -366,7 +393,7 @@ impl Store {
             let covered = |dismiss| {
                 if let Some(row) = live
                     && (session.position.is_none()
-                        || row.newer_status_than(session.phase_time())
+                        || row.superseded(session)
                         || !row.matches_event(session))
                 {
                     let (times, _) = self.memory.parts(dismiss);

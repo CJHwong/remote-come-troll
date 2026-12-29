@@ -31,7 +31,7 @@ changing the code. Keep that split.
 | `python3 tests/new-session-probe.py target/debug/rc-troll` | The new session API for the owner and enrolled phones, folder listing, trust prompts, explicit trust and cleanup, with real tmux and fake agents. |
 | `python3 tests/connect-panel-probe.py target/debug/rc-troll target/debug/rc-troll-pipe` | Connect panel in Playwright, and the pairing code rules over HTTP, on an isolated server and pipe. |
 | `python3 tests/phone-auth-probe.py target/debug/rc-troll` | The phone view renews its session after a server restart without a reload, and a removed device gets `auth-failed`, on a real isolated server. |
-| `python3 tests/status-clear-probe.py target/debug/rc-troll` | Clears unread sessions in the web console with a dot press, a row click and a keyboard, on an isolated server and tmux. |
+| `python3 tests/status-clear-probe.py target/debug/rc-troll target/debug/rc-troll-tmux` | Clears unread sessions in the web console with a dot press, a row click and a keyboard, and checks that the sidebar shows the same clears and background tasks, on an isolated server and tmux. |
 | `python3 tests/task-running-probe.py target/debug/rc-troll` | The ring of a running background task, its line in the chat, and the open task with its command and live output, on an isolated server and tmux. |
 | `python3 tests/usage-panel-probe.py target/debug/rc-troll` | The plan usage strip and its inline detail, on an isolated server with fake `claude` and `codex`. Never starts a real agent. |
 | `scripts/widget-build.sh --check` | Type-check the Swift widget and draw every widget size from `crates/macos/widget/preview/sample.json`. The gate runs it. |

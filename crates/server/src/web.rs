@@ -157,7 +157,7 @@ const SETTLE_SECONDS: i64 = 30;
 /// Unlike the receipt, a later reminder about the same thing does not change it.
 fn asked(session: &Session) -> Value {
     match &session.history {
-        Some(event) if !session.newer_status_than(event.phase_time()) => {
+        Some(event) if !session.superseded(event) => {
             json!({"at":event.asked,"position":event.ask_position})
         }
         _ => json!({"at":session.status_updated_at.unwrap_or_default() / 1000,"position":null}),
