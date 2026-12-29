@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-29
+
 ### Changed
 
 - The menu bar icon no longer moves while an agent works. All three rows are bright during work.
