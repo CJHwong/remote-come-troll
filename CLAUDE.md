@@ -134,6 +134,7 @@ Use isolated event folders and separate writer processes for a stream probe befo
 | `crates/tmux/` | The optional terminal interface, its installer, configuration template, and tests. It reads the shared events without adding hooks. |
 | `plugins/remote-come-troll/`, `src/setup.rs`, `crates/hooks/` | Shared plugin, native installer and recorder. |
 | `scripts/` | The test gate and the demo event generator. |
+| `crates/server/src/tmux_job.rs` | Starts the first local tmux server through `launchd`, so macOS does not charge the app for the energy of its agents. |
 | `tests/` | The unit tests, and two probes that drive real agents. |
 | `docs/` | The guides, the reference and the reasons, for a person using the panel. `README.md` is the short version and points at them. |
 

@@ -10,6 +10,7 @@ event or client registry record that the real clients write. The probe needs no 
 and sends nothing out.
 """
 
+import ctypes
 import hashlib
 import json
 import os
@@ -111,6 +112,37 @@ def wait_for(what, ready, seconds=15):
     raise AssertionError(f"timed out: {what}")
 
 
+APP = "io.github.cjhwong.remotecometroll"
+JOB = f"{APP}.tmux."
+
+
+def energy_group(pid):
+    """The macOS resource coalition, which is the unit that macOS charges for energy."""
+    library = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    groups = (ctypes.c_uint64 * 5)()
+    size = library.proc_pidinfo(pid, 20, ctypes.c_uint64(0), groups, 40)
+    assert size > 0, f"could not read the energy group of {pid}"
+    return groups[0]
+
+
+def check_own_group(env, server_pid):
+    def tmux(*args):
+        return subprocess.check_output(["tmux", *args], env=env, text=True).strip()
+
+    tmux_pid = int(tmux("display-message", "-p", "#{pid}"))
+    assert energy_group(server_pid) == energy_group(os.getpid())
+    assert energy_group(tmux_pid) != energy_group(server_pid), (
+        "the tmux server is in the energy group of the app"
+    )
+    pane = tmux("new-window", "-dP", "-F", "#{pane_id}", "ulimit -n; sleep 60")
+    limit = wait_for("the limit", lambda: tmux("capture-pane", "-pt", pane))
+    assert limit == "unlimited" or int(limit) >= 10240, limit
+    tmux("kill-pane", "-t", pane)
+    jobs = subprocess.check_output(["launchctl", "list"], text=True)
+    assert JOB not in jobs, "a tmux start job stayed loaded"
+    print("ok     the app starts tmux in its own energy group and removes the job")
+
+
 def check(binary):
     root = Path(tempfile.mkdtemp(prefix="rct-new-session-", dir="/tmp")).resolve()
     home = root / "home"
@@ -159,6 +191,9 @@ def check(binary):
         "SHELL": "/bin/sh",
         "TMUX_TMPDIR": str(root),
     }
+    if sys.platform == "darwin":
+        # LaunchServices gives the app this name. It selects the launchd start.
+        env["XPC_SERVICE_NAME"] = f"application.{APP}.probe"
     log = (root / "server.log").open("w")
     server = subprocess.Popen(
         [str(binary), "serve", "--no-connect", "--config", str(config)],
@@ -284,6 +319,8 @@ def check(binary):
         codex = answer["session"]
         assert (codex["runtime"], codex["host"]) == ("codex", "Local"), codex
         assert codex["cwd"] == str(project.resolve()), codex
+        if sys.platform == "darwin":
+            check_own_group(env, server.pid)
 
         status, answer = call(
             {"host": "Local", "runtime": "claude", "cwd": str(project)}

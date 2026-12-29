@@ -24,6 +24,7 @@ pub mod stream;
 mod terminal;
 #[cfg(test)]
 mod test_program;
+mod tmux_job;
 mod transcripts;
 mod transport;
 mod usage;

@@ -5,6 +5,7 @@ use crate::{
     config::Config,
     discovery::{Discovery, Session},
     error::ApiError,
+    tmux_job,
     transport::{Host, quote},
     web::App,
 };
@@ -256,8 +257,12 @@ async fn create(
         PANE_HEIGHT,
         command,
     ];
-    let created = tmux_run(&target.host, &target.tmux, &args, TMUX_TIMEOUT)
-        .await
+    let created = if tmux_job::applies(&target.host, &target.tmux).await {
+        tmux_job::run(&target.tmux, &args, TMUX_TIMEOUT).await
+    } else {
+        tmux_run(&target.host, &target.tmux, &args, TMUX_TIMEOUT).await
+    };
+    let created = created
         .map_err(|error| ApiError::new(502, "tmux", format!("Could not start tmux: {error}")))?;
     let created = created.trim_end_matches(['\n', '\r']);
     let Some((session_id, pane_id)) = created.split_once('\t') else {

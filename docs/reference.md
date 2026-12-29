@@ -190,6 +190,10 @@ POST /api/sessions
 }
 ```
 
+If this Mac has no tmux server, the app starts one through a temporary `launchd` job. macOS then
+does not charge the app for the energy that agents, builds and tests in tmux use. A tmux server
+that already runs keeps its energy group until it stops. `rc-troll serve` starts tmux directly.
+
 `host` is `Local` or a configured remote name. `runtime` is `claude`, `codex` or `pi`. `cwd`
 must be an existing absolute folder on that machine. `prompt` is optional for Claude Code and
 Pi, and required for Codex. It is passed as the first message. `trust` is optional and defaults
