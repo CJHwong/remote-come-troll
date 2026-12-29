@@ -13,6 +13,7 @@ the running task. It never starts a real agent.
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -107,7 +108,9 @@ def check(binary, root):
             ["tmux", "-f", "/dev/null", *args], env=env, text=True
         ).strip()
 
-    output = home / ".claude/work/tasks/gate1.output"
+    # The real place, outside the home of the probe. The folder name is unique to this run.
+    project = Path(f"/tmp/claude-{os.getuid()}") / root.name
+    output = project / "busy/tasks/gate1.output"
     output.parent.mkdir(parents=True)
     output.write_text("first line\n")
     transcript(home, output)
@@ -151,6 +154,7 @@ def check(binary, root):
                 server.kill()
                 server.wait()
         subprocess.run(["tmux", "kill-server"], env=env, capture_output=True)
+        shutil.rmtree(project)
 
 
 if __name__ == "__main__":

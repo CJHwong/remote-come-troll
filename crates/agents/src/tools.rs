@@ -22,7 +22,7 @@ pattern!(SESSION_ID, r#""session_id":(\d+)"#);
 pattern!(EXIT, r#""exit_code":(-?\d+)"#);
 pattern!(
     BACKGROUND,
-    r"Command running in background with ID: (\w+)\. Output is being written to: ([^\s]+)"
+    r"(?:Command running in background with |was moved to the background \()ID: (\w+)\)?\. Output is being written to: ([^\s]+)"
 );
 pattern!(
     NOTICE,
@@ -202,9 +202,12 @@ pub fn make(id: &str, name: &str, data: &Value) -> Value {
     }
     if name == "Bash" && data["run_in_background"] == true {
         result["background"] = true.into();
-        if let Some(command) = data["command"].as_str() {
-            result["command"] = limited(command, COMMAND_LIMIT).into();
-        }
+    }
+    // Any command can move to the background later. The timeline drops this when it did not.
+    if name == "Bash"
+        && let Some(command) = data["command"].as_str()
+    {
+        result["command"] = limited(command, COMMAND_LIMIT).into();
     }
     let fields: &[&str] = match name {
         "Agent" | "Task" => &["subagent_type", "description"],
@@ -230,6 +233,11 @@ pub fn make(id: &str, name: &str, data: &Value) -> Value {
         }
     }
     result
+}
+/// Claude Code moves a command to the background when it runs past its timeout. Only the start
+/// of the result counts, because the rest can be output of the command.
+pub fn moved_to_background(text: &str) -> bool {
+    text.starts_with("Command did not complete within its ")
 }
 pub fn background(text: &str) -> Option<(&str, &str)> {
     let cap = BACKGROUND.captures(text)?;
@@ -291,7 +299,5 @@ mod tests {
             tool["command"].as_str().unwrap().chars().count(),
             COMMAND_LIMIT + 1
         );
-        let tool = make("c", "Bash", &json!({"command":"ls"}));
-        assert!(tool.get("command").is_none(), "other rows stay small");
     }
 }

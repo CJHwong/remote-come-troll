@@ -403,6 +403,9 @@ impl Timeline {
         if let Some(stop) = tool["stopTaskId"].as_str() {
             self.change_task(stop, "status", "stopped".into());
         }
+        if tool["name"] == "Bash" && tools::moved_to_background(text) {
+            tool["background"] = true.into();
+        }
         let mut task_id = None;
         if let Some(cell) = tools::cell(text)
             && tool["kind"] == "shell"
@@ -445,6 +448,10 @@ impl Timeline {
                 );
             }
             tool["status"] = if failed { "error" } else { "ok" }.into();
+            // Only an open task shows its whole command. The other rows stay small.
+            if let Some(fields) = tool.as_object_mut() {
+                fields.remove("command");
+            }
         }
         self.publish_tool(seq, &tool);
     }
@@ -726,6 +733,28 @@ mod tests {
         assert_eq!(timeline.messages.len(), 1);
         let tool = &timeline.messages[0]["tool"];
         assert_eq!(tool["status"].as_str(), Some("ok"));
+    }
+
+    #[test]
+    fn a_command_past_its_timeout_becomes_a_task_and_other_output_does_not() {
+        let mut timeline = Timeline::new(find("claude").unwrap(), String::new());
+        // Copied from a Claude Code 2.1.358 transcript, with a shorter path.
+        let moved = "Command did not complete within its 120s timeout and was moved to the background (ID: b1). Output is being written to: /tmp/tasks/b1.output. You will be notified when it completes.";
+        let mut run = |id: &str, text: &str| {
+            timeline.tool(id, "Bash", &json!({"command":"make"}), &json!("t"));
+            timeline.finish(id, false, text);
+            timeline.messages.back().unwrap()["tool"].clone()
+        };
+        let tool = run("call_1", moved);
+        assert_eq!(tool["status"], "running");
+        assert_eq!(tool["background"], true);
+        assert_eq!(tool["taskId"], "b1");
+        assert_eq!(tool["outputPath"], "/tmp/tasks/b1.output");
+        assert_eq!(tool["command"], "make");
+        let tool = run("call_2", &format!("log:\n{moved}"));
+        assert_eq!(tool["status"], "ok");
+        assert!(tool.get("taskId").is_none());
+        assert!(tool.get("command").is_none(), "a finished row stays small");
     }
 
     #[test]
