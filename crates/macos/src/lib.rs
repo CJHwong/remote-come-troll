@@ -407,12 +407,12 @@ impl Controller {
         self.state().status.replace(Some(message));
         self.draw();
     }
-    fn update_icon(&self, row: usize, attention: usize) {
+    fn update_icon(&self, working: bool, attention: usize) {
         let state = self.state();
         if let Some(button) = state.item.button(self.mtm()) {
             state.icon.update(
                 &button,
-                row,
+                working,
                 if preferences::flag("hideBadge") {
                     0
                 } else {

@@ -31,8 +31,8 @@ fn check_icon(c: &Controller) {
     let button = state.item.button(c.mtm()).expect("status bar button");
     assert_eq!(button.title().to_string(), " 1");
     let mut frames = Vec::new();
-    for row in 0..3 {
-        state.icon.update(&button, row, 1);
+    for working in [true, false] {
+        state.icon.update(&button, working, 1);
         let image = button.image().expect("status icon");
         assert!(image.isTemplate());
         assert_eq!(image.size(), NSSize::new(18., 16.));
@@ -45,7 +45,6 @@ fn check_icon(c: &Controller) {
         assert!(raster.length() > 0 && !frames.contains(&raster));
         frames.push(raster);
     }
-    state.icon.update(&button, 0, 1);
 
     let (tx, rx) = mpsc::channel();
     let _observer = status_icon::ScreenNotifications::watch(c.mtm(), tx);
@@ -437,7 +436,7 @@ fn advance(c: &Controller, _: usize) {
             phase.set(2);
         }
         2 if count == 0 => {
-            println!("Verified three icon frames, attention digits, sleep and wake notifications, panel size, focus, row click, attach picker, acknowledgement, cancel, and dismissal.");
+            println!("Verified both icon states, attention digits, sleep and wake notifications, panel size, focus, row click, attach picker, acknowledgement, cancel, and dismissal.");
             NSApplication::sharedApplication(c.mtm()).terminate(None);
         }
         _ => (),

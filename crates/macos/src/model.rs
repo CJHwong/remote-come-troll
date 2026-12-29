@@ -15,6 +15,14 @@ pub struct Snapshot {
     pub attention: usize,
     pub empty_hint: Option<String>,
 }
+impl Snapshot {
+    pub fn working(&self) -> bool {
+        self.groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .any(|row| row.working)
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     pub host: String,
