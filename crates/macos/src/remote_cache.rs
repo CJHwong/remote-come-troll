@@ -160,6 +160,8 @@ impl Cache {
         }
     }
     fn write_json(&self, name: &str, data: &impl serde::Serialize) -> io::Result<()> {
+        // A File has no buffer. Direct serialization makes one system call per JSON token.
+        let bytes = serde_json::to_vec(data)?;
         let tmp = self.dir.join(format!(".{name}.{}.tmp", std::process::id()));
         let mut file = OpenOptions::new()
             .create(true)
@@ -168,7 +170,7 @@ impl Cache {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)?;
-        serde_json::to_writer(&mut file, data)?;
+        file.write_all(&bytes)?;
         fs::rename(tmp, self.dir.join(name))
     }
 }

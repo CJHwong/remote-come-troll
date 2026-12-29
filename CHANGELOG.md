@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The menu bar icon no longer moves while an agent works. All three rows are bright during work.
+
+### Fixed
+
+- The app writes each remote status file in one operation, which lowers its processor use.
+
 ## [0.14.2] - 2026-12-28
 
 ### Fixed

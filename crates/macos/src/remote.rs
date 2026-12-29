@@ -351,6 +351,30 @@ mod tests {
     }
 
     #[test]
+    fn a_shorter_status_replaces_the_whole_file_and_leaves_no_temporary_file() -> io::Result<()> {
+        let temp = Fixture::new()?;
+        let mut cache = Cache::open("host", &temp.0)?;
+        cache.accept(br#"{"type":"hello","protocol":1,"host":"host"}"#)?;
+        for (time, title) in [(1, "a long session title"), (2, "short")] {
+            let frame =
+                json!({"type":"status","time":time,"alive":{"one":true},"titles":{"one":title}});
+            assert_eq!(cache.accept(frame.to_string().as_bytes())?, Update::Status);
+            let read = |name: &str| -> io::Result<serde_json::Value> {
+                Ok(serde_json::from_slice(&fs::read(
+                    temp.0.join("host/hosts").join(name),
+                )?)?)
+            };
+            assert_eq!(read("titles.json")?, json!({"one":title}));
+            assert_eq!(
+                read("alive.json")?,
+                json!({"time":time,"alive":{"one":true}})
+            );
+        }
+        assert_eq!(fs::read_dir(temp.0.join("host/hosts"))?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn progress_extends_watchdog_then_silence_reaps_uncooperative_helper() -> io::Result<()> {
         let temp = Fixture::new()?;
         let mut cache = Cache::open("test", &temp.0)?;

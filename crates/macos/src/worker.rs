@@ -259,8 +259,7 @@ fn run(
     let mut open = false;
     let mut awake = true;
 
-    let mut stepper = crate::status_icon::Stepper::default();
-    let mut shown_icon = (0, 0);
+    let mut shown_icon = (false, 0);
     let mut interval = Duration::ZERO;
     let mut deadline = Instant::now();
     let mut tab_read = false;
@@ -346,13 +345,8 @@ fn run(
                     row.tab = navigation::tab_label(&row.target, &tabs);
                 }
             }
-            busy = snapshot
-                .groups
-                .iter()
-                .flat_map(|g| &g.rows)
-                .any(|row| row.working);
-            let step = stepper.advance(awake && busy, Instant::now());
-            let icon = (step, snapshot.attention);
+            busy = snapshot.working();
+            let icon = (busy, snapshot.attention);
             if shown_icon != icon {
                 shown_icon = icon;
                 on_main(move |c| c.update_icon(icon.0, icon.1));
@@ -365,7 +359,7 @@ fn run(
         let cadence = crate::status_icon::cadence(open, awake, busy);
         let now = Instant::now();
         // A record refreshes data immediately. Keep the clock phase so that a
-        // record just before the next tick cannot postpone the icon or ages.
+        // record just before the next tick cannot postpone the ages.
         if cadence != interval || now >= deadline {
             interval = cadence;
             deadline = now + cadence;

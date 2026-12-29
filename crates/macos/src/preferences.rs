@@ -1160,7 +1160,7 @@ impl Controller {
                 if key == "hideBadge"
                     && let Some(snapshot) = self.state().snapshot.borrow().as_ref()
                 {
-                    self.update_icon(0, snapshot.attention);
+                    self.update_icon(snapshot.working(), snapshot.attention);
                 }
             }
             Action::Add => {

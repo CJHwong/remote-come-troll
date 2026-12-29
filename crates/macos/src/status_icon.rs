@@ -1,4 +1,5 @@
-//! Three template-image rows mirror the session panel. Only the working highlight moves.
+//! Three template-image rows mirror the session panel. All rows are bright during work.
+//! The icon never moves: AppKit redraws it and its copies for each change, all day.
 use crate::worker::Request;
 use block2::RcBlock;
 use objc2::{
@@ -11,49 +12,24 @@ use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotificationCenter, NSObjectProtocol, NSOperationQueue,
     NSPoint, NSRect, NSSize, NSString,
 };
-use std::{
-    sync::mpsc::Sender,
-    time::{Duration, Instant},
-};
+use std::{sync::mpsc::Sender, time::Duration};
 
-const STEP: Duration = Duration::from_secs(3);
 const BASELINES: [f64; 3] = [11.6, 7.4, 3.2];
-
-#[derive(Default)]
-pub struct Stepper {
-    row: usize,
-    last: Option<Instant>,
-}
-
-impl Stepper {
-    pub fn advance(&mut self, working: bool, now: Instant) -> usize {
-        if !working {
-            self.row = 0;
-        } else if self
-            .last
-            .is_none_or(|last| now.duration_since(last) >= STEP)
-        {
-            self.row = (self.row + 1) % BASELINES.len();
-            self.last = Some(now);
-        }
-        self.row
-    }
-}
 
 pub fn cadence(open: bool, awake: bool, busy: bool) -> Duration {
     if open && awake {
         Duration::from_secs(1)
     } else if awake && busy {
-        STEP
+        Duration::from_secs(3)
     } else {
         Duration::from_secs(5)
     }
 }
 
-fn image(highlight: usize) -> Retained<NSImage> {
+fn image(working: bool) -> Retained<NSImage> {
     let draw = RcBlock::new(move |_: NSRect| {
         for (index, y) in BASELINES.into_iter().enumerate() {
-            let alpha = if index == highlight { 1. } else { 0.45 };
+            let alpha = if working || index == 0 { 1. } else { 0.45 };
             NSColor::blackColor()
                 .colorWithAlphaComponent(alpha)
                 .setFill();
@@ -71,14 +47,15 @@ fn image(highlight: usize) -> Retained<NSImage> {
 }
 
 pub struct Icon {
-    images: [Retained<NSImage>; 3],
-    current: std::cell::Cell<usize>,
+    idle: Retained<NSImage>,
+    working: Retained<NSImage>,
+    shows_work: std::cell::Cell<bool>,
 }
 
 impl Icon {
     pub fn install(button: &NSStatusBarButton) -> Self {
-        let images = std::array::from_fn(image);
-        button.setImage(Some(&images[0]));
+        let idle = image(false);
+        button.setImage(Some(&idle));
         button.setImagePosition(NSCellImagePosition::ImageLeading);
         button.setTitle(&NSString::from_str(""));
         button.setToolTip(Some(&NSString::from_str("Remote Come Troll")));
@@ -88,14 +65,16 @@ impl Icon {
         let font = NSFont::monospacedDigitSystemFontOfSize_weight(NSFont::systemFontSize(), bold);
         button.setFont(Some(&font));
         Self {
-            images,
-            current: std::cell::Cell::new(0),
+            idle,
+            working: image(true),
+            shows_work: std::cell::Cell::new(false),
         }
     }
 
-    pub fn update(&self, button: &NSStatusBarButton, row: usize, attention: usize) {
-        if self.current.replace(row) != row {
-            button.setImage(Some(&self.images[row]));
+    pub fn update(&self, button: &NSStatusBarButton, working: bool, attention: usize) {
+        if self.shows_work.replace(working) != working {
+            let image = if working { &self.working } else { &self.idle };
+            button.setImage(Some(image));
         }
         let badge = if attention > 0 {
             format!(" {attention}")
@@ -173,17 +152,6 @@ impl Drop for ScreenNotifications {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn busy_records_share_one_three_second_step_and_sleep_resets_it() {
-        let mut clock = Stepper::default();
-        let now = Instant::now();
-        assert_eq!(clock.advance(true, now), 1);
-        assert_eq!(clock.advance(true, now + Duration::from_secs(2)), 1);
-        assert_eq!(clock.advance(true, now + STEP), 2);
-        assert_eq!(clock.advance(false, now + STEP), 0);
-        assert_eq!(clock.advance(true, now + STEP * 2), 1);
-    }
 
     #[test]
     fn only_visible_work_accelerates_the_clock() {
