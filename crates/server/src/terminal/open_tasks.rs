@@ -203,7 +203,16 @@ pub fn restore(state_dir: &Path) -> Tasks<Session> {
 struct OpenTasks {
     path: PathBuf,
     /// Two servers with one list would both deliver its messages.
-    _lock: fs::File,
+    lock: fs::File,
+}
+impl Drop for OpenTasks {
+    /// A child process holds a copy of each open file until it executes. To close this file is
+    /// then not enough: the next server could find the list locked.
+    fn drop(&mut self) {
+        if let Err(error) = self.lock.unlock() {
+            tracing::warn!(%error, "could not unlock the messages between agents");
+        }
+    }
 }
 impl OpenTasks {
     fn open(state_dir: &Path) -> io::Result<Self> {
@@ -221,7 +230,7 @@ impl OpenTasks {
         })?;
         Ok(Self {
             path: state_dir.join(FILE),
-            _lock: lock,
+            lock,
         })
     }
     /// A file that nobody can read must not stop the server.
@@ -351,6 +360,16 @@ pub(crate) mod tests {
         assert!(restore(folder.path()).held().is_empty());
         drop(first);
         assert_eq!(restore(folder.path()).held().len(), 1);
+    }
+
+    #[test]
+    fn a_copy_of_the_lock_in_a_child_process_does_not_keep_the_list() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = OpenTasks::open(folder.path()).unwrap();
+        let copy = first.lock.try_clone().unwrap();
+        drop(first);
+        assert!(OpenTasks::open(folder.path()).is_ok());
+        drop(copy);
     }
 
     #[test]
