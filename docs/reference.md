@@ -18,11 +18,18 @@ rows you cleared, rows whose process is gone, and finished rows. Each rank is ne
 | green | working, with the running tool and its elapsed time. The dot pulses |
 | grey | closed, or a process that vanished without an end record |
 
-The web console adds one sign that is not a state. A slow grey dashed ring around the agent
-icon means that the agent stopped while a background task, such as a shell command, still
-runs. It shows together with the unread or question sign, and never while the agent works.
-Only Claude Code reports these tasks, at the end of each turn, so the number can be old
-until the next turn ends.
+One more sign is not a state. It means that the agent stopped while a background task, such as
+a shell command, still runs:
+
+| Where | Sign |
+|---|---|
+| Web console | A slow grey dashed ring around the agent icon. |
+| Mac menu | A still grey dashed ring around the dot, and the number of tasks in the row. |
+| tmux sidebar | `◌` in the colour of the state instead of `●`, and the number of tasks in the row. |
+
+It shows together with the unread or question sign, and never while the agent works. Only Claude
+Code reports these tasks. It counts them at the end of each turn, so the number can be old until
+the next turn ends. The sign goes away when Claude Code reports that its last shell ended.
 
 Red carries one meaning and no other, so a glance down the panel finds every row that
 wants you. Orange is the second colour that needs you: a failure counts in the badge and
@@ -104,6 +111,8 @@ A tmux sidebar clear appends an `Acknowledged` record. A press on the status dot
 `file` and `offset` name the end of the last event the sidebar showed.
 The panel clears that row up to that point, so a later ask shows again.
 The record changes no state and no row age.
+A clear in the menu or the web console goes the other way: the server sets the
+`@window_sidebar_seen` option of the pane to `FILE:OFFSET` of the last ask.
 
 The optional `source` field distinguishes Claude's `SessionStart` events.
 Ready sessions have solid blue dots and do not count toward the badge.

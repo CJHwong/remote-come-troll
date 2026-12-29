@@ -158,7 +158,7 @@ The console starts with folder trust on. Claude Code accepts its folder trust pr
 
 Each row shows the agent's logo with its state on the corner. **?** in yellow means that the session needs you, **!** in red that its last turn failed, and a turning ring that it works. Sessions that need you come first. Type in **Find a session** to filter by title, project, machine or agent.
 
-A blue dot marks an unread reply. Open the session to clear it, or press the dot to clear it and stay where you are. The session the page opens by itself stays unread until you click it. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel, but not the tmux sidebar.
+A blue dot marks an unread reply. Open the session to clear it, or press the dot to clear it and stay where you are. The session the page opens by itself stays unread until you click it. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel and the tmux sidebar.
 
 #### Answer a question
 

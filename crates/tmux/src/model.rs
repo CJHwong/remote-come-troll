@@ -27,6 +27,8 @@ pub struct Entry {
     pub completion: String,
     pub attention: String,
     pub unread: bool,
+    /// Background tasks that run while the agent does not.
+    pub tasks: u32,
     /// How long an unread row has needed you, such as `14m`. Empty under a minute.
     pub waited: String,
     pub group: bool,

@@ -28,7 +28,7 @@ pub fn print_snapshot(desktop: rc_troll_server::Desktop) {
     let snapshot = Model::new(desktop).refresh(true);
     let groups:Vec<_> = snapshot.groups.iter().map(|g| serde_json::json!({
         "host":g.host,"rows":g.rows.iter().map(|r| serde_json::json!({
-            "id":r.id,"agent":r.agent,"folder":r.folder,"detail":r.detail,"tab":r.tab,"accent":format!("{:?}",r.accent)
+            "id":r.id,"agent":r.agent,"folder":r.folder,"detail":r.detail,"tab":r.tab,"tasks":r.tasks,"accent":format!("{:?}",r.accent)
         })).collect::<Vec<_>>()
     })).collect();
     println!(

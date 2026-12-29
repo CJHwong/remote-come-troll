@@ -12,14 +12,25 @@ All notable changes to this project are recorded here. The format follows
   a background task still runs. The row names the number of tasks, and a line at the end of the chat
   opens them. The number comes from the end of the last turn. Each machine needs the new recorder:
   use Settings → Integrations.
+- The Mac menu and the tmux sidebar show a running background task too: the menu with a still
+  dashed ring, the sidebar with `◌` instead of `●`. Both name the number of tasks.
 - An open background task shows its whole command, up to 4,000 characters, and its newest output,
   read again every 3 seconds. For this the server may now read the task folder of the open Claude
   Code session under `/tmp`. Enrolled phones can read that output too.
 - The Tasks panel lists a command that Claude Code moved to the background after its
   timeout or for a new message.
 
+### Changed
+
+- The sidebar uses the same status rules as the menu and the web console. It now follows the
+  status that Claude Code publishes, so an interrupted session no longer stays green. A later
+  reminder no longer marks a viewed row as unread again.
+- The task sign goes away when Claude Code reports that its last shell ended.
+
 ### Fixed
 
+- A clear in the Mac menu or the web console also clears the tmux sidebar.
+- An unread reply stays unread when Claude Code changes its own status after the turn.
 - A press on a running task opens it again. Since 0.2.1 the row stayed closed.
 
 ## [0.14.3] - 2026-12-29

@@ -12,7 +12,7 @@ mod scan;
 
 use crate::{
     config::Config,
-    terminal::{list_panes, process_table},
+    terminal::{list_panes, mark_seen, process_table},
     transport::Host,
 };
 use events::{Event, Reader};
@@ -33,6 +33,8 @@ use time::{PrimitiveDateTime, macros::format_description};
 use tokio::sync::{Mutex, watch};
 
 pub use rc_troll_session::LiveRow as Session;
+
+const MARK_AGAIN: Duration = Duration::from_secs(30);
 
 /// The outcome of looking up one session id, optionally on one host.
 pub enum Lookup {
@@ -126,12 +128,17 @@ pub(crate) fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// By machine and pane.
+type Marked = HashMap<(String, String), (rc_troll_session::Position, Instant)>;
+
 #[derive(Clone)]
 pub struct Discovery {
     config: Arc<Config>,
     hostname: Arc<str>,
     board: Board,
     writable: bool,
+    /// The last marker sent to each pane, and when.
+    marked: Arc<std::sync::Mutex<Marked>>,
     local: Arc<Mutex<Local>>,
     changes: watch::Sender<()>,
     remotes: Vec<Arc<Remote>>,
@@ -170,6 +177,7 @@ impl Discovery {
             hostname: hostname().into(),
             board,
             writable,
+            marked: Arc::default(),
             local: Arc::default(),
             changes,
             remotes,
@@ -212,6 +220,7 @@ impl Discovery {
             hostname: self.hostname.clone(),
             board: self.board.clone(),
             writable: self.writable,
+            marked: self.marked.clone(),
             changes: self.changes.clone(),
             local: if local_changed {
                 Arc::default()
@@ -253,7 +262,48 @@ impl Discovery {
             };
             hosts.insert(remote.config.name.clone(), status.to_owned());
         }
-        self.board.select(rows, hosts, scope)
+        let rows = self.board.select(rows, hosts, scope);
+        if self.writable {
+            self.mark_panes(&rows);
+        }
+        rows
+    }
+
+    /// Tell tmux about each row that was cleared in the menu or the web console, so the
+    /// sidebar on that machine clears it too. The next scan reads the marker back. A failed
+    /// write is tried again later, because the clear itself is already saved here.
+    fn mark_panes(&self, rows: &[Session]) {
+        let mut marked = self.marked.lock().unwrap_or_else(|p| p.into_inner());
+        marked.retain(|_, (_, sent)| sent.elapsed() < MARK_AGAIN);
+        for row in rows.iter().filter(|row| row.connection == "connected") {
+            let Some(ask) = row.unmarked() else {
+                continue;
+            };
+            let Some((host, binary)) = self.tmux_of(&row.host) else {
+                continue;
+            };
+            let key = (row.host.clone(), row.pane_id.clone());
+            if marked.get(&key).is_some_and(|(sent, _)| sent == ask) {
+                continue;
+            }
+            marked.insert(key, (ask.clone(), Instant::now()));
+            let marker = format!("{}:{}", ask.file, ask.offset);
+            let pane = row.pane_id.clone();
+            tokio::spawn(async move {
+                if let Err(error) = mark_seen(&host, &binary, &pane, &marker).await {
+                    tracing::warn!(%error, "cannot mark a cleared row in tmux");
+                }
+            });
+        }
+    }
+
+    fn tmux_of(&self, host: &str) -> Option<(Host, String)> {
+        if host == "Local" {
+            return Some((Host::local(), "tmux".into()));
+        }
+        let remote = self.remotes.iter().find(|r| r.config.name == host)?;
+        let target = Host::remote(host, &remote.config.ssh);
+        Some((target, remote.config.tmux_bin.clone()))
     }
 
     pub fn mark(&self, action: rc_troll_session::Action) -> std::io::Result<()> {
@@ -698,9 +748,15 @@ fn overlay(s: &mut Session, e: &Event, now: f64) {
     let folded = e.state(now, seen);
     // Registry status timestamps are milliseconds. Ignore transcript file
     // mtimes, which can advance without any change of phase.
-    if s.newer_status_than(e.session.phase_time()) {
+    if s.superseded(&e.session) {
         return;
     }
+    // Later than the log, Claude Code still says idle. So no subagent works either.
+    let folded = match (s.newer_status_than(e.session.phase_time()), acknowledged) {
+        (false, _) => folded,
+        (true, true) => "idle",
+        (true, false) => "done",
+    };
     s.needs_input = e.needs_input();
     let dot = match folded {
         "working" => "working",
@@ -1195,5 +1251,87 @@ mod freshness_tests {
         overlay(&mut row, &e.latest["s"], 211.);
         assert_eq!(row.dot(), "working");
         assert_eq!(row.updated_at, Some(210000));
+    }
+
+    /// A finished turn with a background shell. Claude Code changes its status when the shell
+    /// ends, which is later than every hook event.
+    #[test]
+    fn a_shell_that_ends_changes_the_task_sign_and_not_the_unread_sign() {
+        let mut e = events::Events::default();
+        e.ingest_at(
+            br#"{"event":"Stop","ts":100,"agent":"claude","session":"s","tasks":1}"#,
+            "day",
+            100,
+        );
+        let row = |official, status_updated_at, seen: &str| {
+            let mut row = Session {
+                runtime: "claude".into(),
+                pane_id: "%7".into(),
+                status: "idle".into(),
+                status_official: true,
+                official: Some(official),
+                status_updated_at: Some(status_updated_at),
+                seen: seen.into(),
+                history: Some(e.latest["s"].session.clone()),
+                ..Default::default()
+            };
+            overlay(&mut row, &e.latest["s"], 210.);
+            row
+        };
+        use rc_troll_session::Official::{Idle, Shell};
+        let running = row(Shell, 100_200, "");
+        assert_eq!((running.dot(), running.tasks()), ("attention", 1));
+        assert_eq!(running.unmarked(), None, "nobody cleared it");
+        let ended = row(Idle, 160_000, "");
+        assert_eq!((ended.dot(), ended.tasks()), ("attention", 0));
+        assert!(ended.receipt().position.is_some());
+        let read = row(Idle, 160_000, "day:100");
+        assert_eq!((read.dot(), read.tasks()), ("ready", 0));
+        assert_eq!(read.unmarked(), None, "tmux knows it");
+    }
+
+    #[tokio::test]
+    async fn a_clear_marks_the_pane_once_for_each_reply() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = root.path().into();
+        let d = Discovery::open(config, true);
+        let cleared = |offset| {
+            let mut history = rc_troll_session::Session::default();
+            history.state = rc_troll_session::State::Idle;
+            history.ask_position = Some(rc_troll_session::Position {
+                file: "day".into(),
+                offset,
+            });
+            Session {
+                host: "Local".into(),
+                pane_id: "%7".into(),
+                connection: "connected".into(),
+                dot_state: "ready".into(),
+                seen: "day:40".into(),
+                history: Some(history),
+                ..Default::default()
+            }
+        };
+        let sent = || {
+            let marked = d.marked.lock().unwrap();
+            let key = ("Local".to_string(), "%7".to_string());
+            marked.get(&key).map(|(ask, at)| (ask.offset, *at))
+        };
+        d.mark_panes(&[cleared(40)]);
+        assert!(sent().is_none(), "the sidebar cleared it first");
+        let mut unread = cleared(50);
+        unread.dot_state = "attention".into();
+        let mut offline = cleared(50);
+        offline.connection = "offline".into();
+        d.mark_panes(&[unread, offline]);
+        assert!(sent().is_none());
+        d.mark_panes(&[cleared(50)]);
+        let first = sent().unwrap();
+        assert_eq!(first.0, 50);
+        d.mark_panes(&[cleared(50)]);
+        assert_eq!(sent().unwrap(), first, "not again on each scan");
+        d.mark_panes(&[cleared(60)]);
+        assert_eq!(sent().unwrap().0, 60);
     }
 }

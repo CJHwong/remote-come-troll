@@ -2,7 +2,9 @@
 use crate::model::{Accent, Group, Row, Snapshot};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::*;
-use objc2_foundation::{NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSArray, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+};
 use objc2_quartz_core::{CABasicAnimation, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer};
 
 pub const WIDTH: f64 = 380.0;
@@ -415,6 +417,29 @@ pub(crate) fn check_row_text(mtm: MainThreadMarker, target: &NSObject, sample: &
     }
 }
 
+/// The agent stopped, but its background task runs on. The ring stands still, because a
+/// moving layer in the menu costs energy for as long as the task runs.
+fn task_ring(parent: &NSView, top: f64, mtm: MainThreadMarker) {
+    const SIZE: f64 = 16.;
+    let ring = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        rect(17. - SIZE / 2., top + 15. - SIZE / 2., SIZE, SIZE),
+    );
+    ring.setWantsLayer(true);
+    parent.addSubview(&ring);
+    let Some(layer) = ring.layer() else { return };
+    let shape = CAShapeLayer::layer();
+    let path = NSBezierPath::bezierPathWithOvalInRect(rect(1., 1., SIZE - 2., SIZE - 2.));
+    shape.setPath(Some(&path.CGPath()));
+    shape.setFillColor(None);
+    shape.setStrokeColor(Some(&NSColor::secondaryLabelColor().CGColor()));
+    shape.setLineWidth(1.5);
+    let dash = NSNumber::numberWithDouble(3.);
+    let gap = NSNumber::numberWithDouble(2.5);
+    shape.setLineDashPattern(Some(&NSArray::from_retained_slice(&[dash, gap])));
+    layer.addSublayer(&shape);
+}
+
 fn dot(parent: &NSView, row: &Row, top: f64, mtm: MainThreadMarker) {
     let size = if row.accent == Accent::Yellow {
         12.
@@ -450,6 +475,9 @@ fn dot(parent: &NSView, row: &Row, top: f64, mtm: MainThreadMarker) {
             size.height,
         ));
         parent.addSubview(&label);
+    }
+    if row.tasks > 0 {
+        task_ring(parent, top, mtm);
     }
     if row.working {
         let animation =
@@ -538,6 +566,7 @@ pub fn update_text(panel: &NSPanel, old: &Snapshot, new: &Snapshot) -> bool {
                 || a.folder != b.folder
                 || a.tab != b.tab
                 || a.working != b.working
+                || (a.tasks > 0) != (b.tasks > 0)
                 || a.accent != b.accent
                 || a.detail_primary != b.detail_primary
                 || a.age.len() != b.age.len()

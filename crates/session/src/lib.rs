@@ -8,6 +8,8 @@ mod questions;
 pub use questions::Questions;
 mod session;
 pub use session::{Accent, Event, Session, duration};
+mod official;
+pub use official::{Official, supersedes};
 mod store;
 pub use store::{Action, FileCursor, LiveRow, Memory, Receipt, Store, Visible};
 

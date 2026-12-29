@@ -144,6 +144,24 @@ async fn tmux_attempt(
     Err(TmuxFailure { refused, message })
 }
 
+/// The sidebar keeps the last seen place in this option of the pane. Tests hold rows with
+/// invented pane numbers, so a unit test must not reach the tmux server of the user.
+pub async fn mark_seen(host: &Host, binary: &str, pane: &str, marker: &str) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    check_pane(pane).map_err(|failure| failure.message)?;
+    let option = [
+        "set-option",
+        "-p",
+        "-t",
+        pane,
+        "@window_sidebar_seen",
+        marker,
+    ];
+    tmux(host, binary, &option, None).await.map(drop)
+}
+
 pub async fn list_panes(host: &Host, binary: &str) -> Result<HashMap<String, Pane>, String> {
     let listing = match tmux(host, binary, &["list-panes", "-a", "-F", PANE_FORMAT], None).await {
         Ok(listing) => listing,

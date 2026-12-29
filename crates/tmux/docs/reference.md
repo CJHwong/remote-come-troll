@@ -99,10 +99,11 @@ Native tmux splits are not blocked.
 | Purple | Interrupted. |
 | Gray | Closed. |
 | No dot | No recorded agent status. |
+| ◌ instead of ● | The agent stopped, but its background task still runs. The row shows the number of tasks. |
 
-An asterisk marks attention. Selecting the pane clears the asterisk. The yellow question mark stays until the prompt is resolved.
+An asterisk marks attention. Selecting the pane clears the asterisk, and so does a clear in the Mac panel or the web console. The yellow question mark stays until the prompt is resolved.
 After one minute, the row also shows how long it has needed you, such as `14m`, `2h` or `3d`.
-The time counts from the last stop or question. A later reminder does not restart it.
+The time counts from the last stop or question. A later reminder does not restart it, and does not mark a row that you have viewed.
 Viewing a permission request does not approve it.
 A new event can request attention again, including one with the same timestamp.
 Colors follow the macOS panel's meanings; terminal shades depend on the palette. A finished response does not prove task success.

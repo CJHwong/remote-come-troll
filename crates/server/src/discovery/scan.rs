@@ -254,6 +254,7 @@ pub(super) fn claude_rows(
             needs_input: status == "needs_you",
             status_detail: detail.into(),
             status_official: matches!(raw, "busy" | "idle" | "waiting" | "needs_you" | "shell"),
+            official: rc_troll_session::Official::parse(raw),
             status_updated_at: integer(meta, "statusUpdatedAt")
                 .or_else(|| integer(meta, "updatedAt")),
             cwd: cwd.into(),
