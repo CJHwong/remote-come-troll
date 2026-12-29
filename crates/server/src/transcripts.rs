@@ -570,7 +570,8 @@ impl Store {
         {
             return None;
         }
-        let roots = task_roots(config, s);
+        let mut roots = task_roots(config, s);
+        roots.extend(claude_task_root(s, path));
         let path = path.to_str()?.to_owned();
         let Some(host) = tailer.source.remote() else {
             return tailer.source.task_output(&path, &roots).await.ok();
@@ -615,9 +616,112 @@ fn task_roots(config: &crate::config::Config, s: &Session) -> Vec<PathBuf> {
     }
 }
 
+/// The part of a Claude Code task folder below the system's temporary folder:
+/// `claude-UID/PROJECT/SESSION/tasks`. The path comes from an untrusted transcript, so only
+/// this exact shape with the ID of this session counts.
+fn claude_task_folder<'a>(s: &Session, output: &'a Path) -> Option<(&'a str, &'a Path)> {
+    let folder = output.parent()?;
+    let below = folder
+        .strip_prefix("/private/tmp")
+        .or_else(|_| folder.strip_prefix("/tmp"))
+        .ok()?;
+    let mut names = Vec::new();
+    for component in below.components() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        names.push(name.to_str()?);
+    }
+    let [owner, _project, session, "tasks"] = names[..] else {
+        return None;
+    };
+    let uid = owner.strip_prefix("claude-")?;
+    let numeric = !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit());
+    (s.runtime == "claude" && numeric && !session.is_empty() && session == s.session_id)
+        .then_some((uid, below))
+}
+
+/// Claude Code writes the output of background tasks outside its profile. Allow the folder of
+/// this one session. On this machine it must also be a plain folder that this user owns,
+/// because every user can write to the temporary folder.
+fn claude_task_root(s: &Session, output: &Path) -> Option<PathBuf> {
+    let (uid, below) = claude_task_folder(s, output)?;
+    if s.host != "Local" {
+        return output.parent().map(Path::to_path_buf);
+    }
+    // SAFETY: geteuid takes no arguments and returns the effective user ID.
+    let user = unsafe { libc::geteuid() };
+    if uid != user.to_string() {
+        return None;
+    }
+    let base = Path::new("/tmp").canonicalize().ok()?;
+    own_plain_folder(&base.join(below), user)
+}
+
+fn own_plain_folder(folder: &Path, user: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let plain = folder.canonicalize().ok()? == folder;
+    let owned = folder.metadata().ok()?.uid() == user;
+    (plain && owned).then(|| folder.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_task_folder_of_this_claude_session_is_a_root() {
+        let session = |runtime: &str| Session {
+            session_id: "mine".into(),
+            runtime: runtime.into(),
+            host: "spark".into(),
+            ..Default::default()
+        };
+        let root = |path: &str| claude_task_root(&session("claude"), Path::new(path));
+        for base in ["/private/tmp", "/tmp"] {
+            let folder = format!("{base}/claude-501/-work/mine/tasks");
+            assert_eq!(root(&format!("{folder}/t1.output")), Some(folder.into()));
+        }
+        for path in [
+            "/tmp/claude-501/-work/other/tasks/t1.output",
+            "/tmp/claude-501/-work/mine/t1.output",
+            "/tmp/claude-501/-work/mine/tasks/deep/t1.output",
+            "/tmp/claude-501/a/b/mine/tasks/t1.output",
+            "/tmp/claude-501/../mine/tasks/t1.output",
+            "/tmp/claude-/-work/mine/tasks/t1.output",
+            "/tmp/claude-me/-work/mine/tasks/t1.output",
+            "/tmp/other/-work/mine/tasks/t1.output",
+            "/var/tmp/claude-501/-work/mine/tasks/t1.output",
+            "tmp/claude-501/-work/mine/tasks/t1.output",
+        ] {
+            assert_eq!(root(path), None, "{path}");
+        }
+        let path = Path::new("/tmp/claude-501/-work/mine/tasks/t1.output");
+        assert_eq!(claude_task_root(&session("codex"), path), None);
+        let mut unnamed = session("claude");
+        unnamed.session_id.clear();
+        assert_eq!(claude_task_root(&unnamed, path), None);
+        let mut local = session("claude");
+        local.host = "Local".into();
+        let path = Path::new("/tmp/claude-4294967295/-work/mine/tasks/t1.output");
+        assert_eq!(claude_task_root(&local, path), None, "another user");
+    }
+
+    #[test]
+    fn a_task_folder_that_is_a_link_or_belongs_to_another_user_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (real, link) = (base.join("real"), base.join("link"));
+        std::fs::create_dir_all(real.join("tasks")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // SAFETY: geteuid takes no arguments and returns the effective user ID.
+        let user = unsafe { libc::geteuid() };
+        let folder = real.join("tasks");
+        assert_eq!(own_plain_folder(&folder, user), Some(folder.clone()));
+        assert_eq!(own_plain_folder(&folder, user.wrapping_add(1)), None);
+        assert_eq!(own_plain_folder(&link.join("tasks"), user), None);
+        assert_eq!(own_plain_folder(&base.join("missing"), user), None);
+    }
 
     /// A rebuilt remote timeline never reuses an earlier rebuild's numbers, so a client
     /// position from before the rebuild falls outside the new range and resets.

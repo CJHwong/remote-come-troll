@@ -22,7 +22,7 @@ pattern!(SESSION_ID, r#""session_id":(\d+)"#);
 pattern!(EXIT, r#""exit_code":(-?\d+)"#);
 pattern!(
     BACKGROUND,
-    r"Command running in background with ID: (\w+)\. Output is being written to: ([^\s]+)"
+    r"(?:Command running in background with |was moved to the background \()ID: (\w+)\)?[^.]*\. Output is being written to: ([^\s]+)"
 );
 pattern!(
     NOTICE,
@@ -43,6 +43,17 @@ fn capture<'a>(pattern: &Regex, value: &'a str) -> Option<&'a str> {
 fn decode(text: &str) -> String {
     serde_json::from_str::<String>(text).unwrap_or_else(|_| text.trim_matches('"').into())
 }
+/// A console shows the whole command of a background task. A longer one is not for reading.
+const COMMAND_LIMIT: usize = 4000;
+
+fn limited(text: &str, limit: usize) -> String {
+    let mut kept: String = text.chars().take(limit).collect();
+    if kept.len() < text.len() {
+        kept.push('…');
+    }
+    kept
+}
+
 fn short(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() <= 180 {
@@ -192,6 +203,12 @@ pub fn make(id: &str, name: &str, data: &Value) -> Value {
     if name == "Bash" && data["run_in_background"] == true {
         result["background"] = true.into();
     }
+    // Any command can move to the background later. The timeline drops this when it did not.
+    if name == "Bash"
+        && let Some(command) = data["command"].as_str()
+    {
+        result["command"] = limited(command, COMMAND_LIMIT).into();
+    }
     let fields: &[&str] = match name {
         "Agent" | "Task" => &["subagent_type", "description"],
         "CronCreate" => &["cron", "prompt", "recurring"],
@@ -216,6 +233,17 @@ pub fn make(id: &str, name: &str, data: &Value) -> Value {
         }
     }
     result
+}
+/// Claude Code moves a command to the background when it runs past its timeout, or when a
+/// message arrives. Only the start of the result counts, because the rest can be output of
+/// the command.
+pub fn moved_to_background(text: &str) -> bool {
+    [
+        "Command did not complete within its ",
+        "Command was moved to the background (ID: ",
+    ]
+    .iter()
+    .any(|start| text.starts_with(start))
 }
 pub fn background(text: &str) -> Option<(&str, &str)> {
     let cap = BACKGROUND.captures(text)?;
@@ -248,4 +276,34 @@ pub fn exit_code(text: &str) -> Option<i64> {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_background_shell_carries_its_whole_command() {
+        let command = format!(
+            "for part in unit native; do\n  {}\ndone",
+            "gate ".repeat(60)
+        );
+        let tool = make(
+            "c",
+            "Bash",
+            &json!({"command":command,"run_in_background":true}),
+        );
+        assert_eq!(tool["command"], command.as_str());
+        assert_eq!(tool["summary"].as_str().unwrap().chars().count(), 180);
+        let long = "語".repeat(COMMAND_LIMIT + 5);
+        let tool = make(
+            "c",
+            "Bash",
+            &json!({"command":long,"run_in_background":true}),
+        );
+        assert_eq!(
+            tool["command"].as_str().unwrap().chars().count(),
+            COMMAND_LIMIT + 1
+        );
+    }
 }

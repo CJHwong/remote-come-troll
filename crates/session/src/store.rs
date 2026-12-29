@@ -104,7 +104,7 @@ impl LiveRow {
             "status":self.status,"statusDetail":self.status_detail,"dotState":self.dot(),"needsInput":self.needs_input,"cwd":self.cwd,"paneId":self.pane_id,
             "tmuxTarget":self.tmux_target,"startedAt":self.started_at,"updatedAt":self.updated_at,
             "hasTranscript":!self.transcript_path.is_empty(),"host":self.host,
-            "receipt":self.receipt()})
+            "tasks":self.history.as_ref().map_or(0, |event| event.tasks),"receipt":self.receipt()})
     }
 }
 /// The one acknowledgement and dismissal record, keyed by "host/id".

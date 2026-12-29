@@ -29,6 +29,7 @@ struct Payload {
     duration_ms: Option<serde_json::Number>,
     last_assistant_message: Option<String>,
     notification_type: Option<String>,
+    background_tasks: Option<Value>,
 }
 
 fn variable(name: &str) -> Option<String> {
@@ -307,6 +308,12 @@ fn queued_questions(tool: Option<&str>, input: Option<&Value>) -> Option<u32> {
     }
 }
 
+/// Keep the number of tasks that still run, never their commands. A subagent has its own events.
+fn running_tasks(tasks: Option<&Value>) -> Option<usize> {
+    let runs = |task: &&Value| task["status"] == "running" && task["type"] != "subagent";
+    Some(tasks?.as_array()?.iter().filter(runs).count())
+}
+
 fn hook_record(agent: &str, payload: Payload, ts: i64, pid: i32) -> Option<Value> {
     let event = payload.hook_event_name.as_deref().unwrap_or("unknown");
     if payload.agent_id.is_some() && !matches!(event, "SubagentStart" | "SubagentStop") {
@@ -342,6 +349,9 @@ fn hook_record(agent: &str, payload: Payload, ts: i64, pid: i32) -> Option<Value
     });
     if let Some(count) = questions {
         record["questions"] = json!(count);
+    }
+    if let Some(count) = running_tasks(payload.background_tasks.as_ref()) {
+        record["tasks"] = json!(count);
     }
     let (root, transcript) = profile_metadata(agent, session, payload.transcript_path.as_deref());
     if let Some(root) = root {
@@ -504,6 +514,25 @@ mod tests {
         });
         let record = hook_record("codex", serde_json::from_value(data).unwrap(), 100, 45).unwrap();
         assert!(record.get("questions").is_none());
+    }
+
+    #[test]
+    fn a_stop_keeps_only_the_number_of_running_tasks() {
+        let stop = |tasks: Value| {
+            let data = json!({"hook_event_name":"Stop","session_id":"s","background_tasks":tasks});
+            hook_record("claude", serde_json::from_value(data).unwrap(), 100, 45).unwrap()
+        };
+        // Copied from the hook input of Claude Code 2.1.358, with one ended task added.
+        let record = stop(json!([
+            {"id":"a7","type":"subagent","status":"running","description":"secret","agent_type":"general-purpose"},
+            {"id":"b1","type":"shell","status":"running","description":"secret","command":"secret"},
+            {"id":"b2","type":"shell","status":"completed","command":"secret"}
+        ]));
+        assert_eq!(record["tasks"], 1);
+        assert!(!record.to_string().contains("secret"));
+        assert_eq!(stop(json!([]))["tasks"], 0);
+        assert!(stop(json!("unexpected")).get("tasks").is_none());
+        assert!(stop(Value::Null).get("tasks").is_none());
     }
 
     #[test]

@@ -18,6 +18,12 @@ rows you cleared, rows whose process is gone, and finished rows. Each rank is ne
 | green | working, with the running tool and its elapsed time. The dot pulses |
 | grey | closed, or a process that vanished without an end record |
 
+The web console adds one sign that is not a state. A slow grey dashed ring around the agent
+icon means that the agent stopped while a background task, such as a shell command, still
+runs. It shows together with the unread or question sign, and never while the agent works.
+Only Claude Code reports these tasks, at the end of each turn, so the number can be old
+until the next turn ends.
+
 Red carries one meaning and no other, so a glance down the panel finds every row that
 wants you. Orange is the second colour that needs you: a failure counts in the badge and
 stays for up to 12 hours, or until a successful jump or dismissal.

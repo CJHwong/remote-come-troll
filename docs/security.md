@@ -349,7 +349,13 @@ These assumptions remain:
   The remote helper applies the rules on the remote machine, as the remote user.
 
 Background task output is readable only under the session workspace, the
-runtime's own profile directory, or rc-troll's image and task stores. A task id
+runtime's own profile directory, rc-troll's image and task stores, or the task
+folder of that one Claude Code session:
+`/tmp/claude-UID/PROJECT/SESSION/tasks` (`/private/tmp` on macOS). The session in
+the path must be the one that is open. On this machine the folder must also belong to
+the user and contain no symlink. On a remote machine the server cannot check the
+owner. The owner browser and every enrolled phone can read this output, with any
+secret that a command prints. A task id
 and a parent named `tasks` do not authorize a path by themselves. The remote
 helper applies the same rule on the remote machine. It opens the output file once
 through the same descriptor walk and reads its size and its tail from that one
