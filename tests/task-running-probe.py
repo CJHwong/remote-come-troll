@@ -119,8 +119,10 @@ def check(binary, root):
     config.write_text(f"version=1\n[server]\nport={port}\n")
     server = None
     try:
+        tmux("new-session", "-d", "sleep 300")
         pids = {
-            name: SHARED.start_session(tmux, home, name) for name in ("busy", "quiet")
+            name: SHARED.start_session(tmux, home, name)[0]
+            for name in ("busy", "quiet")
         }
         record = recorder(binary, env, pids)
         record("busy", "Stop", tasks=1)
