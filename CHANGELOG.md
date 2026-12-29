@@ -15,7 +15,8 @@ All notable changes to this project are recorded here. The format follows
 - An open background task shows its whole command, up to 4,000 characters, and its newest output,
   read again every 3 seconds. For this the server may now read the task folder of the open Claude
   Code session under `/tmp`. Enrolled phones can read that output too.
-- The Tasks panel lists a command that Claude Code moved to the background after its timeout.
+- The Tasks panel lists a command that Claude Code moved to the background after its
+  timeout or for a new message.
 
 ### Fixed
 

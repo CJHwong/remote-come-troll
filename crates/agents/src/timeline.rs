@@ -736,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_past_its_timeout_becomes_a_task_and_other_output_does_not() {
+    fn a_command_that_moves_to_the_background_becomes_a_task_and_other_output_does_not() {
         let mut timeline = Timeline::new(find("claude").unwrap(), String::new());
         // Copied from a Claude Code 2.1.358 transcript, with a shorter path.
         let moved = "Command did not complete within its 120s timeout and was moved to the background (ID: b1). Output is being written to: /tmp/tasks/b1.output. You will be notified when it completes.";
@@ -751,6 +751,10 @@ mod tests {
         assert_eq!(tool["taskId"], "b1");
         assert_eq!(tool["outputPath"], "/tmp/tasks/b1.output");
         assert_eq!(tool["command"], "make");
+        let message = "Command was moved to the background (ID: b2) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: /tmp/tasks/b2.output. You will be notified when it completes.";
+        let tool = run("call_3", message);
+        assert_eq!(tool["taskId"], "b2");
+        assert_eq!(tool["outputPath"], "/tmp/tasks/b2.output");
         let tool = run("call_2", &format!("log:\n{moved}"));
         assert_eq!(tool["status"], "ok");
         assert!(tool.get("taskId").is_none());

@@ -22,7 +22,7 @@ pattern!(SESSION_ID, r#""session_id":(\d+)"#);
 pattern!(EXIT, r#""exit_code":(-?\d+)"#);
 pattern!(
     BACKGROUND,
-    r"(?:Command running in background with |was moved to the background \()ID: (\w+)\)?\. Output is being written to: ([^\s]+)"
+    r"(?:Command running in background with |was moved to the background \()ID: (\w+)\)?[^.]*\. Output is being written to: ([^\s]+)"
 );
 pattern!(
     NOTICE,
@@ -234,10 +234,16 @@ pub fn make(id: &str, name: &str, data: &Value) -> Value {
     }
     result
 }
-/// Claude Code moves a command to the background when it runs past its timeout. Only the start
-/// of the result counts, because the rest can be output of the command.
+/// Claude Code moves a command to the background when it runs past its timeout, or when a
+/// message arrives. Only the start of the result counts, because the rest can be output of
+/// the command.
 pub fn moved_to_background(text: &str) -> bool {
-    text.starts_with("Command did not complete within its ")
+    [
+        "Command did not complete within its ",
+        "Command was moved to the background (ID: ",
+    ]
+    .iter()
+    .any(|start| text.starts_with(start))
 }
 pub fn background(text: &str) -> Option<(&str, &str)> {
     let cap = BACKGROUND.captures(text)?;
