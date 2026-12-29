@@ -399,6 +399,26 @@ pub fn run(options: MenuOptions) {
         std::process::exit(1);
     });
 }
+/// The last seen place that the tmux sidebar reads. `TMUX` names the private server.
+fn sidebar_marker() -> String {
+    let output = std::process::Command::new("tmux")
+        .args(["show-options", "-pqv", "-t", "check:Target"])
+        .arg("@window_sidebar_seen")
+        .output()
+        .expect("tmux of the harness");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().into()
+}
+
+/// The end of the one reply that Try.command wrote.
+fn reply_position() -> String {
+    let folder = std::env::var("RC_TROLL_CHECK_DIR").expect("use Try.command --check");
+    let name = "check-host-2000-01-01.jsonl";
+    let reply = std::path::Path::new(&folder).join("hosts").join(name);
+    let size = std::fs::metadata(reply).expect("the reply").len();
+    format!("{name}:{size}")
+}
+
 thread_local! { static PHASE: Cell<u8> = const { Cell::new(0) }; }
 fn advance(c: &Controller, _: usize) {
     let s = c.state();
@@ -425,10 +445,11 @@ fn advance(c: &Controller, _: usize) {
             assert!(s.panel.isVisible() && !s.panel.isKeyWindow());
             assert_eq!(s.panel.frame().size.width,WIDTH);
             view::check_row_text(c.mtm(), c, &s.snapshot.borrow().as_ref().unwrap().groups[0].rows[0]);
+            assert_eq!(sidebar_marker(), "", "nobody cleared the reply");
             click(c,sel!(jump:));
             phase.set(1);
         }
-        1 if attention == 0 && s.picker.borrow().is_some() => {
+        1 if attention == 0 && s.picker.borrow().is_some() && sidebar_marker() == reply_position() => {
             assert_eq!(s.item.button(c.mtm()).unwrap().title().to_string(), "");
             click(c,sel!(cancel:));
             assert!(s.picker.borrow().is_none());
@@ -436,7 +457,7 @@ fn advance(c: &Controller, _: usize) {
             phase.set(2);
         }
         2 if count == 0 => {
-            println!("Verified both icon states, attention digits, sleep and wake notifications, panel size, focus, row click, attach picker, acknowledgement, cancel, and dismissal.");
+            println!("Verified both icon states, attention digits, sleep and wake notifications, panel size, focus, row click, attach picker, acknowledgement, the same clear in the tmux sidebar, cancel, and dismissal.");
             NSApplication::sharedApplication(c.mtm()).terminate(None);
         }
         _ => (),
