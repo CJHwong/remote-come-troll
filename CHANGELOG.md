@@ -15,6 +15,8 @@ All notable changes to this project are recorded here. The format follows
 - The app writes each remote status file in one operation, which lowers its processor use.
 - A tmux server that the app starts has its own macOS energy group. The energy use of agents in
   that server no longer belongs to the app. A server that already runs keeps the old group.
+- After a server stops, the next server can always read the open messages between agents. A
+  process that started at that moment could keep the list locked.
 
 ## [0.14.2] - 2026-12-28
 
