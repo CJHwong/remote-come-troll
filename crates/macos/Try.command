@@ -30,7 +30,8 @@ pipe_identity = "$check_dir/dumbpipe.identity"
 [routes.check-host]
 tmux = ["tmux"]
 EOF
-        printf '{"session":"panel-check","source":"claude","event":"PermissionRequest","ts":%s,"cwd":"%s","tmux":"%s","tmux_socket":"%s"}\n' "$(date +%s)" "$check_dir" "$pane" "$socket" > "$check_dir/hosts/check-host-2000-01-01.jsonl"
+        # An unread reply, because a click clears it. A permission prompt counts until it is answered.
+        printf '{"session":"panel-check","source":"claude","event":"Stop","ts":%s,"cwd":"%s","tmux":"%s","tmux_socket":"%s"}\n' "$(date +%s)" "$check_dir" "$pane" "$socket" > "$check_dir/hosts/check-host-2000-01-01.jsonl"
         TMUX="$socket,0,0" "$binary" menu --check --config "$check_dir/config.toml"
         test "$(tmux -S "$socket" display-message -p -t check '#{pane_id}')" = "$pane"
         echo 'Verified selection on the private tmux server.'
