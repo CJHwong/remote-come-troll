@@ -43,6 +43,17 @@ fn capture<'a>(pattern: &Regex, value: &'a str) -> Option<&'a str> {
 fn decode(text: &str) -> String {
     serde_json::from_str::<String>(text).unwrap_or_else(|_| text.trim_matches('"').into())
 }
+/// A console shows the whole command of a background task. A longer one is not for reading.
+const COMMAND_LIMIT: usize = 4000;
+
+fn limited(text: &str, limit: usize) -> String {
+    let mut kept: String = text.chars().take(limit).collect();
+    if kept.len() < text.len() {
+        kept.push('…');
+    }
+    kept
+}
+
 fn short(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() <= 180 {
@@ -191,6 +202,9 @@ pub fn make(id: &str, name: &str, data: &Value) -> Value {
     }
     if name == "Bash" && data["run_in_background"] == true {
         result["background"] = true.into();
+        if let Some(command) = data["command"].as_str() {
+            result["command"] = limited(command, COMMAND_LIMIT).into();
+        }
     }
     let fields: &[&str] = match name {
         "Agent" | "Task" => &["subagent_type", "description"],
@@ -248,4 +262,36 @@ pub fn exit_code(text: &str) -> Option<i64> {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_background_shell_carries_its_whole_command() {
+        let command = format!(
+            "for part in unit native; do\n  {}\ndone",
+            "gate ".repeat(60)
+        );
+        let tool = make(
+            "c",
+            "Bash",
+            &json!({"command":command,"run_in_background":true}),
+        );
+        assert_eq!(tool["command"], command.as_str());
+        assert_eq!(tool["summary"].as_str().unwrap().chars().count(), 180);
+        let long = "語".repeat(COMMAND_LIMIT + 5);
+        let tool = make(
+            "c",
+            "Bash",
+            &json!({"command":long,"run_in_background":true}),
+        );
+        assert_eq!(
+            tool["command"].as_str().unwrap().chars().count(),
+            COMMAND_LIMIT + 1
+        );
+        let tool = make("c", "Bash", &json!({"command":"ls"}));
+        assert!(tool.get("command").is_none(), "other rows stay small");
+    }
 }

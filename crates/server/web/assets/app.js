@@ -550,6 +550,7 @@ const statusEl = $("#status");
 const chatEl = $("#chat");
 const chatInner = $("#chat-inner");
 const workingIndicator = $("#working-indicator");
+const taskLine = $("#task-line");
 workingIndicator.prepend(gamePad());
 const msgRail = $("#msg-rail");
 const historyMore = $("#history-more");
@@ -1555,11 +1556,19 @@ const asksYou = (session) => needsTerminalInput(session) && !hostOffline(session
 const waitsForYou = (session) => asksYou(session) || Boolean(session.held);
 const placeOf = (session) => projectName(session.cwd) || session.profile || "session";
 
+const taskWords = (count) => `${count} ${count === 1 ? "task" : "tasks"} running`;
+/** The agent reports its tasks at the end of a turn, so the number is only true between turns. */
+const idleTasks = (session) => (dotState(session) === "working" || hostOffline(session) ? 0 : session?.tasks || 0);
+
 function threadLine(session, offline) {
   const place = placeOf(session);
-  if (offline || (dotState(session) === "ready" && !asksYou(session))) return place;
+  if (offline) return place;
+  const plain = dotState(session) === "ready" && !asksYou(session);
+  const tasks = idleTasks(session);
+  const signs = [plain ? "" : stateLabel(session), tasks ? taskWords(tasks) : ""].filter(Boolean);
+  if (!signs.length) return place;
   const where = groupOf(session) === "Local" || !asksYou(session) ? place : `${place}, on ${session.host}`;
-  return `${stateLabel(session)} in ${where}`;
+  return `${signs.join(", ")} in ${where}`;
 }
 
 function threadMark(session, offline) {
@@ -1569,6 +1578,7 @@ function threadMark(session, offline) {
   const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
   if (asksYou(session)) dot.title = "Open the question or terminal";
   else if (dot.classList.contains("attention")) dot.title = "Clear the unread status";
+  if (!offline && idleTasks(session)) mark.append(el("i", "task-ring"));
   mark.append(dot);
   return { mark, dot };
 }
@@ -1589,7 +1599,8 @@ function threadRow(session, offline) {
   button.dataset.session = session.id;
   button.dataset.host = session.host || "";
   const title = session.title || "(untitled)";
-  const description = [offline ? "Saved session. Machine offline" : stateLabel(session), session.held && heldWords(session.held.length)]
+  const tasks = idleTasks(session);
+  const description = [offline ? "Saved session. Machine offline" : stateLabel(session), tasks && taskWords(tasks), session.held && heldWords(session.held.length)]
     .filter(Boolean).join(". ");
   button.classList.toggle("cached", offline);
   button.classList.toggle("asks", asksYou(session));
@@ -1678,6 +1689,7 @@ function renderThreads() {
       dotState(session),
       needsTerminalInput(session),
       session.held,
+      session.tasks,
       session.statusDetail,
       session.runtime,
       session.profile,
@@ -1718,6 +1730,17 @@ function placeUsage() {
   updateThreadScroll();
 }
 
+/** The agent is done, but its task is not. This line stands where "Working" was. */
+function renderTaskLine(session) {
+  const count = idleTasks(session);
+  taskLine.hidden = !count || !workingIndicator.hidden;
+  if (taskLine.hidden) return;
+  const running = messagesReady(session.id) ? ui.messages.filter((message) => isRunningTask(message) && message.tool.kind === "shell") : [];
+  const started = count === 1 && running.length === 1 ? relativeTime(Date.parse(running[0].ts)) : "";
+  taskLine.querySelector("b").textContent = taskWords(count);
+  taskLine.querySelector("span").textContent = started ? ` for ${started}` : "";
+}
+
 function renderHeader() {
   const selected = state.selected;
   const listed = ui.selectedId
@@ -1730,6 +1753,7 @@ function renderHeader() {
     : null;
   const unavailable = hostOffline(session);
   workingIndicator.hidden = unavailable || !(sameSelection(selected) && dotState(selected) === "working");
+  renderTaskLine(listed);
   const screenButton = $("#screen-btn");
   const needsInput = !unavailable && sameSelection(session) && needsTerminalInput(session);
   toolsToggle.disabled = !session || unavailable;
@@ -4483,7 +4507,7 @@ function renderTasks() {
   const tools = messagesReady(ui.selectedId) ? ui.messages.filter(isRunningTask).reverse() : [];
   const signature = JSON.stringify([ui.selectedId, tools.map(({ seq, ts, tool }) => {
     const key = `${selectionKey()}:${tool.taskId}`;
-    return [seq, ts, tool, ui.taskOpen.has(key), ui.taskLoading.has(key)];
+    return [seq, ts, tool, relativeTime(Date.parse(ts)), ui.taskOpen.has(key)];
   })]);
   if (signature === taskListSignature) return;
   taskListSignature = signature;
@@ -4506,13 +4530,12 @@ function renderTasks() {
 function shellTaskRow(message) {
   const tool = message.tool;
   const row = el("div", "task-item");
-  const key = `${ui.selectedId}:${tool.taskId}`;
+  const key = `${selectionKey()}:${tool.taskId}`;
   const canExpand = Boolean(tool.taskId && tool.outputPath);
   const main = canExpand ? el("button", "task-main") : el("div", "task-main static");
   main.appendChild(el("span", "task-label", tool.label || "Shell"));
   main.appendChild(el("span", "task-summary", tool.summary || ""));
-  const state = toolState(tool.status);
-  if (state) main.appendChild(el("span", `task-state ${tool.status || ""}`, state));
+  main.appendChild(el("span", "task-state", relativeTime(Date.parse(message.ts)) || toolState(tool.status)));
   if (canExpand) {
     main.type = "button";
     main.dataset.task = key;
@@ -4523,17 +4546,47 @@ function shellTaskRow(message) {
     main.addEventListener("click", () => toggleTaskOutput(message));
   }
   row.appendChild(main);
-  const meta = taskMeta([tool.taskId, message.ts ? clock(message.ts) : ""]);
+  if (canExpand && ui.taskOpen.has(key)) row.append(...taskDetail(tool, key));
+  const meta = taskMeta([tool.taskId, message.ts ? `started ${clock(message.ts)}` : ""]);
   if (meta) row.appendChild(meta);
-  if (canExpand && ui.taskOpen.has(key)) {
-    const output = ui.taskOutputs.get(key);
-    const pre = el("pre", "task-output");
-    if (ui.taskLoading.has(key)) pre.textContent = "Loading";
-    else if (!output?.text) pre.textContent = "No output recorded.";
-    else pre.textContent = (output.truncated ? "Earlier output is hidden.\n" : "") + output.text;
-    row.appendChild(pre);
-  }
   return row;
+}
+
+/** What the task runs, and what it wrote. */
+function taskDetail(tool, key) {
+  const command = tool.command || tool.summary || "";
+  const copy = el("button", "", "Copy");
+  copy.type = "button";
+  copy.setAttribute("aria-label", "Copy the command");
+  copy.addEventListener("click", () => copyFrom(copy, command));
+  const runs = el("div", "task-part");
+  runs.append(el("span", "", "Runs"), copy);
+  const writes = el("div", "task-part");
+  writes.append(el("span", "", "Output"), el("small", "", "Newest lines, live"));
+  const output = el("pre", "task-output");
+  output.dataset.output = key;
+  output.tabIndex = 0;
+  output.textContent = taskOutputText(key);
+  // The newest line is the last one, and a row has no height before it is on the page.
+  requestAnimationFrame(() => { output.scrollTop = output.scrollHeight; });
+  return [runs, el("pre", "task-command", command), writes, output];
+}
+
+function taskOutputText(key) {
+  const output = ui.taskOutputs.get(key);
+  if (!output) return "Loading";
+  if (!output.text) return "No output yet.";
+  return (output.truncated ? "Earlier output is hidden.\n" : "") + output.text;
+}
+
+/** New output goes into the open row. A person who reads older lines keeps their place. */
+function paintTaskOutput(key) {
+  const output = tasksList.querySelector(`[data-output="${CSS.escape(key)}"]`);
+  const text = taskOutputText(key);
+  if (!output || output.textContent === text) return;
+  const follows = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
+  output.textContent = text;
+  if (follows) output.scrollTop = output.scrollHeight;
 }
 
 function toolTaskRow(message) {
@@ -4563,42 +4616,54 @@ function taskMeta(bits) {
   return text ? el("div", "task-meta", text) : null;
 }
 
-async function toggleTaskOutput(message) {
+function toggleTaskOutput(message) {
   const taskId = message.tool?.taskId;
   if (!taskId || !ui.selectedId) return;
-  const sessionId = ui.selectedId;
-  const selection = selectionKey();
-  const key = `${selection}:${taskId}`;
-  if (ui.taskOpen.has(key)) {
-    ui.taskOpen.delete(key);
+  const key = `${selectionKey()}:${taskId}`;
+  if (ui.taskOpen.delete(key)) {
     renderTasks();
     return;
   }
   ui.taskOpen.add(key);
-  if (ui.taskLoading.has(key)) {
-    renderTasks();
-    return;
-  }
-  ui.taskLoading.add(key);
   renderTasks();
+  followTaskOutput(key, ui.selectedId, taskId);
+}
+
+const TASK_OUTPUT_PAUSE_MS = 3000;
+
+/** Reads the output until the row closes. The next read waits for the last one, so a slow machine gets one at a time. */
+async function followTaskOutput(key, sessionId, taskId) {
+  if (ui.taskLoading.has(key)) return;
+  ui.taskLoading.add(key);
+  try {
+    const shown = () => panelRoute?.view === "tasks" && tasksList.querySelector(`[data-output="${CSS.escape(key)}"]`);
+    while (ui.taskOpen.has(key) && shown()) {
+      if (!document.hidden) {
+        const output = await readTaskOutput(sessionId, taskId);
+        if (!ui.taskOpen.has(key)) return;
+        ui.taskOutputs.set(key, output);
+        paintTaskOutput(key);
+      }
+      await new Promise((resolve) => setTimeout(resolve, TASK_OUTPUT_PAUSE_MS));
+    }
+  } finally {
+    ui.taskLoading.delete(key);
+    // A row that left the page starts closed the next time, so it never shows old output as live.
+    ui.taskOpen.delete(key);
+    ui.taskOutputs.delete(key);
+  }
+}
+
+async function readTaskOutput(sessionId, taskId) {
   try {
     const response = await fetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/output?${hostQuery(sessionId)}`,
     );
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    ui.taskOutputs.set(key, {
-      text: String(data.text || ""),
-      truncated: Boolean(data.truncated),
-    });
+    return { text: String(data.text || ""), truncated: Boolean(data.truncated) };
   } catch (error) {
-    ui.taskOutputs.set(key, {
-      text: error.message || "Could not read the output.",
-      truncated: false,
-    });
-  } finally {
-    ui.taskLoading.delete(key);
-    if (selectionKey() === selection) renderTasks();
+    return { text: error.message || "Could not read the output.", truncated: false };
   }
 }
 
@@ -4960,6 +5025,7 @@ function bind() {
   $("#screen-btn").addEventListener("click", openScreen);
   $("#files-btn").addEventListener("click", openFiles);
   tasksBtn.addEventListener("click", openTasks);
+  taskLine.addEventListener("click", openTasks);
   fileMaxBtn.addEventListener("click", toggleFileMax);
   screenRefresh?.addEventListener("click", refreshScreen);
   screenWrapBtn?.addEventListener("click", toggleTerminalWrap);

@@ -1013,6 +1013,27 @@ body::-webkit-scrollbar,
   animation: rc-spin 1.4s linear infinite;
 }
 
+/* The agent stopped, but its background task runs on. The working ring is green, whole and
+   fast. This one is grey, broken and slow, and the sign of the agent stays on top of it. */
+.thread .task-ring,
+.task-line i {
+  border: 2px dashed var(--muted);
+  border-radius: 50%;
+  animation: rc-spin 9s linear infinite;
+}
+
+.thread .task-ring {
+  position: absolute;
+  inset: -5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread .task-ring,
+  .task-line i {
+    animation: none;
+  }
+}
+
 .thread-main {
   grid-area: 1 / 2;
   min-width: 0;
@@ -1731,6 +1752,43 @@ body::-webkit-scrollbar,
   color: var(--muted);
   font-size: 15.5px;
   font-weight: 550;
+}
+
+.task-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  max-width: min(100%, 44rem);
+  min-height: 44px;
+  margin: 8px auto 0;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: 15.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-line[hidden] {
+  display: none;
+}
+
+.task-line i {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-right: 6px;
+}
+
+.task-line b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.task-line span {
+  white-space: pre;
 }
 
 .game-pad {
@@ -6211,9 +6269,37 @@ a:active {
   line-height: 1.5;
 }
 
+.task-part {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 8px 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.task-part :is(button, small) {
+  border: 0;
+  background: none;
+  padding: 6px 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.task-part button {
+  cursor: pointer;
+}
+
+.task-part ~ .task-meta {
+  margin-top: 8px;
+}
+
+.task-command,
 .task-output {
   max-height: 260px;
-  margin: 6px 8px 0;
+  margin: 0 8px;
   overflow: auto;
   border-radius: 8px;
   background: var(--surface-2);

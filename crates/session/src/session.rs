@@ -43,6 +43,7 @@ pub struct Event {
     title: Option<String>,
     tool: Option<String>,
     questions: Option<u32>,
+    tasks: Option<u32>,
     source: Option<String>,
     message: Option<String>,
     tmux: Option<String>,
@@ -95,6 +96,8 @@ pub struct Session {
     pub alive: Option<bool>,
     pub gone: Option<i64>,
     pub activity: bool,
+    /// Background tasks that ran at the end of the last turn. The agent reports them only then.
+    pub tasks: u32,
     source: Option<String>,
     tool: Option<String>,
     tool_start: Option<i64>,
@@ -159,6 +162,7 @@ impl Session {
                 self.transcript_path.clear();
                 self.term.clear();
                 self.subagents.clear();
+                self.tasks = 0;
                 self.questions = Questions::default();
             }
             self.pid = Some(pid);
@@ -259,6 +263,7 @@ impl Session {
                 self.clear_tool();
             }
             "Stop" => {
+                self.tasks = e.tasks.unwrap_or_default();
                 self.clear_tool();
             }
             "SessionEnd" | "RunEnd" => {
@@ -272,6 +277,7 @@ impl Session {
                 if e.event == "RunEnd" {
                     self.subagents.clear();
                 }
+                self.tasks = 0;
                 self.clear_tool();
             }
             _ => {}
@@ -496,6 +502,43 @@ mod tests {
                 },
             );
             assert_eq!(session.visible(101), expected, "{kind}");
+        }
+    }
+
+    #[test]
+    fn running_tasks_last_until_a_later_stop_or_the_end_of_the_process() {
+        let mut session = Session::default();
+        let mut offset = 0;
+        let mut apply = |event: serde_json::Value| {
+            offset += 1;
+            let file = "day".into();
+            session.apply(
+                serde_json::from_value(event).unwrap(),
+                Position { file, offset },
+            );
+            session.tasks
+        };
+        let stop =
+            |tasks: u32| serde_json::json!({"event":"Stop","ts":1,"agent_pid":7,"tasks":tasks});
+        assert_eq!(apply(stop(2)), 2);
+        assert_eq!(
+            apply(serde_json::json!({"event":"UserPromptSubmit","ts":2,"agent_pid":7})),
+            2,
+            "a new turn does not end a task"
+        );
+        assert_eq!(apply(stop(1)), 1);
+        assert_eq!(
+            apply(serde_json::json!({"event":"Stop","ts":3,"agent_pid":7})),
+            0,
+            "a recorder that sends no number knows no task"
+        );
+        for end in [
+            serde_json::json!({"event":"SessionStart","ts":4,"agent_pid":8}),
+            serde_json::json!({"event":"SessionEnd","ts":4,"agent_pid":7}),
+            serde_json::json!({"event":"RunEnd","ts":4}),
+        ] {
+            assert_eq!(apply(stop(3)), 3);
+            assert_eq!(apply(end.clone()), 0, "{end}");
         }
     }
 }

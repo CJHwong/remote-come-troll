@@ -107,6 +107,7 @@ jobs:
           python3 tests/terminal-keyboard-probe.py --images target/debug/rc-troll
           python3 tests/phone-auth-probe.py target/debug/rc-troll
           python3 tests/status-clear-probe.py target/debug/rc-troll
+          python3 tests/task-running-probe.py target/debug/rc-troll
           python3 tests/usage-panel-probe.py target/debug/rc-troll
           python3 tests/console-probe.py target/debug/rc-troll
           python3 tests/new-session-probe.py target/debug/rc-troll

@@ -6,6 +6,19 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The web console shows a slow grey dashed ring on a Claude Code session whose agent stopped while
+  a background task still runs. The row names the number of tasks, and a line at the end of the chat
+  opens them. The number comes from the end of the last turn. Each machine needs the new recorder:
+  use Settings → Integrations.
+- An open background task shows its whole command, up to 4,000 characters, and its newest output,
+  read again every 3 seconds.
+
+### Fixed
+
+- A press on a running task opens it again. Since 0.2.1 the row stayed closed.
+
 ## [0.14.3] - 2026-12-29
 
 ### Changed
