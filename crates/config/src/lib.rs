@@ -69,6 +69,9 @@ pub struct Config {
     pub agent_messages: AgentMessagesConfig,
     pub usage: UsageConfig,
     pub remote: Vec<RemoteConfig>,
+    /// Named start commands for the New Session dialog. Each preset names one
+    /// known runtime and one executable or shell function.
+    pub starter: Vec<StarterConfig>,
 }
 /// Whether an agent may send a message to another one. It is off until the owner asks,
 /// because the receiver acts on the message.
@@ -181,6 +184,34 @@ impl Default for SafetyConfig {
         }
     }
 }
+/// A named way to start an agent. `runtime` selects its rules, hooks and
+/// transcripts. `command` runs an executable on PATH; `function` runs a shell
+/// function from the login shell. Set exactly one of the two.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StarterConfig {
+    pub name: String,
+    /// The label in the New Session dialog. Empty uses `name`.
+    pub label: String,
+    pub runtime: String,
+    pub command: String,
+    pub function: String,
+    pub shell: String,
+    pub args: Vec<String>,
+}
+impl Default for StarterConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            label: String::new(),
+            runtime: String::new(),
+            command: String::new(),
+            function: String::new(),
+            shell: "zsh".into(),
+            args: Vec::new(),
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RemoteConfig {
@@ -245,6 +276,7 @@ impl Default for Config {
             agent_messages: AgentMessagesConfig::default(),
             usage: UsageConfig::default(),
             remote: Vec::new(),
+            starter: Vec::new(),
         }
     }
 }
@@ -271,6 +303,24 @@ pub fn editable_default_path() -> Result<PathBuf, String> {
         }
     }
     Ok(path)
+}
+
+fn valid_starter_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !matches!(name, "claude" | "codex" | "pi")
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn valid_starter_function(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 fn valid_host(name: &str) -> bool {
@@ -388,6 +438,38 @@ impl Config {
         {
             return Err("invalid agent discovery settings".into());
         }
+        for starter in &mut c.starter {
+            starter.name = starter.name.trim().to_owned();
+            starter.label = starter.label.trim().to_owned();
+            starter.runtime = starter.runtime.trim().to_owned();
+            starter.command = starter.command.trim().to_owned();
+            starter.function = starter.function.trim().to_owned();
+            starter.shell = starter.shell.trim().to_owned();
+            if starter.shell.is_empty() && !starter.function.is_empty() {
+                starter.shell = "zsh".into();
+            }
+        }
+        let mut starter_names = HashSet::new();
+        for starter in &c.starter {
+            let has_command = !starter.command.is_empty();
+            let has_function = !starter.function.is_empty();
+            if !valid_starter_name(&starter.name)
+                || !matches!(starter.runtime.as_str(), "claude" | "codex" | "pi")
+                || !starter_names.insert(starter.name.clone())
+                || has_command == has_function
+                || (has_function && !valid_starter_function(&starter.function))
+                || (has_function && starter.shell.is_empty())
+                || starter
+                    .args
+                    .iter()
+                    .any(|a| a.contains(['\0', '\n', '\r']) || a.len() > 4096)
+                || [&starter.command, &starter.function, &starter.shell]
+                    .iter()
+                    .any(|text| text.contains(['\0', '\n', '\r']))
+            {
+                return Err("invalid starter preset".into());
+            }
+        }
         if !(1..=1_000_000).contains(&c.safety.max_message_bytes)
             || !(1..=5_000_000).contains(&c.safety.max_file_bytes)
             || !(1..=20_000_000).contains(&c.safety.max_image_bytes)
@@ -448,3 +530,72 @@ impl Config {
 
 mod editor;
 pub use editor::{Edit, Editor, valid_alias};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preset(name: &str, runtime: &str) -> StarterConfig {
+        StarterConfig {
+            name: name.into(),
+            runtime: runtime.into(),
+            function: name.into(),
+            args: vec!["--yes".into()],
+            ..StarterConfig::default()
+        }
+    }
+
+    #[test]
+    fn starter_presets_accept_one_command_or_function() {
+        let config = Config {
+            starter: vec![
+                preset("codex-avery", "codex"),
+                StarterConfig {
+                    name: "claude-ollama".into(),
+                    label: "Claude Code (Ollama)".into(),
+                    runtime: "claude".into(),
+                    command: "claude-ollama".into(),
+                    ..StarterConfig::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let resolved = config.resolve(None, &[]).unwrap();
+        assert_eq!(resolved.starter.len(), 2);
+        assert_eq!(resolved.starter[0].shell, "zsh");
+        assert_eq!(resolved.starter[1].label, "Claude Code (Ollama)");
+    }
+
+    #[test]
+    fn starter_presets_refuse_ambiguous_or_reserved_entries() {
+        let invalid = [
+            preset("claude", "claude"),
+            preset("bad name", "codex"),
+            preset("codex-avery", "other"),
+            StarterConfig {
+                name: "both".into(),
+                runtime: "codex".into(),
+                command: "codex".into(),
+                function: "codex".into(),
+                ..StarterConfig::default()
+            },
+            StarterConfig {
+                name: "empty".into(),
+                runtime: "codex".into(),
+                ..StarterConfig::default()
+            },
+        ];
+        for starter in invalid {
+            let config = Config {
+                starter: vec![starter],
+                ..Config::default()
+            };
+            assert!(config.resolve(None, &[]).is_err());
+        }
+        let duplicate = Config {
+            starter: vec![preset("same", "codex"), preset("same", "claude")],
+            ..Config::default()
+        };
+        assert!(duplicate.resolve(None, &[]).is_err());
+    }
+}

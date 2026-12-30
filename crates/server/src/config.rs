@@ -1,5 +1,5 @@
 use clap::Parser;
-pub use rc_troll_config::{Config, RemoteConfig};
+pub use rc_troll_config::{Config, RemoteConfig, StarterConfig};
 use std::path::PathBuf;
 
 #[derive(Parser)]

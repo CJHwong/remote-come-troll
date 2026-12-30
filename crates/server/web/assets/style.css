@@ -3602,6 +3602,10 @@ a:active {
   padding: 8px 10px;
   font-size: 13.5px;
   line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
 }
 .new-session-folder-row { display: flex; align-items: stretch; gap: 8px; }
 .new-session-body .new-session-folder-row input[type="text"] { flex: 1; width: auto; min-width: 0; }
