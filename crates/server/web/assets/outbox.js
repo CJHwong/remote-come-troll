@@ -1,5 +1,6 @@
 // The messages that this page sent and the conversation does not show yet, for each session.
 // A message says how far it got, right below its own text.
+import { t } from "./i18n.js";
 const WAITS_FOR = 45000;
 const lists = new Map();
 // A transcript snapshot can repeat the same echo across many updates.
@@ -16,7 +17,7 @@ const NOTES = {
 export const waiting = (key) => lists.get(key) || [];
 
 export function noteOf(message) {
-  return message.state === "failed" ? `Not sent. ${message.reason}` : NOTES[message.state];
+  return message.state === "failed" ? t("Not sent. {reason}", { reason: message.reason }) : t(NOTES[message.state]);
 }
 
 /** `message` holds the text, what the bubble shows, the images and the attached items. */

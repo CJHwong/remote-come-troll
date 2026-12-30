@@ -1,5 +1,6 @@
 // Rename the open session at the top of the page. The agent keeps the name, so the page
 // sends the command for it and shows the new name at once. The old one comes back if nothing confirms it.
+import { t } from "./i18n.js";
 const CONFIRM_WITHIN = 15000;
 const MAX_NAME = 80;
 
@@ -58,7 +59,7 @@ export function sessionName(api) {
     if (renames.get(key) !== rename) return;
     rename.timer = setTimeout(() => {
       const other = rename.saved !== rename.before;
-      restore(session, rename, other ? "" : "The agent did not confirm the new name. Check the terminal.");
+      restore(session, rename, other ? "" : t("The agent did not confirm the new name. Check the terminal."));
     }, CONFIRM_WITHIN);
   }
 

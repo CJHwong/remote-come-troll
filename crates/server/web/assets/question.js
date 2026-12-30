@@ -1,6 +1,7 @@
 // The panel that takes the place of the message box while an agent waits for you.
 // It shows the agent's question with its choices. For a prompt that the server cannot
 // read, such as a permission request, it shows the end of the terminal and its keys.
+import { t } from "./i18n.js";
 import { agentKind } from "./agents.js";
 import { peek } from "./troll.js";
 
@@ -234,7 +235,7 @@ export function questionPanel(root, api) {
 
   function frame({ title, content, foot }) {
     const id = sessionId();
-    const parts = { title: plain(title), label: `${api.agentName(session)} needs you`, content, foot };
+    const parts = { title: plain(title), label: t("{agent} needs you", { agent: api.agentName(session) }), content, foot };
     return foldingDock(root, parts, folded.has(id), (value) => {
       folded[value ? "add" : "delete"](id);
       if (!value && screen) void read();
@@ -246,25 +247,25 @@ export function questionPanel(root, api) {
   /* The end of the terminal, and its keys */
 
   function drawKeys() {
-    screen = el("pre", { className: "screen dock-screen", tabIndex: 0, ariaLabel: "End of the terminal", textContent: "Reading the terminal" });
+    screen = el("pre", { className: "screen dock-screen", tabIndex: 0, ariaLabel: t("End of the terminal"), textContent: t("Reading the terminal") });
     const groups = keysFor(session).map(([group, keys]) => el(
       "div",
       { className: `key-group ${group}` },
       ...keys.map(([label, key, spoken]) => {
         const node = button("key", () => press(key), label);
-        node.ariaLabel = `Send ${spoken || key}`;
+        node.ariaLabel = t("Send {key}", { key: spoken || key });
         return node;
       }),
     ));
-    const row = el("div", { className: "dock-keys", role: "group", ariaLabel: "Terminal keys" }, ...groups);
+    const row = el("div", { className: "dock-keys", role: "group", ariaLabel: t("Terminal keys") }, ...groups);
     const known = session.question;
     const back = known && draft().state === "open" && button("plain", () => {
       draft().byKeys = false;
       redraw();
-    }, "Back to the choices");
-    const open = button("plain", api.openTerminal, "Open Terminal");
+    }, t("Back to the choices"));
+    const open = button("plain", api.openTerminal, t("Open Terminal"));
     return {
-      title: known ? known.questions[0].text : `${api.agentName(session)} needs you`,
+      title: known ? known.questions[0].text : t("{agent} needs you", { agent: api.agentName(session) }),
       content: [problem(known && draft().error), screen],
       foot: el("div", { className: "dock-foot keys" }, row, el("div", { className: "dock-steps" }, back, el("span"), open)),
     };
@@ -296,7 +297,7 @@ export function questionPanel(root, api) {
     } catch (error) {
       if (here === screen && !abort.signal.aborted) {
         delete screen.dataset.html;
-        screen.textContent = error.message || "Could not read the terminal.";
+        screen.textContent = error.message || t("Could not read the terminal.");
       }
     } finally {
       if (reading === abort) {
@@ -338,12 +339,12 @@ export function questionPanel(root, api) {
   function steps(next) {
     const { questions } = session.question;
     const { at } = draft();
-    const back = at > 0 && button("plain", () => go(at - 1), "Back");
-    const place = questions.length > 1 && at < questions.length ? `${at + 1} of ${questions.length}` : "";
+    const back = at > 0 && button("plain", () => go(at - 1), t("Back"));
+    const place = questions.length > 1 && at < questions.length ? t("{at} of {total}", { at: at + 1, total: questions.length }) : "";
     const keys = at === 0 && button("plain", () => {
       draft().byKeys = true;
       redraw();
-    }, "Terminal keys");
+    }, t("Terminal keys"));
     return el("div", { className: "dock-foot dock-steps" }, back || keys, el("span", { textContent: place }), next);
   }
 
@@ -351,7 +352,7 @@ export function questionPanel(root, api) {
     const mine = draft();
     const answer = mine.answers[at];
     const alone = session.question.questions.length === 1;
-    const next = button("done", () => (alone ? void send() : go(at + 1)), alone ? "Send answer" : "Next");
+    const next = button("done", () => (alone ? void send() : go(at + 1)), alone ? t("Send answer") : t("Next"));
     const choices = question.choices.map((choice, place) => {
       const node = button("choice", () => pick(place), el("i"), el("strong", { textContent: choice.label }));
       node.firstElementChild.innerHTML = CHECK;
@@ -360,7 +361,7 @@ export function questionPanel(root, api) {
       return node;
     });
     const other = el("input", {
-      className: "other-line", type: "text", placeholder: "Something else", ariaLabel: `Another answer: ${question.text}`,
+      className: "other-line", type: "text", placeholder: t("Something else"), ariaLabel: t("Another answer: {question}", { question: question.text }),
       value: answer.other, maxLength: LONGEST_ANSWER, autocomplete: "off", enterKeyHint: alone ? "send" : "next",
     });
     function changed() {
@@ -389,7 +390,7 @@ export function questionPanel(root, api) {
     };
     changed();
     const group = el("div", { className: `choices${question.many ? " many" : ""}`, role: "group", ariaLabel: question.text }, ...choices, other);
-    const hint = question.many && el("p", { className: "dock-hint", textContent: "Pick as many as you like." });
+    const hint = question.many && el("p", { className: "dock-hint", textContent: t("Pick as many as you like.") });
     return { title: question.text, content: [problem(mine.error), hint, group], foot: steps(next) };
   }
 
@@ -397,13 +398,13 @@ export function questionPanel(root, api) {
     const mine = draft();
     const rows = questions.map((question, place) =>
       button("review", () => go(place), el("span", { textContent: question.header || question.text }),
-        el("strong", { textContent: words(question, mine.answers[place]) }), el("em", { textContent: "Change" })));
-    const all = button("done", () => void send(), "Send answers");
-    return { title: "Ready to send?", content: [problem(mine.error), el("div", { className: "reviews" }, ...rows)], foot: steps(all) };
+        el("strong", { textContent: words(question, mine.answers[place]) }), el("em", { textContent: t("Change") })));
+    const all = button("done", () => void send(), t("Send answers"));
+    return { title: t("Ready to send?"), content: [problem(mine.error), el("div", { className: "reviews" }, ...rows)], foot: steps(all) };
   }
 
   function drawSent() {
-    return { title: "Answer sent", content: [], foot: null };
+    return { title: t("Answer sent"), content: [], foot: null };
   }
 
   async function send() {
@@ -413,7 +414,7 @@ export function questionPanel(root, api) {
     mine.state = "sending";
     mine.error = "";
     root.classList.add("busy");
-    root.querySelector(".done").textContent = "Sending";
+    root.querySelector(".done").textContent = t("Sending");
     const answers = mine.answers.map((answer) => ({ picked: [...answer.picked].sort((a, b) => a - b), other: answer.other.trim() }));
     const result = await api.sendAnswer(asked, { questionId: asked.question.id, requestId: mine.request, answers });
     root.classList.remove("busy");
@@ -424,7 +425,7 @@ export function questionPanel(root, api) {
       // Nothing here sends it again. The person looks at the terminal and goes on there.
       mine.state = "uncertain";
       mine.byKeys = true;
-      mine.error = result.message || UNCERTAIN;
+      mine.error = result.message || t(UNCERTAIN);
     } else {
       mine.state = "open";
       mine.request = api.newId();
@@ -433,7 +434,7 @@ export function questionPanel(root, api) {
     const here = session?.id === asked.id && session.host === asked.host;
     if (here) redraw();
     if (here && result.uncertain) api.openTerminal();
-    else if (!here && !result.ok) api.report(`${asked.title || "A session"}: ${mine.error}`);
+    else if (!here && !result.ok) api.report(t("{title}: {error}", { title: asked.title || t("A session"), error: mine.error }));
   }
 
   document.addEventListener("visibilitychange", () => { if (screen) void read(); });

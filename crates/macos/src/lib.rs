@@ -3,6 +3,7 @@
 mod check;
 mod clipboard;
 pub use clipboard::clipboard_png;
+mod i18n;
 mod identities;
 mod login;
 mod model;
@@ -16,6 +17,7 @@ mod widget;
 mod worker;
 
 use block2::RcBlock;
+use i18n::{t, tf};
 use model::{Row, Snapshot};
 use navigation::{Choice, Outcome};
 use objc2::{
@@ -145,7 +147,7 @@ define_class!(
         fn jump(&self, sender: &NSButton) {
             if let Some(row) = self.row(sender) {
                 let title = if row.target.title.is_empty() { &row.folder } else { &row.target.title };
-                self.state().status.replace(Some(format!("Jump to {title}")));
+                self.state().status.replace(Some(tf("Jump to {title}", &[("title", title)])));
                 self.navigate(Navigation::Jump(Box::new(row)));
             }
         }
@@ -178,14 +180,14 @@ define_class!(
         fn toggle_login_item(&self, _: &NSObject) {
             if let Err(error) = login::toggle() {
                 self.open();
-                self.error(format!("Could not change start at login: {error}"));
+                self.error(tf("Could not change start at login: {error}", &[("error", &error)]));
             }
         }
         #[unsafe(method(openConfig:))]
         fn open_config(&self, _: &NSObject) {
             if let Err(error) = open_config_file(self.state().config.as_deref()) {
                 self.open();
-                self.error(format!("Could not open config file: {error}"));
+                self.error(tf("Could not open config file: {error}", &[("error", &error)]));
             }
         }
         #[unsafe(method(openLogs:))]
@@ -196,7 +198,7 @@ define_class!(
                     .spawn()
             {
                 self.open();
-                self.error(format!("Could not open logs folder: {error}"));
+                self.error(tf("Could not open logs folder: {error}", &[("error", &error.to_string())]));
             }
         }
         #[unsafe(method(startServer:))]
@@ -215,7 +217,7 @@ impl Controller {
     }
     fn request(&self, request: worker::Request) {
         if self.state().worker.send(request).is_err() {
-            self.error("Session reader stopped".into());
+            self.error(t("Session reader stopped").into());
         }
     }
     fn row(&self, sender: &NSButton) -> Option<Row> {
@@ -276,14 +278,22 @@ impl Controller {
             .map(|v| v.address.clone())
             .unwrap_or_default();
         let label = match server {
-            Status::Owned => "Server running",
-            Status::External => "External server",
-            Status::Occupied => "Port in use",
-            Status::Off => "Server stopped",
-            Status::Unavailable => "Server not responding",
+            Status::Owned => t("Server running"),
+            Status::External => t("External server"),
+            Status::Occupied => t("Port in use"),
+            Status::Off => t("Server stopped"),
+            Status::Unavailable => t("Server not responding"),
         };
-        add("Remote Come Troll", None, "", "");
-        add(&format!("{label} ({address})"), None, "", "circle.fill");
+        add(t("Remote Come Troll"), None, "", "");
+        add(
+            &tf(
+                "{status} ({address})",
+                &[("status", label), ("address", &address)],
+            ),
+            None,
+            "",
+            "circle.fill",
+        );
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         // An independent server that failed verification gets no item that would fail.
         let console_blocked = self
@@ -294,29 +304,29 @@ impl Controller {
             .is_some_and(|v| v.console.is_some());
         if server == Status::Owned || (server == Status::External && !console_blocked) {
             add(
-                "Open Web Console",
+                t("Open Web Console"),
                 Some(sel!(openConsole:)),
                 "",
                 "macwindow",
             );
         }
-        add("Connect Phone…", Some(sel!(connectPhone:)), "", "iphone");
+        add(t("Connect Phone…"), Some(sel!(connectPhone:)), "", "iphone");
         if server == Status::Owned {
-            add("Stop Server", Some(sel!(stopServer:)), "", "stop");
+            add(t("Stop Server"), Some(sel!(stopServer:)), "", "stop");
         }
         if server == Status::Off {
-            add("Start Server", Some(sel!(startServer:)), "", "play");
+            add(t("Start Server"), Some(sel!(startServer:)), "", "play");
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        add("Settings…", Some(sel!(openSettings:)), ",", "gearshape");
+        add(t("Settings…"), Some(sel!(openSettings:)), ",", "gearshape");
         add(
-            "Diagnostics…",
+            t("Diagnostics…"),
             Some(sel!(diagnostics:)),
             "",
             "waveform.path.ecg",
         );
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        add("Quit Remote Come Troll", Some(sel!(quit:)), "q", "power");
+        add(t("Quit Remote Come Troll"), Some(sel!(quit:)), "q", "power");
         menu
     }
     fn show_menu(&self, server: server::Status) {
@@ -372,7 +382,7 @@ impl Controller {
         s.picker.replace(None);
         self.draw();
         if s.jumps.send((n, action)).is_err() {
-            self.error("Navigation worker stopped".into());
+            self.error(t("Navigation worker stopped").into());
         }
     }
     fn outcome(&self, generation: u64, outcome: Outcome) {
@@ -419,6 +429,9 @@ impl Controller {
                     attention
                 },
             );
+            let name = NSString::from_str(t("Remote Come Troll"));
+            button.setToolTip(Some(&name));
+            button.setAccessibilityLabel(Some(&name));
         }
     }
     fn update(&self, snapshot: Snapshot) {
@@ -543,17 +556,20 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     // SAFETY: NSApplication implements terminate:, and NSWindow implements performClose:.
     unsafe {
         app_menu.addItemWithTitle_action_keyEquivalent(
-            &NSString::from_str("Quit Remote Come Troll"),
+            &NSString::from_str(t("Quit Remote Come Troll")),
             Some(sel!(terminate:)),
             &NSString::from_str("q"),
         );
         window_menu.addItemWithTitle_action_keyEquivalent(
-            &NSString::from_str("Close"),
+            &NSString::from_str(t("Close")),
             Some(sel!(performClose:)),
             &NSString::from_str("w"),
         );
     }
-    for (title, menu) in [("Remote Come Troll", app_menu), ("Window", window_menu)] {
+    for (title, menu) in [
+        (t("Remote Come Troll"), app_menu),
+        (t("Window"), window_menu),
+    ] {
         let item = NSMenuItem::new(mtm);
         item.setTitle(&NSString::from_str(title));
         item.setSubmenu(Some(&menu));
@@ -563,6 +579,7 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
 }
 
 pub fn run(options: MenuOptions) -> Result<(), String> {
+    i18n::init();
     let mtm = MainThreadMarker::new().ok_or("The menu bar requires the macOS main thread.")?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -634,7 +651,7 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
             _screen: screen,
             panel,
             snapshot: RefCell::new(Some(Snapshot {
-                empty_hint: Some("Loading sessions…".into()),
+                empty_hint: Some(t("Loading sessions…").into()),
                 ..Snapshot::default()
             })),
             anchor: Default::default(),

@@ -1,4 +1,5 @@
 mod ghostty;
+use crate::i18n::{t, tf};
 mod route;
 mod run;
 
@@ -77,7 +78,7 @@ pub fn tab_label(target: &Target, tabs: &[Tab]) -> Option<String> {
     match matches.as_slice() {
         [] => None,
         [tab] => Some(tab.name.clone()),
-        many => Some(format!("{} tabs", many.len())),
+        many => Some(tf("{count} tabs", &[("count", &many.len().to_string())])),
     }
 }
 
@@ -117,13 +118,20 @@ fn open(runner: &Runner, target: &Target) -> Result {
         return Err(reason.clone());
     }
     if !target.socket.is_empty() && !Path::new(&target.socket).is_absolute() {
-        return Err("the tmux socket path is invalid".into());
+        return Err(t("the tmux socket path is invalid").into());
     }
     if !target.local {
-        let route = Route::remote(&target.host, &target.socket)
-            .ok_or_else(|| format!("that session is on {}, not on this machine", target.host))?;
+        let route = Route::remote(&target.host, &target.socket).ok_or_else(|| {
+            tf(
+                "that session is on {host}, not on this machine",
+                &[("host", &target.host)],
+            )
+        })?;
         if target.alive == Some(false) {
-            return Err(format!("that run has ended on {}", target.host));
+            return Err(tf(
+                "that run has ended on {host}",
+                &[("host", &target.host)],
+            ));
         }
         return select_pane(runner, &route, target, None);
     }
@@ -134,10 +142,14 @@ fn open(runner: &Runner, target: &Target) -> Result {
                 "/bin/ps",
                 &words(&["-p", &pid.to_string(), "-o", "tty=,stat=,lstart="]),
             )
-            .map_err(|_| "that session process has ended or changed")?;
+            .map_err(|_| t("that session process has ended or changed"))?;
         let mut fields = state.split_whitespace();
-        let tty = fields.next().ok_or("cannot verify that session terminal")?;
-        let stat = fields.next().ok_or("cannot verify that session process")?;
+        let tty = fields
+            .next()
+            .ok_or_else(|| t("cannot verify that session terminal"))?;
+        let stat = fields
+            .next()
+            .ok_or_else(|| t("cannot verify that session process"))?;
         if stat.starts_with('Z')
             || (!target.started.is_empty() && fields.ne(target.started.split_whitespace()))
         {
@@ -252,18 +264,16 @@ fn path_matches(folder: &str, pane: &str, local: bool) -> bool {
 
 fn select_pane(runner: &Runner, route: &Route, target: &Target, tabs: Option<Vec<Tab>>) -> Result {
     let local = target.local;
-    let suffix = if local {
-        String::new()
-    } else {
-        format!(" on {}", route.host)
-    };
     let listed = route
         .tmux(runner, &["list-panes", "-a", LIST])
         .map_err(|_| {
             if local {
-                "tmux is not running at the recorded socket".into()
+                t("tmux is not running at the recorded socket").into()
             } else {
-                format!("cannot reach tmux{suffix}")
+                tf(
+                    "cannot reach tmux on {host}",
+                    &[("host", route.host.as_str())],
+                )
             }
         })?;
     let listing = panes(&listed);
@@ -294,7 +304,14 @@ fn select_pane(runner: &Runner, route: &Route, target: &Target, tabs: Option<Vec
         target.pane.as_str()
     } else {
         if target.title.trim().is_empty() {
-            return Err(format!("that session reports no tmux pane{suffix}"));
+            return Err(if local {
+                t("that session reports no tmux pane").into()
+            } else {
+                tf(
+                    "that session reports no tmux pane on {host}",
+                    &[("host", route.host.as_str())],
+                )
+            });
         }
         let named: Vec<_> = listing
             .iter()
@@ -312,11 +329,17 @@ fn select_pane(runner: &Runner, route: &Route, target: &Target, tabs: Option<Vec
         matches.dedup();
         if matches.len() != 1 {
             return Err(if local {
-                "no unique tmux pane matches that session".into()
+                t("no unique tmux pane matches that session").into()
             } else if matches.is_empty() {
-                format!("no pane matches {}{suffix}", target.title)
+                tf(
+                    "no pane matches {title} on {host}",
+                    &[("title", &target.title), ("host", route.host.as_str())],
+                )
             } else {
-                format!("multiple panes match {}{suffix}", target.title)
+                tf(
+                    "multiple panes match {title} on {host}",
+                    &[("title", &target.title), ("host", route.host.as_str())],
+                )
             });
         }
         matches[0]
@@ -325,17 +348,33 @@ fn select_pane(runner: &Runner, route: &Route, target: &Target, tabs: Option<Vec
         .iter()
         .filter(|p| p.id == id)
         .max_by_key(|p| p.attached)
-        .ok_or_else(|| format!("pane {id} is gone{suffix}"))?;
+        .ok_or_else(|| {
+            if local {
+                tf("pane {id} is gone", &[("id", id)])
+            } else {
+                tf(
+                    "pane {id} is gone on {host}",
+                    &[("id", id), ("host", route.host.as_str())],
+                )
+            }
+        })?;
     if local && !target.tty.is_empty() {
         if target.tty != pane.tty {
-            return Err(format!("pane {id} belongs to another terminal"));
+            return Err(tf("pane {id} belongs to another terminal", &[("id", id)]));
         }
     } else {
         if local && target.folder.is_empty() {
-            return Err(format!("cannot verify ownership of pane {id}"));
+            return Err(tf("cannot verify ownership of pane {id}", &[("id", id)]));
         }
         if !matches_folder(pane.folder) {
-            return Err(format!("pane {id} is at a different folder{suffix}"));
+            return Err(if local {
+                tf("pane {id} is at a different folder", &[("id", id)])
+            } else {
+                tf(
+                    "pane {id} is at a different folder on {host}",
+                    &[("id", id), ("host", route.host.as_str())],
+                )
+            });
         }
     }
     let window = format!("{}:{}", pane.session, pane.window);
@@ -344,7 +383,16 @@ fn select_pane(runner: &Runner, route: &Route, target: &Target, tabs: Option<Vec
             runner,
             &["select-window", "-t", &window, ";", "select-pane", "-t", id],
         )
-        .map_err(|_| format!("could not select pane {id}{suffix}"))?;
+        .map_err(|_| {
+            if local {
+                tf("could not select pane {id}", &[("id", id)])
+            } else {
+                tf(
+                    "could not select pane {id} on {host}",
+                    &[("id", id), ("host", route.host.as_str())],
+                )
+            }
+        })?;
     if !pane.attached {
         let name = route
             .tmux(
@@ -365,7 +413,7 @@ fn select_pane(runner: &Runner, route: &Route, target: &Target, tabs: Option<Vec
             .into_iter()
             .map(|(label, new_tab)| {
                 (
-                    label.into(),
+                    t(label).into(),
                     Choice(Action::Show {
                         route: route.clone(),
                         session: pane.session.into(),
@@ -377,12 +425,19 @@ fn select_pane(runner: &Runner, route: &Route, target: &Target, tabs: Option<Vec
             })
             .collect();
         return Ok(Outcome::Picker {
-            label: format!("No terminal shows {name}"),
+            label: tf("No terminal shows {name}", &[("name", &name)]),
             choices,
         });
     }
     if !local && route.tab.is_empty() {
-        return Ok(Outcome::Status(Some(format!("selected the pane{suffix}"))));
+        return Ok(Outcome::Status(Some(if local {
+            t("selected the pane").into()
+        } else {
+            tf(
+                "selected the pane on {host}",
+                &[("host", route.host.as_str())],
+            )
+        })));
     }
     let tabs = tabs.unwrap_or_else(|| ghostty::enumerate(runner));
     if local {
@@ -390,10 +445,14 @@ fn select_pane(runner: &Runner, route: &Route, target: &Target, tabs: Option<Vec
     }
     let matching = route.matching_tabs(runner, &tabs);
     if matching.is_empty() {
-        return Err(format!(
-            "selected{}, no tab named {} here",
-            suffix, route.tab
-        ));
+        return Err(if local {
+            tf("selected, no tab named {tab} here", &[("tab", &route.tab)])
+        } else {
+            tf(
+                "selected on {host}, no tab named {tab} here",
+                &[("host", route.host.as_str()), ("tab", &route.tab)],
+            )
+        });
     }
     pick(runner, &route.tab, matching)
 }
@@ -418,28 +477,35 @@ fn clients(
 }
 
 fn focus_client(runner: &Runner, route: &Route, pane: &str, session: &str, tabs: &[Tab]) -> Result {
-    let matched = clients(runner, route, Some(session), tabs)
-        .map_err(|_| format!("selected pane {pane}, could not read tmux clients"))?;
+    let matched = clients(runner, route, Some(session), tabs).map_err(|_| {
+        tf(
+            "selected pane {pane}, could not read tmux clients",
+            &[("pane", pane)],
+        )
+    })?;
     if matched.is_empty() {
         ghostty::activate(runner, "Ghostty");
-        return Err(format!("selected pane {pane}, no matching Ghostty tab"));
+        return Err(tf(
+            "selected pane {pane}, no matching Ghostty tab",
+            &[("pane", pane)],
+        ));
     }
-    pick(runner, &format!("tmux pane {pane}"), matched)
+    pick(runner, &tf("tmux pane {pane}", &[("pane", pane)]), matched)
 }
 
 fn switch_client(runner: &Runner, route: &Route, session: &str, name: &str, pane: &str) -> Result {
     route
         .tmux(runner, &["switch-client", "-t", session])
-        .map_err(|_| format!("no tmux client could switch to {name}"))?;
+        .map_err(|_| tf("no tmux client could switch to {name}", &[("name", name)]))?;
     let tabs = ghostty::enumerate(runner);
     if route.host.is_empty() {
         return focus_client(runner, route, pane, session, &tabs);
     }
     let matched = route.matching_tabs(runner, &tabs);
     if matched.is_empty() {
-        return Ok(Outcome::Status(Some(format!(
-            "showing {name} on {}",
-            route.host
+        return Ok(Outcome::Status(Some(tf(
+            "showing {name} on {host}",
+            &[("name", name), ("host", &route.host)],
         ))));
     }
     pick(runner, &route.tab, matched)
@@ -447,14 +513,17 @@ fn switch_client(runner: &Runner, route: &Route, session: &str, name: &str, pane
 
 fn pick(runner: &Runner, folder: &str, tabs: Vec<Tab>) -> Result {
     match tabs.as_slice() {
-        [] => Err("no tab found in that folder".into()),
+        [] => Err(t("no tab found in that folder").into()),
         [tab] => ghostty::focus(runner, tab).map(|_| done()),
         _ => {
             let name = Path::new(folder)
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or(folder);
-            let label = format!("{} tabs in {name}", tabs.len());
+            let label = tf(
+                "{count} tabs in {name}",
+                &[("count", &tabs.len().to_string()), ("name", name)],
+            );
             let choices = ghostty::pick_labels(&tabs)
                 .into_iter()
                 .zip(tabs.into_iter().map(|tab| Choice(Action::Tab(tab))))

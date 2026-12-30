@@ -2,6 +2,11 @@
 // names are the ones the web console reads from /api/usage.
 import Foundation
 
+/// Translate a widget string with the appex bundle catalog.
+func L(_ key: String) -> String {
+  NSLocalizedString(key, bundle: .main, comment: "")
+}
+
 struct Snapshot: Decodable {
   /// Milliseconds since the epoch.
   let writtenAt: Int64
@@ -73,7 +78,7 @@ struct Window: Decodable, Identifiable {
   var id: String { span }
 
   var order: Int { span == "session" ? 0 : 1 }
-  var label: String { span == "session" ? "5h" : "7d" }
+  var label: String { L(span == "session" ? "5h" : "7d") }
 }
 
 /// The same thresholds as the web console: 80% warns, 95% is full.
@@ -106,15 +111,17 @@ extension Window {
 
   func used(at date: Date) -> Double { hasReset(at: date) ? 0 : min(max(used_percent, 0), 100) }
 
-  var name: String { span == "session" ? "5-hour" : "7-day" }
+  var name: String { L(span == "session" ? "5-hour" : "7-day") }
 
   /// "4d 3h", "5h 12m", "12m". Empty when the tool printed no reset time.
   func left(at date: Date) -> String {
     guard let reset = resetDate, !hasReset(at: date) else { return resetDate == nil ? "" : "reset" }
     let minutes = Int(reset.timeIntervalSince(date) / 60)
-    if minutes >= 24 * 60 { return "\(minutes / (24 * 60))d \(minutes % (24 * 60) / 60)h" }
-    if minutes >= 60 { return "\(minutes / 60)h \(minutes % 60)m" }
-    return "\(max(minutes, 1))m"
+    if minutes >= 24 * 60 {
+      return String(format: L("%dd %dh"), minutes / (24 * 60), minutes % (24 * 60) / 60)
+    }
+    if minutes >= 60 { return String(format: L("%dh %dm"), minutes / 60, minutes % 60) }
+    return String(format: L("%dm"), max(minutes, 1))
   }
 }
 

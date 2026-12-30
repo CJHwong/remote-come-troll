@@ -4,6 +4,10 @@ use super::{
     web::{self, App, Runtime},
 };
 use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+/// A quit waits briefly for open web streams, then aborts them. Phone sharing stops at the
+/// same time, so neither wait adds to the other.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot, watch},
@@ -145,21 +149,27 @@ pub(super) async fn run(
     }
     stop.send_replace(true);
     listeners.active.take();
-    if tokio::time::timeout(Duration::from_secs(5), async {
-        while listeners.serving.join_next().await.is_some() {}
-    })
-    .await
-    .is_err()
-    {
-        listeners.serving.abort_all();
-    }
-    app.sharing
-        .lock()
+    let drain = async {
+        if tokio::time::timeout(SHUTDOWN_GRACE, async {
+            while listeners.serving.join_next().await.is_some() {}
+        })
         .await
-        .connect
-        .stop()
-        .await
-        .map_err(|e| e.message)?;
+        .is_err()
+        {
+            listeners.serving.abort_all();
+        }
+    };
+    let connect = async {
+        app.sharing
+            .lock()
+            .await
+            .connect
+            .stop()
+            .await
+            .map_err(|e| e.message)
+    };
+    let ((), connect) = tokio::join!(drain, connect);
+    connect?;
     result
 }
 

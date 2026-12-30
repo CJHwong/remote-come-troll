@@ -1,5 +1,6 @@
 //! Native AppKit controls in a fixed sidebar and a scrolling detail area.
 use super::*;
+use crate::i18n::{t, tf};
 use objc2::{AnyThread, runtime::Bool};
 use objc2_foundation::{NSData, NSDate, NSDateFormatter};
 use rc_troll_usage::{Probe, Provider, Reading, Span};
@@ -20,17 +21,17 @@ const QR_SIZE: f64 = 184.;
 const SIDEBAR: f64 = 194.;
 fn title(page: Page) -> &'static str {
     match page {
-        General => "General",
-        Machines => "Machines",
-        Integrations => "Integrations",
-        Phone => "Web & Phone",
-        Advanced => "Advanced",
-        Diagnostics => "Diagnostics",
-        Welcome => "Welcome to Remote Come Troll",
+        General => t("General"),
+        Machines => t("Machines"),
+        Integrations => t("Integrations"),
+        Phone => t("Web & Phone"),
+        Advanced => t("Advanced"),
+        Diagnostics => t("Diagnostics"),
+        Welcome => t("Welcome to Remote Come Troll"),
         Details("claude") => "Claude Code",
         Details("codex") => "Codex",
         Details("pi") => "Pi",
-        Details(_) => "tmux sidebar",
+        Details(_) => t("tmux sidebar"),
     }
 }
 pub(super) fn clock(ts: i64) -> String {
@@ -54,28 +55,31 @@ fn profiles<'a>(data: &'a Value, name: &str) -> &'a [Value] {
 }
 fn build_label(build: &Value) -> String {
     let Some(hash) = build["sha256"].as_str() else {
-        return "Not installed".into();
+        return t("Not installed").into();
     };
     let short = hash.chars().take(8).collect::<String>();
     match build["version"].as_str() {
-        Some(version) => format!("v{version} ({short})"),
-        None => format!("Build {short}"),
+        Some(version) => tf(
+            "v{version} ({short})",
+            &[("version", version), ("short", &short)],
+        ),
+        None => tf("Build {build}", &[("build", &short)]),
     }
 }
 fn summary(data: &Value, name: &str) -> (&'static str, bool) {
     if data[name]["available"] != true {
-        return ("Not found", false);
+        return (t("Not found"), false);
     }
     if name == "tmux" {
         if data[name]["installed"] == true && data[name]["current"] == false {
-            return ("Update available", false);
+            return (t("Update available"), false);
         }
         return if data[name]["renderers"].as_u64().unwrap_or_default() > 0 {
-            ("Renderer active", true)
+            (t("Renderer active"), true)
         } else if data[name]["windows"].is_null() {
-            ("No server", false)
+            (t("No server"), false)
         } else {
-            ("No renderer", false)
+            (t("No renderer"), false)
         };
     }
     let p = profiles(data, name);
@@ -85,52 +89,52 @@ fn summary(data: &Value, name: &str) -> (&'static str, bool) {
             Some("missing" | "modified")
         )
     {
-        return ("Check cache", false);
+        return (t("Check cache"), false);
     }
     if p.iter().any(|r| r["cacheMissing"] == true) {
-        return ("Missing plugin", false);
+        return (t("Missing plugin"), false);
     }
     if p.iter().any(|r| r["error"].is_string()) {
-        return ("Check failed", false);
+        return (t("Check failed"), false);
     }
 
     if p.iter()
         .any(|r| r["enabled"] != true && r["direct"] != true)
     {
-        return ("Setup needed", false);
+        return (t("Setup needed"), false);
     }
     if p.iter().any(diagnosis::untrusted_hooks) {
-        return ("Review hooks", false);
+        return (t("Review hooks"), false);
     }
     if name == "codex" && p.iter().any(|r| r["reviewed"].is_null()) {
-        return ("Trust unknown", false);
+        return (t("Trust unknown"), false);
     }
     if p.iter().any(|r| r["migration"] == "ready") {
-        return ("Finish migration", false);
+        return (t("Finish migration"), false);
     }
     if p.iter()
         .any(|r| r["current"] == false && r["enabled"] == true)
     {
-        return ("Check plugin", false);
+        return (t("Check plugin"), false);
     }
     if data["sessionCheckFailed"] == true {
-        return ("Scan failed", false);
+        return (t("Scan failed"), false);
     }
     if data[name]["possibleMiss"] == true {
-        return ("Possible gap", false);
+        return (t("Possible gap"), false);
     }
     if p.iter().all(|r| r["current"] == true) && data["runtime"] != true {
-        return ("Update recorder", false);
+        return (t("Update recorder"), false);
     }
     if let Some(ts) = data["events"][name].as_i64() {
         return if age(data, ts) < 60 {
-            ("Recent events", true)
+            (t("Recent events"), true)
         } else {
-            ("Quiet", true)
+            (t("Quiet"), true)
         };
     }
     // An agent that has not run yet is idle, not unhealthy.
-    ("No events yet", true)
+    (t("No events yet"), true)
 }
 /// The reachability of one machine from its last check. `None` before any check.
 fn reachability(report: &MachineReport) -> Option<(&'static str, bool)> {
@@ -138,12 +142,12 @@ fn reachability(report: &MachineReport) -> Option<(&'static str, bool)> {
     Some(
         match state::inspection(checking, report.failed, !report.data.is_null()) {
             state::Inspection::Checking if report.job == Some(Job::Installing) => {
-                ("Updating…", true)
+                (t("Updating…"), true)
             }
-            state::Inspection::Checking => ("Checking…", true),
-            state::Inspection::Fresh => ("Reachable", true),
-            state::Inspection::Cached => ("Last check failed", false),
-            state::Inspection::Failed => ("Not reachable", false),
+            state::Inspection::Checking => (t("Checking…"), true),
+            state::Inspection::Fresh => (t("Reachable"), true),
+            state::Inspection::Cached => (t("Last check failed"), false),
+            state::Inspection::Failed => (t("Not reachable"), false),
             state::Inspection::Unchecked => return None,
         },
     )
@@ -155,9 +159,9 @@ fn machine_lines(report: &MachineReport) -> Vec<String> {
         let line = if report.failed {
             report.message.clone()
         } else if report.job.is_some() {
-            "Reading agent profiles and tmux status…".to_owned()
+            t("Reading agent profiles and tmux status…").to_owned()
         } else {
-            "Not checked yet. Test Connection reads its status.".to_owned()
+            t("Not checked yet. Test Connection reads its status.").to_owned()
         };
         return vec![line];
     }
@@ -165,48 +169,58 @@ fn machine_lines(report: &MachineReport) -> Vec<String> {
         if data[name]["available"] == true {
             summary(data, name).0
         } else {
-            "Not found"
+            t("Not found")
         }
     };
     let recorder = if data["runtime"] == true {
-        "current"
+        t("current")
     } else {
-        "needs update"
+        t("needs update")
     };
     let build = if data["updateAvailable"] == true {
-        format!(
-            "update to {} available",
-            build_label(&data["availableBuild"])
+        tf(
+            "update to {build} available",
+            &[("build", &build_label(&data["availableBuild"]))],
         )
     } else {
         build_label(&data["installedBuild"])
     };
     let mut checked = data["checkedAt"]
         .as_i64()
-        .map(|ts| format!("Last successful check at {}.", clock(ts)))
+        .map(|ts| tf("Last successful check at {time}.", &[("time", &clock(ts))]))
         .unwrap_or_default();
     if report.failed && !report.message.is_empty() {
         checked = format!("{checked} {}", report.message);
     }
     let warnings = diagnosis::machine_findings(data).len() + diagnosis::direct_findings(data).len();
     if warnings > 0 {
-        checked = format!(
-            "{checked} {warnings} warning{} in Diagnostics.",
-            if warnings == 1 { "" } else { "s" }
-        );
+        let warnings = warnings.to_string();
+        checked = if warnings == "1" {
+            tf(
+                "{checked} {warnings} warning in Diagnostics.",
+                &[("checked", &checked), ("warnings", &warnings)],
+            )
+        } else {
+            tf(
+                "{checked} {warnings} warnings in Diagnostics.",
+                &[("checked", &checked), ("warnings", &warnings)],
+            )
+        };
     }
     vec![
-        format!(
-            "Claude Code: {}. Codex: {}. Pi: {}.",
-            agent("claude"),
-            agent("codex"),
-            agent("pi")
+        tf(
+            "Claude Code: {claude}. Codex: {codex}. Pi: {pi}.",
+            &[
+                ("claude", agent("claude")),
+                ("codex", agent("codex")),
+                ("pi", agent("pi")),
+            ],
         ),
-        format!(
-            "tmux sidebar: {}. Recorder and stream helper: {recorder}.",
-            agent("tmux")
+        tf(
+            "tmux sidebar: {sidebar}. Recorder and stream helper: {recorder}.",
+            &[("sidebar", agent("tmux")), ("recorder", recorder)],
         ),
-        format!("Build: {build}."),
+        tf("Build: {build}.", &[("build", &build)]),
         checked.trim().to_owned(),
     ]
 }
@@ -220,7 +234,7 @@ fn pair_note(phone: &Value) -> String {
         return phone["error"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .unwrap_or("Start sharing to show a private pairing code. Anyone with the code can connect. Keep it private.")
+            .unwrap_or(t("Start sharing to show a private pairing code. Anyone with the code can connect. Keep it private."))
             .to_owned();
     }
     let remaining = state::remaining_seconds(
@@ -257,77 +271,86 @@ impl Health {
 fn server_health(server: Option<&server::Snapshot>) -> Health {
     use server::{Action as S, Status};
     let Some(server) = server else {
-        return Health::new("Web server", "Not read yet.", true, None);
+        return Health::new(t("Web server"), t("Not read yet."), true, None);
     };
     let address = &server.address;
     let (detail, ok, action) = match server.status {
         Status::Owned if !server.config_error.is_empty() => (
-            format!(
-                "Running at {address}. The last reload failed: {}",
-                server.config_error
+            tf(
+                "Running at {address}. The last reload failed: {error}",
+                &[("address", address), ("error", &server.config_error)],
             ),
             false,
-            Some(("Open TOML", Action::File)),
+            Some((t("Open TOML"), Action::File)),
         ),
-        Status::Owned => (format!("Running at {address}."), true, None),
+        Status::Owned => (
+            tf("Running at {address}.", &[("address", address)]),
+            true,
+            None,
+        ),
         Status::External => (
-            format!("An independent server runs at {address}."),
+            tf(
+                "An independent server runs at {address}.",
+                &[("address", address)],
+            ),
             true,
             None,
         ),
         Status::Off => (
-            "Stopped. Start it for the web console and phones.".to_owned(),
+            t("Stopped. Start it for the web console and phones.").to_owned(),
             true,
-            Some(("Start Server", Action::Server(S::Start))),
+            Some((t("Start Server"), Action::Server(S::Start))),
         ),
         Status::Occupied => (
-            format!("Another program uses {address}."),
+            tf("Another program uses {address}.", &[("address", address)]),
             false,
-            Some(("Web & Phone", Action::Show(Phone))),
+            Some((t("Web & Phone"), Action::Show(Phone))),
         ),
         Status::Unavailable => (
-            "Did not answer. Its state is unknown.".to_owned(),
+            t("Did not answer. Its state is unknown.").to_owned(),
             false,
-            Some(("Check Again", Action::Server(S::Inspect))),
+            Some((t("Check Again"), Action::Server(S::Inspect))),
         ),
     };
-    Health::new("Web server", detail, ok, action)
+    Health::new(t("Web server"), detail, ok, action)
 }
 fn forwarding_health(server: Option<&server::Snapshot>, phone: &Value) -> Health {
-    let open = Some(("Web & Phone", Action::Show(Phone)));
+    let open = Some((t("Web & Phone"), Action::Show(Phone)));
     if server.map(|s| s.status) != Some(server::Status::Owned) {
         return Health::new(
-            "Phone forwarding",
-            "Phone access needs this app’s server.",
+            t("Phone forwarding"),
+            t("Phone access needs this app’s server."),
             true,
             None,
         );
     }
     if let Some(error) = phone["error"].as_str().filter(|e| !e.is_empty()) {
-        return Health::new("Phone forwarding", error, false, open);
+        return Health::new(t("Phone forwarding"), error, false, open);
     }
     let detail = if phone["running"] == true {
-        "Sharing is on."
+        t("Sharing is on.")
     } else {
-        "Sharing is off."
+        t("Sharing is off.")
     };
-    Health::new("Phone forwarding", detail, true, open)
+    Health::new(t("Phone forwarding"), detail, true, open)
 }
 fn auth_health(server: Option<&server::Snapshot>, devices: &[Value]) -> Health {
     if server.map(|s| s.status) != Some(server::Status::Owned) {
         return Health::new(
-            "Authentication",
-            "Device trust is read while this app’s server runs.",
+            t("Authentication"),
+            t("Device trust is read while this app’s server runs."),
             true,
             None,
         );
     }
     Health::new(
-        "Authentication",
-        format!(
-            "{} enrolled, {} connected. Every API call needs a session.",
-            state::enrolled_count(devices),
-            state::connected_count(devices)
+        t("Authentication"),
+        tf(
+            "{enrolled} enrolled, {connected} connected. Every API call needs a session.",
+            &[
+                ("enrolled", &state::enrolled_count(devices).to_string()),
+                ("connected", &state::connected_count(devices).to_string()),
+            ],
         ),
         true,
         None,
@@ -339,27 +362,35 @@ fn config_health(
     editor_ok: bool,
     differs: Vec<&'static str>,
 ) -> Health {
-    let open = Some(("Open TOML", Action::File));
+    let open = Some((t("Open TOML"), Action::File));
     let server_error = server
         .map(|s| s.config_error.as_str())
         .filter(|e| !e.is_empty());
     if let Some(error) = worker_error.or(server_error) {
-        return Health::new("Configuration", error, false, open);
+        return Health::new(t("Configuration"), error, false, open);
     }
     if !editor_ok {
-        return Health::new("Configuration", "The file cannot be read.", false, open);
+        return Health::new(
+            t("Configuration"),
+            t("The file cannot be read."),
+            false,
+            open,
+        );
     }
     if !differs.is_empty() {
         return Health::new(
-            "Configuration",
-            format!("Saved, not running yet: {}.", differs.join(", ")),
+            t("Configuration"),
+            tf(
+                "Saved, not running yet: {items}.",
+                &[("items", &differs.join(", "))],
+            ),
             false,
             None,
         );
     }
     Health::new(
-        "Configuration",
-        "The saved file loads without errors.",
+        t("Configuration"),
+        t("The saved file loads without errors."),
         true,
         open,
     )
@@ -368,22 +399,22 @@ fn config_health(
 fn usage_status(reading: Option<&Reading>, checking: bool) -> (String, &'static str, bool) {
     let Some(reading) = reading else {
         if checking {
-            return ("Reading the meter…".into(), "Checking…", false);
+            return (t("Reading the meter…").into(), t("Checking…"), false);
         }
-        return ("Not read yet.".into(), "Not checked", false);
+        return (t("Not read yet.").into(), t("Not checked"), false);
     };
     match &reading.probe {
-        Probe::Missing { reason } => (reason.clone(), "Not installed", false),
-        Probe::Failing { reason } => (reason.clone(), "Not working", false),
-        Probe::Working { windows } => (meters(windows), "Working", true),
+        Probe::Missing { reason } => (reason.clone(), t("Not installed"), false),
+        Probe::Failing { reason } => (reason.clone(), t("Not working"), false),
+        Probe::Working { windows } => (meters(windows), t("Working"), true),
     }
 }
 /// `5h 33%, 7d 88%, 7d Fable 0%`. The windows are peers, so commas separate them.
 fn meters(windows: &[rc_troll_usage::Window]) -> String {
     let meter = |w: &rc_troll_usage::Window| {
         let span = match w.span {
-            Span::Session => "5h",
-            Span::Weekly => "7d",
+            Span::Session => t("5h"),
+            Span::Weekly => t("7d"),
         };
         match &w.model {
             Some(model) => format!("{span} {model} {:.0}%", w.used_percent),
@@ -409,9 +440,14 @@ fn usage_look(provider: Provider) -> (&'static str, &'static [u8], Retained<NSCo
     }
 }
 fn integration_health(data: &Value) -> Health {
-    let open = Some(("Integrations", Action::Show(Integrations)));
+    let open = Some((t("Integrations"), Action::Show(Integrations)));
     if data.is_null() {
-        return Health::new("Integrations", "This Mac is not checked yet.", true, open);
+        return Health::new(
+            t("Integrations"),
+            t("This Mac is not checked yet."),
+            true,
+            open,
+        );
     }
     let mut agents = AGENTS
         .iter()
@@ -421,38 +457,48 @@ fn integration_health(data: &Value) -> Health {
     // The line can be longer than its row, so a problem comes first.
     agents.sort_by_key(|(_, (_, ok))| *ok);
     if agents.is_empty() {
-        return Health::new("Integrations", "No agent found on this Mac.", false, open);
+        return Health::new(
+            t("Integrations"),
+            t("No agent found on this Mac."),
+            false,
+            open,
+        );
     }
     let detail = agents
         .iter()
-        .map(|(name, (status, _))| format!("{name}: {status}"))
+        .map(|(name, (status, _))| tf("{name}: {status}", &[("name", name), ("status", status)]))
         .collect::<Vec<_>>()
         .join(". ");
     let ok = agents.iter().all(|(_, (_, ok))| *ok);
-    Health::new("Integrations", format!("{detail}."), ok, open)
+    Health::new(t("Integrations"), format!("{detail}."), ok, open)
 }
 /// The steps Guided Setup still needs. Done never marks them complete; only a
 /// check of this Mac does. Other machines and the phone stay optional.
 fn required_steps(data: &Value) -> Vec<String> {
     if data.is_null() {
-        return vec!["Check this Mac. Open Diagnostics and choose Check Again.".into()];
+        return vec![t("Check this Mac. Open Diagnostics and choose Check Again.").into()];
     }
     let agents = AGENTS
         .into_iter()
         .filter(|name| data[*name]["available"] == true)
         .collect::<Vec<_>>();
     if agents.is_empty() {
-        return vec!["Install Claude Code, Codex or Pi on this Mac.".into()];
+        return vec![t("Install Claude Code, Codex or Pi on this Mac.").into()];
     }
     let mut steps = agents
         .into_iter()
         .filter_map(|name| {
             let (status, ok) = summary(data, name);
-            (!ok).then(|| format!("{}: {status}. Choose Set Up…", title(Details(name))))
+            (!ok).then(|| {
+                tf(
+                    "{name}: {status}. Choose Set Up…",
+                    &[("name", title(Details(name))), ("status", status)],
+                )
+            })
         })
         .collect::<Vec<_>>();
     if data["runtime"] != true {
-        steps.push("Update the recorder. Open Diagnostics.".into());
+        steps.push(t("Update the recorder. Open Diagnostics.").into());
     }
     steps
 }
@@ -562,15 +608,15 @@ impl<'a> Layout<'a> {
         let l = Self::on(c, w, chrome.status.clone(), Region::Chrome);
         let server = c.state().server_view.borrow();
         let Some(server) = server.as_ref() else {
-            l.label("Checking server…", 0., 0., 165., 12., false);
+            l.label(t("Checking server…"), 0., 0., 165., 12., false);
             return;
         };
         let (label, ok) = match server.status {
-            server::Status::Owned => ("Server running", true),
-            server::Status::External => ("External server", true),
-            server::Status::Occupied => ("Port in use", false),
-            server::Status::Off => ("Server stopped", false),
-            server::Status::Unavailable => ("Server not responding", false),
+            server::Status::Owned => (t("Server running"), true),
+            server::Status::External => (t("External server"), true),
+            server::Status::Occupied => (t("Port in use"), false),
+            server::Status::Off => (t("Server stopped"), false),
+            server::Status::Unavailable => (t("Server not responding"), false),
         };
         l.indicator(label, ok, 0., 0., 165.);
         l.label(&server.address, 0., 20., 166., 12., false);
@@ -767,7 +813,7 @@ impl<'a> Layout<'a> {
             .as_ref()
             .map(|e| e.config.usage.providers.clone())
             .unwrap_or_default();
-        self.label("Plan usage", 1., y, 255., 14., true);
+        self.label(t("Plan usage"), 1., y, 255., 14., true);
         self.label(&usage.note(), 312., y + 1., 214., 12., false);
         let top = y + 25.;
         self.group(top, Provider::ALL.len());
@@ -805,9 +851,10 @@ impl<'a> Layout<'a> {
         icon.setImage(image.as_deref());
         icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         self.v.addSubview(&icon);
-        self.label("Remote Come Troll", 53., 64., 138., 13., true);
-        self.label("Settings", 53., 84., 132., 11., false);
+        self.label(t("Remote Come Troll"), 53., 64., 138., 13., true);
+        self.label(t("Settings"), 53., 84., 132., 11., false);
         for (i, (page, label, symbol)) in TABS.iter().enumerate() {
+            let label = t(label);
             let selected = self.w.page.get() == *page
                 || matches!(
                     (self.w.page.get(), page),
@@ -845,16 +892,16 @@ impl<'a> Layout<'a> {
         let login = login::view(login::state());
         let rows = if login.needs_approval { 3 } else { 2 };
         self.group(4., rows);
-        self.toggle(4., "Open at Login", login.note, login.on, Action::Login);
+        self.toggle(4., t("Open at Login"), login.note, login.on, Action::Login);
         let mut y = 70.;
         if login.needs_approval {
             self.row(
                 y,
-                "Approval Needed",
-                "macOS asks you to allow the login item.",
+                t("Approval Needed"),
+                t("macOS asks you to allow the login item."),
             );
             self.button(
-                "Open System Settings…",
+                t("Open System Settings…"),
                 311.,
                 y + 17.,
                 210.,
@@ -864,35 +911,70 @@ impl<'a> Layout<'a> {
         }
         self.toggle(
             y,
-            "Show Attention Badge",
-            "Count sessions that need you in the menu bar.",
+            t("Show Attention Badge"),
+            t("Count sessions that need you in the menu bar."),
             !flag("hideBadge"),
             Action::Flag("hideBadge"),
         );
         y += 66. + 29.;
-        self.group(y, 1);
+        self.group(y, 2);
         let setup = if self.c.setup_flag("onboarded") {
-            "Completed. Open it again to review this Mac."
+            t("Completed. Open it again to review this Mac.")
         } else if self.c.setup_flag("setupDismissed") {
-            "Closed before Done. Open it to see the remaining steps."
+            t("Closed before Done. Open it to see the remaining steps.")
         } else {
-            "Detect agents and configure this Mac."
+            t("Detect agents and configure this Mac.")
         };
-        self.row(y, "Guided Setup", setup);
-        self.button("Open Setup", 411., y + 17., 110., Action::Show(Welcome));
+        self.row(y, t("Guided Setup"), setup);
+        self.button(t("Open Setup"), 411., y + 17., 110., Action::Show(Welcome));
+        let language_row = y + 66.;
+        self.label(t("Language"), 14., language_row + 13., 280., 13., true);
+        self.note(
+            t("Follow this Mac’s language, or choose one for this app."),
+            14.,
+            language_row + 31.,
+            285.,
+            32.,
+        );
+        let language = NSSegmentedControl::initWithFrame(
+            NSSegmentedControl::alloc(self.m),
+            rect(311., language_row + 19., 210., 28.),
+        );
+        language.setSegmentCount(3);
+        for (i, label) in ["System", "English", "繁體中文"].iter().enumerate() {
+            language.setWidth_forSegment(70., i as isize);
+            language.setLabel_forSegment(
+                &ns(if *label == "System" {
+                    t("System")
+                } else {
+                    label
+                }),
+                i as isize,
+            );
+        }
+        language.setSelectedSegment(match language_preference().as_str() {
+            "en" => 1,
+            "zh-TW" => 2,
+            _ => 0,
+        });
+        self.wire(&language, Action::Language);
+        self.v.addSubview(&language);
         self.label(
-            &format!("Remote Come Troll version {}", env!("CARGO_PKG_VERSION")),
+            &tf(
+                "Remote Come Troll version {version}",
+                &[("version", env!("CARGO_PKG_VERSION"))],
+            ),
             1.,
-            y + 81.,
+            y + 66. + 81.,
             520.,
             12.,
             false,
         );
-        y + 110.
+        y + 66. + 110.
     }
     fn machines(&self) -> f64 {
-        self.note("Choose a host alias from ~/.ssh/config, or type one. Test Connection checks SSH and reads status without changing the other machine.",2.,3.,520.,34.);
-        self.field("alias", "", "SSH alias", 4., 46., 250.);
+        self.note(t("Choose a host alias from ~/.ssh/config, or type one. Test Connection checks SSH and reads status without changing the other machine."),2.,3.,520.,34.);
+        self.field("alias", "", t("SSH alias"), 4., 46., 250.);
         let aliases = self.w.ssh_aliases();
         let picker = NSPopUpButton::initWithFrame_pullsDown(
             NSPopUpButton::alloc(self.m),
@@ -900,9 +982,9 @@ impl<'a> Layout<'a> {
             false,
         );
         picker.addItemWithTitle(&ns(if aliases.is_empty() {
-            "No SSH aliases"
+            t("No SSH aliases")
         } else {
-            "SSH aliases…"
+            t("SSH aliases…")
         }));
         for alias in &aliases {
             picker.addItemWithTitle(&ns(alias));
@@ -910,8 +992,8 @@ impl<'a> Layout<'a> {
         picker.setEnabled(!aliases.is_empty());
         self.wire(&picker, Action::PickAlias);
         self.v.addSubview(&picker);
-        self.button("Add Machine", 399., 42., 128., Action::Add);
-        let mut y = self.machine_card("", "This Mac", "", 88.);
+        self.button(t("Add Machine"), 399., 42., 128., Action::Add);
+        let mut y = self.machine_card("", t("This Mac"), "", 88.);
         for (name, ssh) in self.w.machines() {
             y = self.machine_card(&name, &name, &ssh, y + 10.);
         }
@@ -931,9 +1013,9 @@ impl<'a> Layout<'a> {
         );
         self.label(name, 14., y + 12., 300., 13., true);
         let route = if key.is_empty() {
-            "Local sessions".to_owned()
+            t("Local sessions").to_owned()
         } else {
-            format!("SSH: {ssh}")
+            tf("SSH: {ssh}", &[("ssh", ssh)])
         };
         self.label(&route, 14., y + 32., 300., 12., false);
         if let Some((text, ok)) = reachability(&report) {
@@ -948,7 +1030,7 @@ impl<'a> Layout<'a> {
         let ready = report.can_install();
         let key = key.to_owned();
         self.button_sized(
-            "Test Connection",
+            t("Test Connection"),
             12.,
             buttons,
             124.,
@@ -957,7 +1039,7 @@ impl<'a> Layout<'a> {
         )
         .setEnabled(idle);
         self.button_sized(
-            "Integrations…",
+            t("Integrations…"),
             138.,
             buttons,
             104.,
@@ -973,7 +1055,7 @@ impl<'a> Layout<'a> {
         };
         if !key.is_empty() {
             self.button_sized(
-                "Edit…",
+                t("Edit…"),
                 next(64.),
                 buttons,
                 64.,
@@ -983,7 +1065,7 @@ impl<'a> Layout<'a> {
             .setEnabled(idle);
         }
         self.button_sized(
-            "Repair…",
+            t("Repair…"),
             next(74.),
             buttons,
             74.,
@@ -993,7 +1075,7 @@ impl<'a> Layout<'a> {
         .setEnabled(ready);
         if data["updateAvailable"] == true {
             self.button_sized(
-                "Update",
+                t("Update"),
                 next(66.),
                 buttons,
                 66.,
@@ -1003,8 +1085,15 @@ impl<'a> Layout<'a> {
             .setEnabled(ready);
         }
         if !key.is_empty() {
-            self.button_sized("Remove", next(66.), buttons, 66., 28., Action::Remove(key))
-                .setEnabled(editable);
+            self.button_sized(
+                t("Remove"),
+                next(66.),
+                buttons,
+                66.,
+                28.,
+                Action::Remove(key),
+            )
+            .setEnabled(editable);
         }
         y + HEIGHT
     }
@@ -1013,7 +1102,7 @@ impl<'a> Layout<'a> {
     }
     fn picker_at(&self, y: f64) {
         // Each choice carries the configured name, the identity of the machine.
-        let mut machines = vec![("This Mac".to_owned(), String::new())];
+        let mut machines = vec![(t("This Mac").to_owned(), String::new())];
         machines.extend(
             self.w
                 .machines()
@@ -1065,9 +1154,9 @@ impl<'a> Layout<'a> {
     }
     fn refresh_button(&self, report: &MachineReport, y: f64) {
         let label = match report.job {
-            Some(Job::Checking) => "Checking…",
-            Some(Job::Installing) => "Updating…",
-            None => "Check Again",
+            Some(Job::Checking) => t("Checking…"),
+            Some(Job::Installing) => t("Updating…"),
+            None => t("Check Again"),
         };
         self.button(label, 407., y, 120., Action::Inspect)
             .setEnabled(report.job.is_none());
@@ -1078,18 +1167,25 @@ impl<'a> Layout<'a> {
         let available = build_label(&data["availableBuild"]);
         let update = data["updateAvailable"] == true;
         let (status, ok) = diagnosis::build_status(data);
-        self.label(&format!("Installed: {installed}"), 3., y, 372., 13., true);
+        self.label(
+            &tf("Installed: {build}", &[("build", &installed)]),
+            3.,
+            y,
+            372.,
+            13.,
+            true,
+        );
         let note = if update {
-            format!("Available: {available}")
+            tf("Available: {build}", &[("build", &available)])
         } else if ok {
-            "Matches this app".into()
+            t("Matches this app").into()
         } else {
-            "Build information is missing. Choose Check Again.".into()
+            t("Build information is missing. Choose Check Again.").into()
         };
         self.label(&note, 3., y + 20., 370., 12., false);
         if update {
             self.button(
-                "Update Machine",
+                t("Update Machine"),
                 371.,
                 y + 2.,
                 155.,
@@ -1107,10 +1203,10 @@ impl<'a> Layout<'a> {
         let report = self.w.current();
         let data = &report.data;
         if !data.is_null() {
-            self.label("Agent plugins", 1., 57., 255., 14., true);
-            self.label("At last check", 312., 58., 187., 12., false);
+            self.label(t("Agent plugins"), 1., 57., 255., 14., true);
+            self.label(t("At last check"), 312., 58., 187., 12., false);
             self.group(82., AGENTS.len());
-            self.label("Terminal", 1., TERMINAL - 24., 450., 14., true);
+            self.label(t("Terminal"), 1., TERMINAL - 24., 450., 14., true);
             self.group(TERMINAL, 1);
             for (name, y, color) in [
                 ("claude", 82., NSColor::systemOrangeColor()),
@@ -1128,38 +1224,49 @@ impl<'a> Layout<'a> {
                 }
                 self.label(title(Details(name)), 58., y + 13., 240., 14., true);
                 let detail = if name == "tmux" {
-                    format!(
-                        "{} shared renderer{}, {} windows",
-                        data[name]["renderers"],
-                        if data[name]["renderers"] == 1 {
-                            ""
-                        } else {
-                            "s"
-                        },
-                        data[name]["windows"].as_u64().unwrap_or_default()
+                    let renderers = data[name]["renderers"].to_string();
+                    let windows = data[name]["windows"]
+                        .as_u64()
+                        .unwrap_or_default()
+                        .to_string();
+                    let template = if data[name]["renderers"] == 1 {
+                        "{renderers} shared renderer, {windows} windows"
+                    } else {
+                        "{renderers} shared renderers, {windows} windows"
+                    };
+                    tf(
+                        template,
+                        &[("renderers", &renderers), ("windows", &windows)],
                     )
                 } else {
                     let last = data["events"][name]
                         .as_i64()
                         .map(|t| match age(data, t) {
-                            d if d >= 86400 => format!("Last event {}d earlier", d / 86400),
-                            _ => format!("Last event {}", clock(t)),
+                            d if d >= 86400 => tf(
+                                "Last event {days}d earlier",
+                                &[("days", &(d / 86400).to_string())],
+                            ),
+                            _ => tf("Last event {time}", &[("time", &clock(t))]),
                         })
-                        .unwrap_or_else(|| "No recent event".into());
-                    format!(
-                        "{last}, {} profile{}",
-                        profiles(data, name).len(),
-                        if profiles(data, name).len() == 1 {
-                            ""
-                        } else {
-                            "s"
-                        }
-                    )
+                        .unwrap_or_else(|| t("No recent event").into());
+                    let count = profiles(data, name).len().to_string();
+                    let template = if count == "1" {
+                        "{last}, {profiles} profile"
+                    } else {
+                        "{last}, {profiles} profiles"
+                    };
+                    tf(template, &[("last", &last), ("profiles", &count)])
                 };
                 self.label(&detail, 58., y + 35., 240., 12., false);
                 let (text, ok) = summary(data, name);
                 self.indicator(text, ok, 315., y + 25., 127.);
-                self.button("Details", 442., y + 17., 80., Action::Show(Details(name)));
+                self.button(
+                    t("Details"),
+                    442.,
+                    y + 17.,
+                    80.,
+                    Action::Show(Details(name)),
+                );
             }
             self.build_row(&report, TERMINAL + 71.);
         }
@@ -1181,9 +1288,15 @@ impl<'a> Layout<'a> {
         }
         let footer = top.max(TERMINAL + 123.);
         if data.is_null() && report.job.is_some() {
-            self.note("Reading agent profiles and tmux status… You can switch machines or keep using Settings.",2.,64.,503.,60.);
+            self.note(t("Reading agent profiles and tmux status… You can switch machines or keep using Settings."),2.,64.,503.,60.);
         }
-        self.button("Diagnostics", 0., footer, 118., Action::Show(Diagnostics));
+        self.button(
+            t("Diagnostics"),
+            0.,
+            footer,
+            118.,
+            Action::Show(Diagnostics),
+        );
         self.refresh_button(&report, footer);
         footer + 40.
     }
@@ -1191,11 +1304,17 @@ impl<'a> Layout<'a> {
         let report = self.w.current();
         let d = &report.data;
         let p = profiles(d, name);
-        self.button("‹ Integrations", 0., 0., 126., Action::Show(Integrations));
+        self.button(
+            t("‹ Integrations"),
+            0.,
+            0.,
+            126.,
+            Action::Show(Integrations),
+        );
         let machine = self.w.machine.borrow();
         self.label(
             if machine.is_empty() {
-                "This Mac"
+                t("This Mac")
             } else {
                 &machine
             },
@@ -1214,31 +1333,36 @@ impl<'a> Layout<'a> {
             self.group(y, 2);
             self.row(
                 y,
-                "Shared renderer",
-                &format!(
-                    "{} active, {} windows",
-                    d[name]["renderers"],
-                    d[name]["windows"].as_u64().unwrap_or_default()
+                t("Shared renderer"),
+                &tf(
+                    "{renderers} active, {windows} windows",
+                    &[
+                        ("renderers", &d[name]["renderers"].to_string()),
+                        (
+                            "windows",
+                            &d[name]["windows"].as_u64().unwrap_or_default().to_string(),
+                        ),
+                    ],
                 ),
             );
             self.row(
                 y + 66.,
-                "Installed binary",
+                t("Installed binary"),
                 if d[name]["current"] == true {
-                    "Matches this app"
+                    t("Matches this app")
                 } else {
-                    "The installed binary differs or is missing"
+                    t("The installed binary differs or is missing")
                 },
             );
             y += 148.;
-            self.note("Restart reloads the shared sidebar configuration and relaunches sidebar renderers. Regular terminal panes stay open.",2.,y,520.,48.);
+            self.note(t("Restart reloads the shared sidebar configuration and relaunches sidebar renderers. Regular terminal panes stay open."),2.,y,520.,48.);
             y += 55.;
             if d[name]["installed"] != true {
-                "Install Sidebar"
+                t("Install Sidebar")
             } else if d[name]["current"] != true {
-                "Update & Restart"
+                t("Update & Restart")
             } else {
-                "Restart Renderer"
+                t("Restart Renderer")
             }
         } else {
             if !p.is_empty() {
@@ -1250,34 +1374,41 @@ impl<'a> Layout<'a> {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("–");
                 let enabled = if row["enabled"] == true {
-                    "Enabled"
+                    t("Enabled")
                 } else {
-                    "Disabled or missing"
+                    t("Disabled or missing")
                 };
                 let source = if row["cacheMissing"] == true {
-                    "Cache missing"
+                    t("Cache missing")
                 } else if row["direct"] == true && row["enabled"] == true {
-                    "Direct hooks + plugin"
+                    t("Direct hooks + plugin")
                 } else if row["direct"] == true {
-                    "Direct hooks"
+                    t("Direct hooks")
                 } else if row["migration"].is_string() {
-                    "Both plugins"
+                    t("Both plugins")
                 } else if row["legacy"].is_string() {
-                    "Previous plugin"
+                    t("Previous plugin")
                 } else if row["current"] == true {
-                    "Current"
+                    t("Current")
                 } else {
-                    "Check installation"
+                    t("Check installation")
                 };
                 let review = diagnosis::trust_label(row)
-                    .map(|label| format!(" ({label})"))
+                    .map(|label| tf(" ({label})", &[("label", &label)]))
                     .unwrap_or_default();
+                let detail = tf(
+                    "{enabled}, version {version}, {source}{review}",
+                    &[
+                        ("enabled", enabled),
+                        ("version", version),
+                        ("source", source),
+                        ("review", &review),
+                    ],
+                );
                 self.row(
                     y,
-                    row["profile"].as_str().unwrap_or("Profile"),
-                    row["error"]
-                        .as_str()
-                        .unwrap_or(&format!("{enabled}, version {version}, {source}{review}")),
+                    row["profile"].as_str().unwrap_or(t("Profile")),
+                    row["error"].as_str().unwrap_or(&detail),
                 );
                 y += 66.;
             }
@@ -1286,13 +1417,13 @@ impl<'a> Layout<'a> {
             let findings = diagnosis::profile_findings(d, name);
             if findings.is_empty() {
                 let hint = match name {
-                    "codex" => {
-                        "Codex reports how many hooks are enabled and trusted in each profile. Review pending hooks in /hooks."
-                    }
-                    "pi" => super::PI_RELOAD,
-                    _ => {
-                        "Open a new Claude Code session or run /reload-plugins. Remove any manual --plugin-dir override after migration."
-                    }
+                    "codex" => t(
+                        "Codex reports how many hooks are enabled and trusted in each profile. Review pending hooks in /hooks.",
+                    ),
+                    "pi" => super::pi_reload(),
+                    _ => t(
+                        "Open a new Claude Code session or run /reload-plugins. Remove any manual --plugin-dir override after migration.",
+                    ),
                 };
                 self.note(hint, 1., y, 522., 51.);
                 y += 56.;
@@ -1302,25 +1433,25 @@ impl<'a> Layout<'a> {
                 y += 56.;
             }
             if p.iter().any(|r| r["cacheMissing"] == true) && !migrate {
-                "Repair Plugin"
+                t("Repair Plugin")
             } else if staged {
-                "Finish Migration"
+                t("Finish Migration")
             } else if migrate {
-                "Migrate Plugin"
+                t("Migrate Plugin")
             } else if p.iter().all(|r| r["version"].is_null()) {
-                "Install Plugin"
+                t("Install Plugin")
             } else if p.iter().any(|r| r["version"] != d["version"]) {
-                "Update Plugin"
+                t("Update Plugin")
             } else {
-                "Repair Plugin"
+                t("Repair Plugin")
             }
         };
         let available = d[name]["available"] == true;
         self.label(
             if available {
-                "Applies to the machine shown above."
+                t("Applies to the machine shown above.")
             } else {
-                "Install this command-line tool first."
+                t("Install this command-line tool first.")
             },
             1.,
             y + 6.,
@@ -1336,14 +1467,14 @@ impl<'a> Layout<'a> {
             );
         y += 53.;
         if let Some(sessions) = d[name]["sessions"].as_array().filter(|s| !s.is_empty()) {
-            self.label("Session hooks", 1., y, 340., 14., true);
+            self.label(t("Session hooks"), 1., y, 340., 14., true);
             y += 27.;
             self.group(y, sessions.len());
             for session in sessions {
                 let pane = session["pane"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Terminal");
+                    .unwrap_or(t("Terminal"));
                 let profile = session["profile"].as_str().unwrap_or("");
                 let id = session["session"]
                     .as_str()
@@ -1356,7 +1487,10 @@ impl<'a> Layout<'a> {
                     .rev()
                     .collect::<String>();
                 self.label(
-                    &format!("{pane} ({profile}, session {id})"),
+                    &tf(
+                        "{pane} ({profile}, session {id})",
+                        &[("pane", pane), ("profile", profile), ("id", &id)],
+                    ),
                     14.,
                     y + 12.,
                     348.,
@@ -1365,14 +1499,14 @@ impl<'a> Layout<'a> {
                 );
                 let last = session["lastEvent"]
                     .as_i64()
-                    .map(|v| format!("Last event {}", clock(v)))
-                    .unwrap_or_else(|| "No matching hook recorded".into());
+                    .map(|v| tf("Last event {time}", &[("time", &clock(v))]))
+                    .unwrap_or_else(|| t("No matching hook recorded").into());
                 self.label(&last, 14., y + 34., 340., 12., false);
                 let (label, ok) = match session["health"].as_str() {
-                    Some("recent") => ("Recent events", true),
-                    Some("quiet") => ("Quiet", true),
-                    Some("gap") => ("Possible gap", false),
-                    _ => ("No events yet", false),
+                    Some("recent") => (t("Recent events"), true),
+                    Some("quiet") => (t("Quiet"), true),
+                    Some("gap") => (t("Possible gap"), false),
+                    _ => (t("No events yet"), false),
                 };
                 self.indicator(label, ok, 369., y + 24., 145.);
                 y += 66.;
@@ -1403,21 +1537,30 @@ impl<'a> Layout<'a> {
             .filter(|(name, _)| w.report(name).failed)
             .count();
         rows.push(Health::new(
-            "Machines",
-            format!(
-                "{} configured, {failed} failed the last check.",
-                machines.len()
+            t("Machines"),
+            tf(
+                "{configured} configured, {failed} failed the last check.",
+                &[
+                    ("configured", &machines.len().to_string()),
+                    ("failed", &failed.to_string()),
+                ],
             ),
             failed == 0,
-            Some(("Machines", Action::Show(Machines))),
+            Some((t("Machines"), Action::Show(Machines))),
         ));
         rows.push(integration_health(&w.report("").data));
         let (sessions, attention) = c.state().snapshot.borrow().as_ref().map_or((0, 0), |s| {
             (s.groups.iter().map(|g| g.rows.len()).sum(), s.attention)
         });
         rows.push(Health::new(
-            "Sessions",
-            format!("{sessions} sessions listed, {attention} need you."),
+            t("Sessions"),
+            tf(
+                "{sessions} sessions listed, {attention} need you.",
+                &[
+                    ("sessions", &sessions.to_string()),
+                    ("attention", &attention.to_string()),
+                ],
+            ),
             true,
             None,
         ));
@@ -1434,35 +1577,38 @@ impl<'a> Layout<'a> {
         let saved = &editor.config;
         let mut names = Vec::new();
         if saved.server.port != running.port {
-            names.push("port");
+            names.push(t("port"));
         }
         if saved.agents.discovery_ttl != running.discovery {
-            names.push("discovery interval");
+            names.push(t("discovery interval"));
         }
         if saved.agents.transcript_idle_interval != running.idle {
-            names.push("idle interval");
+            names.push(t("idle interval"));
         }
         if saved.safety.refuse_on_prompt != running.refuse {
-            names.push("prompt protection");
+            names.push(t("prompt protection"));
         }
         if saved.agent_messages.enabled != running.agent_messages {
-            names.push("agent messages");
+            names.push(t("agent messages"));
         }
         if saved.safety.extra_roots != running.extra_roots {
-            names.push("file preview folders");
+            names.push(t("file preview folders"));
         }
         names
     }
     /// The text that Copy Diagnostic Report puts on the pasteboard, before redaction.
     /// It holds status only, never transcript text.
     pub(super) fn report_text(c: &Controller, w: &Window) -> String {
-        let mut lines = vec![format!(
-            "Remote Come Troll {} diagnostic report",
-            env!("CARGO_PKG_VERSION")
+        let mut lines = vec![tf(
+            "Remote Come Troll {version} diagnostic report",
+            &[("version", env!("CARGO_PKG_VERSION"))],
         )];
         for row in Self::health(c, w) {
-            let mark = if row.ok { "ok" } else { "attention" };
-            lines.push(format!("{}: {} ({mark})", row.name, row.detail));
+            let mark = if row.ok { t("ok") } else { t("attention") };
+            lines.push(tf(
+                "{name}: {detail} ({mark})",
+                &[("name", row.name), ("detail", &row.detail), ("mark", mark)],
+            ));
         }
         if let Some(running) = c
             .state()
@@ -1471,15 +1617,17 @@ impl<'a> Layout<'a> {
             .as_ref()
             .and_then(|s| s.running.clone())
         {
-            lines.push(format!(
-                "Running settings: port {}, discovery {}s, idle {}s, prompt protection {}.",
-                running.port,
-                running.discovery,
-                running.idle,
-                if running.refuse { "on" } else { "off" }
+            lines.push(tf(
+                "Running settings: port {port}, discovery {discovery}s, idle {idle}s, prompt protection {protection}.",
+                &[
+                    ("port", &running.port.to_string()),
+                    ("discovery", &running.discovery.to_string()),
+                    ("idle", &running.idle.to_string()),
+                    ("protection", if running.refuse { t("on") } else { t("off") }),
+                ],
             ));
         }
-        let mut machines = vec![(String::new(), "This Mac".to_owned())];
+        let mut machines = vec![(String::new(), t("This Mac").to_owned())];
         machines.extend(
             w.machines()
                 .into_iter()
@@ -1487,8 +1635,11 @@ impl<'a> Layout<'a> {
         );
         for (key, name) in machines {
             let report = w.report(&key);
-            let state = reachability(&report).map_or("Not checked", |(text, _)| text);
-            lines.push(format!("Machine {name}: {state}."));
+            let state = reachability(&report).map_or(t("Not checked"), |(text, _)| text);
+            lines.push(tf(
+                "Machine {name}: {state}.",
+                &[("name", &name), ("state", state)],
+            ));
             for line in machine_lines(&report) {
                 lines.push(format!("  {line}"));
             }
@@ -1506,14 +1657,14 @@ impl<'a> Layout<'a> {
     }
     fn diagnostics(&self) -> f64 {
         let rows = Self::health(self.c, self.w);
-        self.label("This Mac and its server", 1., 0., 300., 14., true);
+        self.label(t("This Mac and its server"), 1., 0., 300., 14., true);
         self.group_rows(24., rows.len(), 48.);
         for (i, row) in rows.iter().enumerate() {
             let y = 24. + 48. * i as f64;
             self.label(row.name, 14., y + 7., 130., 13., true);
             self.label(&row.detail, 14., y + 26., 300., 11., false);
             self.indicator(
-                if row.ok { "OK" } else { "Attention" },
+                if row.ok { t("OK") } else { t("Attention") },
                 row.ok,
                 330.,
                 y + 15.,
@@ -1524,16 +1675,16 @@ impl<'a> Layout<'a> {
             }
         }
         let mut y = 24. + 48. * rows.len() as f64 + 10.;
-        self.button("Copy Diagnostic Report", 0., y, 196., Action::CopyReport);
+        self.button(t("Copy Diagnostic Report"), 0., y, 196., Action::CopyReport);
         self.note(
-            "Copies status only. Tokens, keys, pairing codes and transcript text are left out.",
+            t("Copies status only. Tokens, keys, pairing codes and transcript text are left out."),
             204.,
             y + 2.,
             320.,
             30.,
         );
         y += 52.;
-        self.label("Machine components", 1., y, 300., 14., true);
+        self.label(t("Machine components"), 1., y, 300., 14., true);
         y += 24.;
         self.machine_diagnostics(y)
     }
@@ -1544,9 +1695,9 @@ impl<'a> Layout<'a> {
         if d.is_null() {
             // A failed check shows its reason. It never keeps the Checking text.
             let text = match state::inspection(report.job.is_some(), report.failed, false) {
-                state::Inspection::Checking => "Checking the selected machine…".to_owned(),
+                state::Inspection::Checking => t("Checking the selected machine…").to_owned(),
                 state::Inspection::Failed => report.message.clone(),
-                _ => "Not checked yet. Choose Check Again.".to_owned(),
+                _ => t("Not checked yet. Choose Check Again.").to_owned(),
             };
             self.note(&text, 2., o + 45., 520., 48.);
             self.refresh_button(&report, o + 100.);
@@ -1587,14 +1738,14 @@ impl<'a> Layout<'a> {
             } else {
                 d[*key] == true
             };
-            self.row(y, label, hint);
+            self.row(y, t(label), t(hint));
             self.indicator(
                 if absent {
-                    "Optional"
+                    t("Optional")
                 } else if ok {
-                    "Current"
+                    t("Current")
                 } else {
-                    "Needs update"
+                    t("Needs update")
                 },
                 ok || absent,
                 300.,
@@ -1603,7 +1754,7 @@ impl<'a> Layout<'a> {
             );
             if !absent {
                 self.button_sized(
-                    verb,
+                    t(verb),
                     420.,
                     y + 19.,
                     98.,
@@ -1614,11 +1765,11 @@ impl<'a> Layout<'a> {
             }
         }
         let y = o + 307.;
-        self.button("Agents", 0., y, 87., Action::Show(Integrations));
-        self.button("Local Logs", 90., y, 112., Action::Logs);
+        self.button(t("Agents"), 0., y, 87., Action::Show(Integrations));
+        self.button(t("Local Logs"), 90., y, 112., Action::Logs);
         self.refresh_button(&report, y);
         self.button(
-            "Repair Machine…",
+            t("Repair Machine…"),
             207.,
             y,
             194.,
@@ -1631,14 +1782,17 @@ impl<'a> Layout<'a> {
             let (status, ok) = summary(d, agent);
             if !ok && d[agent]["available"] == true {
                 findings.push(diagnosis::Finding::new(
-                    format!("{} needs attention.", title(Details(agent))),
-                    &format!("Status: {status}."),
-                    "Choose Integrations for this machine in Machines to see each profile.",
+                    tf(
+                        "{name} needs attention.",
+                        &[("name", title(Details(agent)))],
+                    ),
+                    &tf("Status: {status}.", &[("status", status)]),
+                    t("Choose Integrations for this machine in Machines to see each profile."),
                 ));
             }
         }
         if findings.is_empty() {
-            self.note("No compatibility issues detected. Repair Machine works on the whole machine and keeps agent approvals and personal settings.", 2., y, 521., 48.);
+            self.note(t("No compatibility issues detected. Repair Machine works on the whole machine and keeps agent approvals and personal settings."), 2., y, 521., 48.);
             y += 49.;
         }
         for finding in &findings {
@@ -1648,7 +1802,7 @@ impl<'a> Layout<'a> {
         y + 8.
     }
     fn welcome(&self) -> f64 {
-        self.note("Choose the agents you use on this Mac. You can return to Guided Setup in General at any time.",2.,1.,515.,32.);
+        self.note(t("Choose the agents you use on this Mac. You can return to Guided Setup in General at any time."),2.,1.,515.,32.);
         let report = self.w.report("");
         let d = &report.data;
         let rows = AGENTS.iter().chain(&["tmux"]);
@@ -1656,31 +1810,33 @@ impl<'a> Layout<'a> {
         for (i, name) in rows.enumerate() {
             let y = 40. + ROW * i as f64;
             let available = d[name]["available"] == true;
-            let optional = if *name == "tmux" { " Optional." } else { "" };
-            self.row(
-                y,
-                title(Details(name)),
-                &if report.job.is_some() && d.is_null() {
-                    "Checking this Mac…".to_owned()
-                } else if available {
-                    format!("{}.{optional}", summary(d, name).0)
+            let note = if report.job.is_some() && d.is_null() {
+                t("Checking this Mac…").to_owned()
+            } else if available {
+                if *name == "tmux" {
+                    tf("{status}. Optional.", &[("status", summary(d, name).0)])
                 } else {
-                    format!("Command-line tool not detected.{optional}")
-                },
-            );
-            self.button("Set Up…", 429., y + 17., 92., Action::SetUp(name))
+                    tf("{status}.", &[("status", summary(d, name).0)])
+                }
+            } else if *name == "tmux" {
+                t("Command-line tool not detected. Optional.").to_owned()
+            } else {
+                t("Command-line tool not detected.").to_owned()
+            };
+            self.row(y, title(Details(name)), &note);
+            self.button(t("Set Up…"), 429., y + 17., 92., Action::SetUp(name))
                 .setEnabled(available);
         }
         let mut y = 50. + ROW * (AGENTS.len() + 1) as f64;
         let steps = if report.job.is_some() && d.is_null() {
-            vec!["Checking this Mac…".to_owned()]
+            vec![t("Checking this Mac…").to_owned()]
         } else {
             required_steps(d)
         };
         let heading = if steps.is_empty() {
-            "Every required step is done."
+            t("Every required step is done.")
         } else {
-            "Remaining required steps"
+            t("Remaining required steps")
         };
         self.label(heading, 1., y, 400., 13., true);
         y += 22.;
@@ -1689,17 +1845,17 @@ impl<'a> Layout<'a> {
             y += 20.;
         }
         y += 8.;
-        self.note("Optional: add another machine in Machines, and turn on web and phone access in Web & Phone.",1.,y,510.,32.);
+        self.note(t("Optional: add another machine in Machines, and turn on web and phone access in Web & Phone."),1.,y,510.,32.);
         y += 42.;
-        self.button("Add a Machine…", 1., y, 150., Action::Show(Machines));
-        self.button("Web & Phone…", 158., y, 144., Action::Show(Phone));
-        self.button("Done", 435., y, 90., Action::Finish);
+        self.button(t("Add a Machine…"), 1., y, 150., Action::Show(Machines));
+        self.button(t("Web & Phone…"), 158., y, 144., Action::Show(Phone));
+        self.button(t("Done"), 435., y, 90., Action::Finish);
         y + 50.
     }
     fn advanced(&self) -> f64 {
         let ed = self.w.editor.borrow();
         let Some(ed) = ed.as_ref() else {
-            self.button("Open Configuration File", 0., 12., 210., Action::File);
+            self.button(t("Open Configuration File"), 0., 12., 210., Action::File);
             return 200.;
         };
         let running = self
@@ -1736,13 +1892,18 @@ impl<'a> Layout<'a> {
         ] {
             let effective = live
                 .filter(|value| *value != saved)
-                .map(|value| format!(" The server runs {value}."))
+                .map(|value| {
+                    tf(
+                        " The server runs {value}.",
+                        &[("value", &value.to_string())],
+                    )
+                })
                 .unwrap_or_default();
-            self.label(name, 14., y + 13., 300., 13., true);
+            self.label(t(name), 14., y + 13., 300., 13., true);
             self.field(
                 key,
                 &field_value(config, key).unwrap_or_default(),
-                label,
+                t(label),
                 415.,
                 y + 20.,
                 96.,
@@ -1753,15 +1914,25 @@ impl<'a> Layout<'a> {
                 self.warning(&error, 14., y + 35., 300.);
             } else if let Some(file) = conflict {
                 self.warning(
-                    &format!("The file now says {file}. Apply keeps yours."),
+                    &tf(
+                        "The file now says {file}. Apply keeps yours.",
+                        &[("file", &file)],
+                    ),
                     14.,
                     y + 35.,
                     300.,
                 );
-                self.button_sized("Revert", 330., y + 19., 80., 28., Action::Revert(key));
+                self.button_sized(t("Revert"), 330., y + 19., 80., 28., Action::Revert(key));
             } else {
                 self.label(
-                    &format!("Seconds. Default {default}. Minimum {minimum}.{effective}"),
+                    &tf(
+                        "Seconds. Default {default}. Minimum {minimum}.{effective}",
+                        &[
+                            ("default", &default.to_string()),
+                            ("minimum", &minimum.to_string()),
+                            ("effective", &effective),
+                        ],
+                    ),
                     14.,
                     y + 34.,
                     398.,
@@ -1771,14 +1942,14 @@ impl<'a> Layout<'a> {
             }
         }
         let protection = match running.as_ref().map(|r| r.refuse) {
-            Some(live) if live != self.w.refuse.get() => {
-                "Refuse remote input during a pending prompt. Saves now. The server has not applied it yet."
-            }
-            _ => "Refuse remote input during a pending prompt. Saves now.",
+            Some(live) if live != self.w.refuse.get() => t(
+                "Refuse remote input during a pending prompt. Saves now. The server has not applied it yet.",
+            ),
+            _ => t("Refuse remote input during a pending prompt. Saves now."),
         };
         self.toggle(
             135.,
-            "Protect Confirmation Prompts",
+            t("Protect Confirmation Prompts"),
             protection,
             self.w.refuse.get(),
             Action::Protect,
@@ -1786,45 +1957,49 @@ impl<'a> Layout<'a> {
         let messages = config.agent_messages.enabled;
         let allows = match running.as_ref().map(|r| r.agent_messages) {
             Some(live) if live != messages => {
-                "They can ask any session. The server has not applied this yet."
+                t("They can ask any session. The server has not applied this yet.")
             }
-            _ => "They can ask any session and read its reply. Saves now.",
+            _ => t("They can ask any session and read its reply. Saves now."),
         };
         self.toggle(
             201.,
-            "Let agents send messages to each other",
+            t("Let agents send messages to each other"),
             allows,
             messages,
             Action::AgentMessages,
         );
         self.button(
-            "Restore Defaults",
+            t("Restore Defaults"),
             236.,
             280.,
             140.,
             Action::RestoreAdvancedDefaults,
         );
-        self.button("Apply Changes", 388., 280., 140., Action::SaveAdvanced);
+        self.button(t("Apply Changes"), 388., 280., 140., Action::SaveAdvanced);
         self.group_rows(328., 1, 86.);
-        self.label("File Previews", 14., 341., 300., 13., true);
+        self.label(t("File Previews"), 14., 341., 300., 13., true);
         let mut previews = state::preview_text(&config.safety);
         if running
             .as_ref()
             .is_some_and(|r| r.extra_roots != config.safety.extra_roots)
         {
-            previews.push_str(" The server still uses the previous folders.");
+            previews.push_str(t(" The server still uses the previous folders."));
         }
         self.note(&previews, 14., 362., 500., 48.);
         self.group(426., 2);
-        self.row(426., "Configuration File", &ed.path().display().to_string());
-        self.button("Open TOML", 403., 443., 118., Action::File);
-        self.row(492., "Logs", "Recorder and server logs on this Mac.");
-        self.button("Open Logs", 403., 509., 118., Action::Logs);
+        self.row(
+            426.,
+            t("Configuration File"),
+            &ed.path().display().to_string(),
+        );
+        self.button(t("Open TOML"), 403., 443., 118., Action::File);
+        self.row(492., t("Logs"), t("Recorder and server logs on this Mac."));
+        self.button(t("Open Logs"), 403., 509., 118., Action::Logs);
         // Rotating removes the pipe identity file, so the address changes. Phones need a new code.
         self.group(558., 1);
-        self.label("Endpoint Identity", 14., 571., 360., 13., true);
+        self.label(t("Endpoint Identity"), 14., 571., 360., 13., true);
         self.note(
-            "Changes the address and disconnects clients. Phones scan a new code. Use only if a key may be exposed.",
+            t("Changes the address and disconnects clients. Phones scan a new code. Use only if a key may be exposed."),
             14.,
             592.,
             360.,
@@ -1838,7 +2013,7 @@ impl<'a> Layout<'a> {
             .as_ref()
             .is_some_and(|snapshot| snapshot.status == server::Status::Owned);
         self.button(
-            "Rotate Address…",
+            t("Rotate Address…"),
             380.,
             575.,
             140.,
@@ -1853,39 +2028,55 @@ impl<'a> Layout<'a> {
         let Some(ed) = ed.as_ref() else { return 0. };
         let server = self.c.state().server_view.borrow().clone();
         let Some(server) = server else {
-            self.note("Checking the web server…", 2., 8., 514., 36.);
+            self.note(t("Checking the web server…"), 2., 8., 514., 36.);
             return 50.;
         };
         let state = server.status;
         if state == Status::Unavailable {
             // A failed read is not the same as a stopped server, so it has its own text and action.
             self.note(
-                "The web server did not answer. Its state is unknown, so it is not shown as stopped.",
+                t("The web server did not answer. Its state is unknown, so it is not shown as stopped."),
                 2.,
                 8.,
                 514.,
                 48.,
             );
-            self.button("Check Again", 398., 64., 122., Action::Server(S::Inspect));
+            self.button(
+                t("Check Again"),
+                398.,
+                64.,
+                122.,
+                Action::Server(S::Inspect),
+            );
             return 110.;
         }
         let owned = state == Status::Owned;
         let idle = self.w.pending.borrow().is_none();
         self.group(3., 4);
         let address = match state {
-            Status::External => format!("Independent server at {}", server.address),
-            Status::Occupied => format!("Another program uses {}", server.address),
+            Status::External => tf(
+                "Independent server at {address}",
+                &[("address", &server.address)],
+            ),
+            Status::Occupied => tf(
+                "Another program uses {address}",
+                &[("address", &server.address)],
+            ),
             _ => server.address.clone(),
         };
-        self.row(3., "Web Server", &address);
+        self.row(3., t("Web Server"), &address);
         if owned || (state == Status::External && server.console.is_none()) {
             let x = if owned { 263. } else { 390. };
-            self.button("Open Console", x, 20., 130., Action::Server(S::Open))
+            self.button(t("Open Console"), x, 20., 130., Action::Server(S::Open))
                 .setEnabled(idle);
         }
         if owned || state == Status::Off {
             self.button(
-                if owned { "Stop Server" } else { "Start Server" },
+                if owned {
+                    t("Stop Server")
+                } else {
+                    t("Start Server")
+                },
                 398.,
                 20.,
                 122.,
@@ -1893,22 +2084,25 @@ impl<'a> Layout<'a> {
             )
             .setEnabled(idle);
         }
-        self.label("Local Port", 14., 82., 300., 13., true);
+        self.label(t("Local Port"), 14., 82., 300., 13., true);
         let error = self.w.field_errors.borrow().get("port").cloned();
         let conflict = self.w.conflicts.borrow().get("port").cloned();
         if let Some(error) = error {
             self.warning(&error, 14., 104., 300.);
         } else if let Some(file) = conflict {
             self.warning(
-                &format!("The file now says {file}. Apply keeps yours."),
+                &tf(
+                    "The file now says {file}. Apply keeps yours.",
+                    &[("file", &file)],
+                ),
                 14.,
                 104.,
                 230.,
             );
-            self.button_sized("Revert", 244., 88., 76., 28., Action::Revert("port"));
+            self.button_sized(t("Revert"), 244., 88., 76., 28., Action::Revert("port"));
         } else {
             self.label(
-                "Listen on this Mac’s loopback interface.",
+                t("Listen on this Mac’s loopback interface."),
                 14.,
                 103.,
                 300.,
@@ -1919,24 +2113,24 @@ impl<'a> Layout<'a> {
         self.field(
             "port",
             &field_value(&ed.config, "port").unwrap_or_default(),
-            "Port",
+            t("Port"),
             324.,
             90.,
             101.,
         );
-        self.button("Apply", 430., 86., 90., Action::SavePort)
+        self.button(t("Apply"), 430., 86., 90., Action::SavePort)
             .setEnabled(state != Status::External);
         self.toggle(
             135.,
-            "Share When Server Starts",
-            "A startup preference. Start Sharing below works now.",
+            t("Share When Server Starts"),
+            t("A startup preference. Start Sharing below works now."),
             ed.config.connect.enabled,
             Action::ShareAtLaunch,
         );
         self.toggle(
             201.,
-            "Remember Server State",
-            "Restore this app’s server on or off at launch.",
+            t("Remember Server State"),
+            t("Restore this app’s server on or off at launch."),
             !flag("forgetServer"),
             Action::Flag("forgetServer"),
         );
@@ -2011,7 +2205,7 @@ impl<'a> Layout<'a> {
     /// The phone card in its own coordinates. Returns its height.
     fn phone_card(&self) -> f64 {
         use server::{Action as S, Status};
-        self.label("Phone access", 14., 17., 250., 14., true);
+        self.label(t("Phone access"), 14., 17., 250., 14., true);
         let server = self.c.state().server_view.borrow().clone();
         let status = server.as_ref().map(|s| s.status);
         if status != Some(Status::Owned) {
@@ -2019,10 +2213,10 @@ impl<'a> Layout<'a> {
                 Some(Status::External) => server
                     .as_ref()
                     .and_then(|s| s.console.clone())
-                    .map(|guidance| format!("An independent server is running. Manage its devices in its web console. {guidance}"))
-                    .unwrap_or_else(|| "An independent server is running. Manage its devices in its web console.".into()),
-                Some(Status::Occupied) => "Another program uses this port. Choose another port above, then start the server.".into(),
-                _ => "Start this app’s server to pair your phone.".into(),
+                    .map(|guidance| tf("An independent server is running. Manage its devices in its web console. {guidance}", &[("guidance", &guidance)]))
+                    .unwrap_or_else(|| t("An independent server is running. Manage its devices in its web console.").into()),
+                Some(Status::Occupied) => t("Another program uses this port. Choose another port above, then start the server.").into(),
+                _ => t("Start this app’s server to pair your phone.").into(),
             };
             self.note(&text, 14., 48., 502., 64.);
             return 122.;
@@ -2037,9 +2231,9 @@ impl<'a> Layout<'a> {
         };
         self.button(
             if active {
-                "Stop Sharing"
+                t("Stop Sharing")
             } else {
-                "Start Sharing"
+                t("Start Sharing")
             },
             380.,
             12.,
@@ -2077,7 +2271,7 @@ impl<'a> Layout<'a> {
                 Action::Server(S::Phone(PhoneAction::Pair)),
             )
             .setEnabled(idle);
-            self.button("Refresh", 396., 132., 124., Action::Server(S::Inspect));
+            self.button(t("Refresh"), 396., 132., 124., Action::Server(S::Inspect));
             176.
         } else {
             132.
@@ -2093,7 +2287,7 @@ impl<'a> Layout<'a> {
         // Revoke all comes last, below the list it affects.
         if state::any_enrolled(devices) {
             self.button(
-                "Revoke all devices",
+                t("Revoke all devices"),
                 376.,
                 y + 6.,
                 144.,
@@ -2124,7 +2318,7 @@ impl<'a> Layout<'a> {
         }
         if let Some(id) = revoke {
             self.button_sized(
-                "Revoke",
+                t("Revoke"),
                 444.,
                 y,
                 76.,

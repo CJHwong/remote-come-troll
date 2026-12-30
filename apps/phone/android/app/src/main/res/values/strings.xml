@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Remote Come Troll</string>
+    <string name="channel_live">Running sessions</string>
+    <string name="channel_needs">Needs you</string>
+    <string name="channel_failed">Failed</string>
+    <string name="channel_finished">Finished</string>
+    <string name="more">and %1$d more</string>
+    <string name="action_reply">Reply</string>
+    <string name="reply_to">Reply to %1$s</string>
+    <string name="sending_reply">Sending your reply</string>
+    <string name="reply_sent">Reply sent</string>
+    <string name="reply_unconfirmed">Reply not confirmed. %1$s</string>
+    <string name="reply_body">%1$s\n\nYour reply: %2$s</string>
+    <string name="app_closed_reply">The app is closed. Open it and send the reply again.</string>
+</resources>

@@ -1,5 +1,6 @@
 // The same gallery serves draft, pending and transcript attachments. Snapshot
 // the sources on open so a transcript refresh can't change what is being read.
+import { t } from "./i18n.js";
 const dialog = document.querySelector("#image-dialog");
 const stage = document.querySelector("#image-stage");
 const full = document.querySelector("#image-full");
@@ -21,7 +22,7 @@ export function releasePreview(url) {
 function fit() {
   full.removeAttribute("width");
   dialog.classList.remove("zoomed");
-  zoom.setAttribute("aria-label", "Zoom in");
+  zoom.setAttribute("aria-label", t("Zoom in"));
 }
 
 function toggleZoom(event) {
@@ -32,7 +33,7 @@ function toggleZoom(event) {
   const y = event.target === full ? (event.clientY - rect.top) / rect.height : 0.5;
   full.width = Math.max(full.naturalWidth, Math.round(rect.width * 2));
   dialog.classList.add("zoomed");
-  zoom.setAttribute("aria-label", "Fit image");
+  zoom.setAttribute("aria-label", t("Fit image"));
   stage.scrollLeft = full.width * x - stage.clientWidth / 2;
   stage.scrollTop = full.height * y - stage.clientHeight / 2;
 }
@@ -41,7 +42,7 @@ function show(index) {
   current = (index + images.length) % images.length;
   const image = images[current];
   fit();
-  full.alt = "Image " + (current + 1);
+  full.alt = t("Image {index}", { index: current + 1 });
   full.src = image.src;
   details.textContent = "";
   document.querySelector("#image-navigation").hidden = images.length === 1;

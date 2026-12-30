@@ -1,6 +1,7 @@
 //! Findings for Integrations and Diagnostics. Each finding says what is wrong,
 //! why it matters, and what the user can do. Pure functions over the setup
 //! report, so the wording rules can be tested without AppKit.
+use crate::i18n::{Lang, current, t, tf};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,7 +21,8 @@ impl Finding {
     }
     /// The three parts as one paragraph.
     pub(super) fn text(&self) -> String {
-        format!("{} {} {}", self.what, self.why, self.action)
+        let sep = if current() == Lang::ZhTw { "" } else { " " };
+        format!("{}{sep}{}{sep}{}", self.what, self.why, self.action)
     }
 }
 
@@ -37,8 +39,17 @@ pub(super) fn untrusted_hooks(row: &Value) -> bool {
 pub(super) fn trust_label(row: &Value) -> Option<String> {
     let trusted = row["reviewed"].as_u64()?;
     Some(match row["hookCount"].as_u64() {
-        Some(total) => format!("{trusted} of {total} hooks trusted"),
-        None => format!("{trusted} hooks trusted"),
+        Some(total) => tf(
+            "{trusted} of {total} hooks trusted",
+            &[
+                ("trusted", &trusted.to_string()),
+                ("total", &total.to_string()),
+            ],
+        ),
+        None => tf(
+            "{trusted} hooks trusted",
+            &[("trusted", &trusted.to_string())],
+        ),
     })
 }
 
@@ -47,12 +58,12 @@ pub(super) fn build_status(data: &Value) -> (&'static str, bool) {
     if data["installedBuild"]["sha256"].as_str().is_none()
         || data["availableBuild"]["sha256"].as_str().is_none()
     {
-        return ("Build unknown", false);
+        return (t("Build unknown"), false);
     }
     if data["updateAvailable"] == true {
-        return ("Update available", false);
+        return (t("Update available"), false);
     }
-    ("Up to date", true)
+    (t("Up to date"), true)
 }
 
 /// Duplicate registration. Direct hooks and the plugin record the same event twice.
@@ -69,20 +80,20 @@ fn direct_finding(name: &str, row: &Value) -> Finding {
     let profile = profile_name(row);
     if row["enabled"] == true {
         let action = if name == "claude" {
-            "Migrate Plugin in Details. Managed Claude settings hooks are backed up and removed."
+            t("Migrate Plugin in Details. Managed Claude settings hooks are backed up and removed.")
         } else {
-            "Remove the old direct Codex registrations in /hooks, then migrate in Details."
+            t("Remove the old direct Codex registrations in /hooks, then migrate in Details.")
         };
         return Finding::new(
-            format!("{profile} records events twice."),
-            "Direct hooks and the plugin are both enabled.",
+            tf("{profile} records events twice.", &[("profile", &profile)]),
+            t("Direct hooks and the plugin are both enabled."),
             action,
         );
     }
     Finding::new(
-        format!("{profile} uses direct hooks."),
-        "The rc-troll plugin is not enabled for this profile.",
-        "Review the profile in Details before enabling the plugin.",
+        tf("{profile} uses direct hooks.", &[("profile", &profile)]),
+        t("The rc-troll plugin is not enabled for this profile."),
+        t("Review the profile in Details before enabling the plugin."),
     )
 }
 
@@ -94,12 +105,12 @@ pub(super) fn profile_findings(data: &Value, name: &str) -> Vec<Finding> {
         .collect();
     if data[name]["possibleMiss"] == true {
         findings.push(Finding::new(
-            "A transcript changed without a matching hook.",
-            "The plugin may not load in that session.",
+            t("A transcript changed without a matching hook."),
+            t("The plugin may not load in that session."),
             if name == "pi" {
-                super::PI_RELOAD
+                super::pi_reload()
             } else {
-                "Check that the plugin loads in that session, then run /reload-plugins there."
+                t("Check that the plugin loads in that session, then run /reload-plugins there.")
             },
         ));
     }
@@ -110,16 +121,19 @@ fn row_findings(data: &Value, name: &str, row: &Value) -> Vec<Finding> {
     let profile = profile_name(row);
     if let Some(error) = row["error"].as_str() {
         return vec![Finding::new(
-            format!("{profile} could not be read."),
+            tf("{profile} could not be read.", &[("profile", &profile)]),
             error,
-            "Check the profile folder and the agent command on this machine.",
+            t("Check the profile folder and the agent command on this machine."),
         )];
     }
     if row["cacheMissing"] == true {
         return vec![Finding::new(
-            format!("The plugin files for {profile} are missing."),
-            "The registered plugin cache is gone, so hooks cannot load.",
-            "Repair Plugin installs them again. Review any new hook request in the agent.",
+            tf(
+                "The plugin files for {profile} are missing.",
+                &[("profile", &profile)],
+            ),
+            t("The registered plugin cache is gone, so hooks cannot load."),
+            t("Repair Plugin installs them again. Review any new hook request in the agent."),
         )];
     }
     if row["direct"] == true {
@@ -128,23 +142,35 @@ fn row_findings(data: &Value, name: &str, row: &Value) -> Vec<Finding> {
     let mut findings = Vec::new();
     if row["enabled"] != true {
         findings.push(Finding::new(
-            format!("The plugin is not enabled in {profile}."),
-            "Hooks from rc-troll do not record events in this profile.",
-            "Open the profile in Details and choose the install action.",
+            tf(
+                "The plugin is not enabled in {profile}.",
+                &[("profile", &profile)],
+            ),
+            t("Hooks from rc-troll do not record events in this profile."),
+            t("Open the profile in Details and choose the install action."),
         ));
     }
     if untrusted_hooks(row) {
         findings.push(Finding::new(
-            format!("{} in {profile}.", trust_label(row).unwrap_or_default()),
-            "The agent runs only trusted hooks.",
-            "Open /hooks in that profile and review the pending hooks.",
+            tf(
+                "{trust} in {profile}.",
+                &[
+                    ("trust", &trust_label(row).unwrap_or_default()),
+                    ("profile", &profile),
+                ],
+            ),
+            t("The agent runs only trusted hooks."),
+            t("Open /hooks in that profile and review the pending hooks."),
         ));
     }
     if name == "codex" && row["reviewed"].is_null() && row["enabled"] == true {
         findings.push(Finding::new(
-            format!("Hook trust is unknown in {profile}."),
-            "rc-troll could not read the hook review state.",
-            "Open /hooks in that profile to check the review state.",
+            tf(
+                "Hook trust is unknown in {profile}.",
+                &[("profile", &profile)],
+            ),
+            t("rc-troll could not read the hook review state."),
+            t("Open /hooks in that profile to check the review state."),
         ));
     }
     findings.extend(migration_findings(data, name, &profile, row));
@@ -155,14 +181,20 @@ fn migration_findings(data: &Value, name: &str, profile: &str, row: &Value) -> V
     let mut findings = Vec::new();
     match row["migration"].as_str() {
         Some("ready") => findings.push(Finding::new(
-            format!("The replacement plugin is trusted in {profile}."),
-            "The previous plugin is still enabled.",
-            "Choose Finish Migration in Details after you review /hooks.",
+            tf(
+                "The replacement plugin is trusted in {profile}.",
+                &[("profile", profile)],
+            ),
+            t("The previous plugin is still enabled."),
+            t("Choose Finish Migration in Details after you review /hooks."),
         )),
         Some("awaiting-review") => findings.push(Finding::new(
-            format!("The replacement plugin is not trusted in {profile}."),
-            "Codex has not reviewed every new hook yet.",
-            "Review the new rc-troll hooks in /hooks, then check again.",
+            tf(
+                "The replacement plugin is not trusted in {profile}.",
+                &[("profile", profile)],
+            ),
+            t("Codex has not reviewed every new hook yet."),
+            t("Review the new rc-troll hooks in /hooks, then check again."),
         )),
         _ => {}
     }
@@ -170,12 +202,18 @@ fn migration_findings(data: &Value, name: &str, profile: &str, row: &Value) -> V
         let installed = row["version"].as_str().unwrap_or("unknown");
         let bundled = data["version"].as_str().unwrap_or("unknown");
         findings.push(Finding::new(
-            format!("The plugin in {profile} is not the bundled version."),
-            &format!("It is version {installed}. This app bundles version {bundled}."),
+            tf(
+                "The plugin in {profile} is not the bundled version.",
+                &[("profile", profile)],
+            ),
+            &tf(
+                "It is version {installed}. This app bundles version {bundled}.",
+                &[("installed", installed), ("bundled", bundled)],
+            ),
             if name == "pi" {
-                "Choose Repair in Diagnostics. Then start a new session, or run /reload in Pi."
+                t("Choose Repair in Diagnostics. Then start a new session, or run /reload in Pi.")
             } else {
-                "Update Plugin in Details, then run /reload-plugins or open a new session."
+                t("Update Plugin in Details, then run /reload-plugins or open a new session.")
             },
         ));
     }
@@ -187,23 +225,23 @@ pub(super) fn machine_findings(data: &Value) -> Vec<Finding> {
     let mut findings = Vec::new();
     if data["sessionCheckFailed"] == true {
         findings.push(Finding::new(
-            "Session discovery failed on this machine.",
-            "rc-troll could not read tmux panes or transcripts.",
-            "Check tmux access and the machine configuration, then choose Check Again.",
+            t("Session discovery failed on this machine."),
+            t("rc-troll could not read tmux panes or transcripts."),
+            t("Check tmux access and the machine configuration, then choose Check Again."),
         ));
     }
     if data["runtime"] != true {
         findings.push(Finding::new(
-            "The recorder is not current.",
-            "The private recorder is missing or differs from this app build.",
-            "Choose Repair Components.",
+            t("The recorder is not current."),
+            t("The private recorder is missing or differs from this app build."),
+            t("Choose Repair Components."),
         ));
     }
     if data["marketplace"] != true {
         findings.push(Finding::new(
-            "The plugin marketplace files differ from this app.",
-            "The bundled plugin files are missing or changed.",
-            "Choose Repair Components.",
+            t("The plugin marketplace files differ from this app."),
+            t("The bundled plugin files are missing or changed."),
+            t("Choose Repair Components."),
         ));
     }
     findings.extend(compatibility_findings(&data["compatibility"]));
@@ -214,34 +252,34 @@ fn compatibility_findings(compat: &Value) -> Vec<Finding> {
     let mut findings = Vec::new();
     if compat["processCheck"] == false {
         findings.push(Finding::new(
-            "The process check is unavailable.",
-            "rc-troll cannot tell whether older Codex clients still run.",
-            "Compatibility files stay in place. Check again later.",
+            t("The process check is unavailable."),
+            t("rc-troll cannot tell whether older Codex clients still run."),
+            t("Compatibility files stay in place. Check again later."),
         ));
     }
     match compat["cache"].as_str() {
         Some("missing") => findings.push(Finding::new(
-            "Earlier Codex files are missing.",
-            "Running Codex sessions may still need them.",
-            "Choose Repair Components to restore the verified copy.",
+            t("Earlier Codex files are missing."),
+            t("Running Codex sessions may still need them."),
+            t("Choose Repair Components to restore the verified copy."),
         )),
         Some("modified") => findings.push(Finding::new(
-            "The earlier Codex cache differs from the original.",
-            "Someone or something changed the retired files.",
-            "Check /hooks. Repair leaves modified files alone.",
+            t("The earlier Codex cache differs from the original."),
+            t("Someone or something changed the retired files."),
+            t("Check /hooks. Repair leaves modified files alone."),
         )),
         Some("retained") => findings.push(Finding::new(
-            "Earlier Codex files are kept for open clients.",
-            "Those clients still load them.",
-            "They can be archived after those clients exit.",
+            t("Earlier Codex files are kept for open clients."),
+            t("Those clients still load them."),
+            t("They can be archived after those clients exit."),
         )),
         _ => {}
     }
     if compat["terminalClients"].as_u64().unwrap_or_default() > 0 {
         findings.push(Finding::new(
-            "An older Mosh client is open.",
-            "It uses the previous paste handler.",
-            "Reconnect when convenient. Your tmux session stays open.",
+            t("An older Mosh client is open."),
+            t("It uses the previous paste handler."),
+            t("Reconnect when convenient. Your tmux session stays open."),
         ));
     }
     findings
@@ -252,7 +290,7 @@ fn profile_rows<'a>(data: &'a Value, name: &str) -> &'a [Value] {
 }
 
 fn profile_name(row: &Value) -> String {
-    row["profile"].as_str().unwrap_or("A profile").to_owned()
+    row["profile"].as_str().unwrap_or(t("A profile")).to_owned()
 }
 
 /// Remove secrets from a diagnostic report before it leaves the app. The report is

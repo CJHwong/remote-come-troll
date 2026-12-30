@@ -102,6 +102,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$BUILD</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>zh-TW</string></array>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSAppleEventsUsageDescription</key><string>Remote Come Troll finds and selects the terminal tab for the session you open.</string>
     <key>LSUIElement</key><true/>
@@ -109,6 +111,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# A localized bundle shows its own name in Finder and its own permission text.
+mkdir -p "$APP/Contents/Resources/zh-TW.lproj"
+cat > "$APP/Contents/Resources/zh-TW.lproj/InfoPlist.strings" <<'STRINGS'
+"CFBundleDisplayName" = "遠端來戳";
+"CFBundleName" = "遠端來戳";
+"NSAppleEventsUsageDescription" = "遠端來戳會尋找並選取你開啟的工作階段對應的終端機分頁。";
+STRINGS
 
 WIDGET="$APP/Contents/PlugIns/RcTrollUsage.appex"
 RELOADER="$APP/Contents/Frameworks/libRcTrollWidgets.dylib"

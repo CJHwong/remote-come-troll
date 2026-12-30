@@ -1,4 +1,5 @@
 //! Native macOS session panel. Coordinates in the content list start at its top left.
+use crate::i18n::{t, tf};
 use crate::model::{Accent, Group, Row, Snapshot};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::*;
@@ -221,10 +222,13 @@ impl Layout<'_> {
     }
 
     fn header(&self, snapshot: &Snapshot) {
-        let end = 14. + self.label("Agents", Style::Header, 14., 10., 90.);
+        let end = 14. + self.label(t("Agents"), Style::Header, 14., 10., 90.);
         if snapshot.attention > 0 {
             self.label(
-                &format!("{} need you", snapshot.attention),
+                &tf(
+                    "{count} need you",
+                    &[("count", &snapshot.attention.to_string())],
+                ),
                 Style::Attention,
                 end + 6.,
                 11.,
@@ -233,9 +237,13 @@ impl Layout<'_> {
         }
         let count: usize = snapshot.groups.iter().map(|g| g.rows.len()).sum();
         if count > 0 {
-            let plural = if count == 1 { "" } else { "s" };
+            let template = if count == 1 {
+                "{count} session"
+            } else {
+                "{count} sessions"
+            };
             self.trailing(
-                &format!("{count} session{plural}"),
+                &tf(template, &[("count", &count.to_string())]),
                 Style::Muted,
                 WIDTH - 14.,
                 11.,
@@ -248,9 +256,14 @@ impl Layout<'_> {
     fn group(&self, group: &Group, top: f64, start: usize) -> f64 {
         let mut end = 14. + self.label(&group.host, Style::Host, 14., top + 7., WIDTH - 110.);
         if group.is_local {
-            end += 5. + self.label("this machine", Style::Muted, end + 5., top + 8., 110.);
+            end += 5. + self.label(t("this machine"), Style::Muted, end + 5., top + 8., 110.);
         }
         if let Some(connection) = &group.connection {
+            let connection = match connection.as_str() {
+                "connected" => t("connected"),
+                "offline" => t("offline"),
+                other => other,
+            };
             self.label(
                 connection,
                 Style::Muted,
@@ -261,7 +274,7 @@ impl Layout<'_> {
         }
         let mut y = top + 26.;
         if group.rows.is_empty() && group.connection.as_deref() == Some("connected") {
-            y += self.message("No active sessions", y, 8.);
+            y += self.message(t("No active sessions"), y, 8.);
         }
         for (offset, row) in group.rows.iter().enumerate() {
             if offset > 0 {
@@ -319,13 +332,16 @@ impl Layout<'_> {
         dot(self.view, row, top, self.mtm);
         self.symbol("xmark", rect(WIDTH - 27., top + 10., 9., 9.));
         self.button(
-            &format!("Go to {} {}", row.agent, row.folder),
+            &tf(
+                "Go to {agent} {folder}",
+                &[("agent", &row.agent), ("folder", &row.folder)],
+            ),
             sel!(jump:),
             index,
             rect(0., top, button_right, ROW),
         );
         self.button(
-            "Hide this row",
+            t("Hide this row"),
             sel!(dismiss:),
             index,
             rect(WIDTH - 35., top + 3., 24., 23.),
@@ -336,7 +352,7 @@ impl Layout<'_> {
         self.label(&picker.label, Style::Host, 14., 8., WIDTH - 28.);
         let mut top = 28.;
         for (index, option) in picker.options.iter().enumerate() {
-            let icon = if option == "Open a new tab" {
+            let icon = if option == t("Open a new tab") {
                 "plus.square.on.square"
             } else {
                 "macwindow"
@@ -346,8 +362,8 @@ impl Layout<'_> {
             self.button(option, sel!(pick:), index, rect(0., top, WIDTH, 28.));
             top += 28.;
         }
-        self.label("Cancel", Style::Detail, 14., top + 7., 100.);
-        self.button("Cancel", sel!(cancel:), 0, rect(0., top, 70., 28.));
+        self.label(t("Cancel"), Style::Detail, 14., top + 7., 100.);
+        self.button(t("Cancel"), sel!(cancel:), 0, rect(0., top, 70., 28.));
         top + 28.
     }
 }

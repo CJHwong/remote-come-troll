@@ -1,3 +1,4 @@
+import { t } from "./i18n.js";
 import { releasePreview } from "./image-viewer.js";
 
 // Attachments stay in memory with their own session draft until Send.
@@ -19,24 +20,24 @@ function textCard(value) {
 
 function encode(canvas, type, quality) {
   return new Promise((resolve, reject) => canvas.toBlob(
-    blob => blob ? resolve(blob) : reject(new Error("Could not prepare this image.")),
+    blob => blob ? resolve(blob) : reject(new Error(t("Could not prepare this image."))),
     type, quality,
   ));
 }
 
 export async function compactImage(file) {
   if (!/^image\/(png|jpeg|webp|gif|avif|heic|heif|bmp|tiff)$/i.test(file.type)) {
-    throw new Error("Choose a photo or screenshot.");
+    throw new Error(t("Choose a photo or screenshot."));
   }
-  if (file.size > 25 * 1024 * 1024) throw new Error("Choose an image under 25 MiB.");
+  if (file.size > 25 * 1024 * 1024) throw new Error(t("Choose an image under 25 MiB."));
   const url = URL.createObjectURL(file);
   const img = new Image();
   try {
     img.src = url;
-    await img.decode().catch(() => { throw new Error("Could not read this image. Try PNG or JPEG."); });
+    await img.decode().catch(() => { throw new Error(t("Could not read this image. Try PNG or JPEG.")); });
     const w = img.naturalWidth, h = img.naturalHeight;
     if (!w || !h || w * h > 64000000 || Math.max(w, h) > 16384) {
-      throw new Error("Choose a smaller image.");
+      throw new Error(t("Choose a smaller image."));
     }
     const canvas = document.createElement("canvas");
     let scale = Math.min(1, maxEdge / Math.max(w, h));
@@ -44,7 +45,7 @@ export async function compactImage(file) {
       canvas.width = Math.max(1, Math.round(w * scale));
       canvas.height = Math.max(1, Math.round(h * scale));
       const context = canvas.getContext("2d");
-      if (!context) throw new Error("This browser cannot resize images.");
+      if (!context) throw new Error(t("This browser cannot resize images."));
       context.imageSmoothingQuality = "high";
       context.drawImage(img, 0, 0, canvas.width, canvas.height);
       // Prefer lossless output for line art when it costs about the same.
@@ -58,7 +59,7 @@ export async function compactImage(file) {
       if (blob.size <= maxBytes) return { blob, width: canvas.width, height: canvas.height };
       scale *= 0.8;
     }
-    throw new Error("Could not shrink this image to 256 KiB.");
+    throw new Error(t("Could not shrink this image to 256 KiB."));
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -122,7 +123,7 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     remove.type = "button";
     remove.className = "attachment-remove";
     remove.textContent = "×";
-    remove.setAttribute("aria-label", "Remove " + label);
+    remove.setAttribute("aria-label", t("Remove {label}", { label }));
     remove.onclick = () => { discard(id, item); edited(); update(); input.focus(); };
     tile.append(remove);
     Object.assign(item, { tile, remove });
@@ -136,11 +137,11 @@ export function attachmentDrafts({ input, session, update, edited, error, format
 
   function attachPaste({ text, lines, chars }) {
     if (items().length - imageCount() >= maxPastes) {
-      error("You can attach four text pastes. Remove one or move it into the text field first.");
+      error(t("You can attach four text pastes. Remove one or move it into the text field first."));
       return false;
     }
-    const info = lines.toLocaleString() + (lines === 1 ? " line" : " lines")
-      + " · " + chars.toLocaleString() + " characters";
+    const info = (lines === 1 ? t("{count} line", { count: lines.toLocaleString() }) : t("{count} lines", { count: lines.toLocaleString() }))
+      + " · " + t("{count} characters", { count: chars.toLocaleString() });
     const review = document.querySelector("#paste-card").content.firstElementChild.cloneNode(true);
     const excerpt = text.trim().slice(0, 160).replace(/\s+/g, " ");
     review.querySelector(".paste-excerpt").textContent = excerpt;
@@ -153,7 +154,7 @@ export function attachmentDrafts({ input, session, update, edited, error, format
       dialog.showModal();
       content.scrollTop = 0;
     };
-    append(item, "pasted text " + excerpt.slice(0, 40));
+    append(item, t("pasted text {excerpt}", { excerpt: excerpt.slice(0, 40) }));
     item.tile.prepend(review);
     return true;
   }
@@ -187,12 +188,12 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     const id = session();
     if (!id || input.disabled || input.readOnly) return;
     for (const file of files) {
-      if (imageCount() >= maxImages) { error("You can attach up to four images per message."); break; }
+      if (imageCount() >= maxImages) { error(t("You can attach up to four images per message.")); break; }
       const item = { kind: "image" };
-      append(item, file.name || "image");
+      append(item, file.name || t("image"));
       const list = items();
       const label = document.createElement("span");
-      label.textContent = "Preparing";
+      label.textContent = t("Preparing");
       const tile = item.tile;
       tile.prepend(label);
       // Decode one full-resolution source at a time on mobile.
@@ -204,7 +205,7 @@ export function attachmentDrafts({ input, session, update, edited, error, format
           item.blob = result.blob;
           item.url = URL.createObjectURL(item.blob);
           const preview = new Image();
-          preview.alt = file.name || "Attached image";
+          preview.alt = file.name || t("Attached image");
           preview.src = item.url;
           const review = document.createElement("button");
           review.type = "button";
@@ -213,7 +214,7 @@ export function attachmentDrafts({ input, session, update, edited, error, format
           label.textContent = formatBytes(item.blob.size);
           preview.dataset.size = label.textContent;
           review.title = result.width + " × " + result.height + " · " + label.textContent;
-          review.setAttribute("aria-label", "Preview " + preview.alt + ", " + review.title);
+          review.setAttribute("aria-label", t("Preview {name}, {details}", { name: preview.alt, details: review.title }));
           review.append(preview, label);
           tile.prepend(review);
         } catch (reason) {

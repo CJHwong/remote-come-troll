@@ -10,6 +10,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'bridge_seal.dart';
 import 'connection_recovery.dart';
 import 'console_state.dart';
+import 'l10n.dart';
 import 'notices.dart';
 import 'palette.dart';
 import 'probe.dart';
@@ -103,7 +104,7 @@ class _BrowserPageState extends State<BrowserPage> {
   Future<void> _authenticate(String token) async {
     final current = Uri.tryParse(await _controller.currentUrl() ?? '');
     if (current == null || !_trusted(current)) {
-      throw StateError('The console page is not loaded.');
+      throw StateError(L10n.t('The console page is not loaded.'));
     }
     await _controller.runJavaScript(
       'window.rcTrollAuthenticate(${jsonEncode(token)});',
@@ -162,7 +163,7 @@ class _BrowserPageState extends State<BrowserPage> {
             if (!mounted) return;
             setState(() {
               _loading = false;
-              _error = 'Could not load the page.';
+              _error = L10n.t('Could not load the page.');
             });
           },
           onNavigationRequest: (request) {
@@ -255,7 +256,7 @@ class _BrowserPageState extends State<BrowserPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Could not open the page.';
+        _error = L10n.t('Could not open the page.');
       });
     }
   }
@@ -313,9 +314,12 @@ class _BrowserPageState extends State<BrowserPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  'Connection',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+                Text(
+                  L10n.t('Connection'),
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 Row(
@@ -329,24 +333,33 @@ class _BrowserPageState extends State<BrowserPage> {
                       ),
                     ),
                     const SizedBox(width: 9),
-                    const Text('Connected', style: TextStyle(fontSize: 14)),
+                    Text(
+                      L10n.t('Connected'),
+                      style: const TextStyle(fontSize: 14),
+                    ),
                     const SizedBox(width: 8),
-                    const Text(
-                      'through the relay',
-                      style: TextStyle(fontSize: 12, color: ink2),
+                    Text(
+                      L10n.t('through the relay'),
+                      style: const TextStyle(fontSize: 12, color: ink2),
                     ),
                   ],
                 ),
                 const SizedBox(height: 12),
-                row(label: 'Reconnect', onTap: () => closeAnd('reconnect')),
-                row(label: 'Scan a new code', onTap: () => closeAnd('scan')),
+                row(
+                  label: L10n.t('Reconnect'),
+                  onTap: () => closeAnd('reconnect'),
+                ),
+                row(
+                  label: L10n.t('Scan a new code'),
+                  onTap: () => closeAnd('scan'),
+                ),
                 for (final target in widget.saved)
                   row(
-                    label: 'Switch to ${target.label}',
+                    label: L10n.t('Switch to {label}', {'label': target.label}),
                     onTap: () => closeAnd('switch:${target.endpoint}'),
                   ),
                 row(
-                  label: 'Copy pairing link',
+                  label: L10n.t('Copy pairing link'),
                   onTap: () async {
                     await Clipboard.setData(
                       ClipboardData(text: widget.pairingUri),
@@ -354,12 +367,12 @@ class _BrowserPageState extends State<BrowserPage> {
                     if (!page.mounted) return;
                     Navigator.of(sheet).pop();
                     ScaffoldMessenger.of(page).showSnackBar(
-                      const SnackBar(content: Text('Pairing link copied.')),
+                      SnackBar(content: Text(L10n.t('Pairing link copied.'))),
                     );
                   },
                 ),
                 row(
-                  label: 'Remove this computer',
+                  label: L10n.t('Remove this computer'),
                   color: Theme.of(page).colorScheme.error,
                   onTap: () => closeAnd('disconnect'),
                 ),
@@ -385,20 +398,22 @@ class _BrowserPageState extends State<BrowserPage> {
   Widget _blocked() {
     final (title, detail) = switch (_session.state) {
       ConsoleState.revoked => (
-        'This phone is no longer authorized.',
+        L10n.t('This phone is no longer authorized.'),
         refusalMessage(ConsoleState.revoked),
       ),
       ConsoleState.repairRequired => (
-        'Pair this phone again.',
-        'This phone has no working token for this computer. Scan a new pairing code.',
+        L10n.t('Pair this phone again.'),
+        L10n.t(
+          'This phone has no working token for this computer. Scan a new pairing code.',
+        ),
       ),
       ConsoleState.incompatibleVersion => (
-        'This app and the computer do not match.',
-        'Update the app or the computer so both use the same version.',
+        L10n.t('This app and the computer do not match.'),
+        L10n.t('Update the app or the computer so both use the same version.'),
       ),
       _ => (
-        'The console session ended.',
-        'Tap Reconnect to sign in again with this phone\'s token.',
+        L10n.t('The console session ended.'),
+        L10n.t("Tap Reconnect to sign in again with this phone's token."),
       ),
     };
     final theme = Theme.of(context);
@@ -417,31 +432,31 @@ class _BrowserPageState extends State<BrowserPage> {
           if (_session.state == ConsoleState.authExpired)
             FilledButton(
               onPressed: () => unawaited(_session.retry()),
-              child: const Text('Reconnect'),
+              child: Text(L10n.t('Reconnect')),
             )
           else
             FilledButton(
               onPressed: () => Navigator.of(context).pop('scan'),
-              child: const Text('Scan a new code'),
+              child: Text(L10n.t('Scan a new code')),
             ),
           if (_session.state == ConsoleState.authExpired)
             OutlinedButton(
               onPressed: () => Navigator.of(context).pop('scan'),
-              child: const Text('Scan a new code'),
+              child: Text(L10n.t('Scan a new code')),
             ),
           for (final target in widget.saved)
             OutlinedButton(
               onPressed: () =>
                   Navigator.of(context).pop('switch:${target.endpoint}'),
-              child: Text('Return to ${target.label}'),
+              child: Text(L10n.t('Return to {label}', {'label': target.label})),
             ),
           TextButton(
             onPressed: () => Navigator.of(context).pop('reconnect'),
-            child: const Text('Restart the connection'),
+            child: Text(L10n.t('Restart the connection')),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop('disconnect'),
-            child: const Text('Remove this computer'),
+            child: Text(L10n.t('Remove this computer')),
           ),
         ],
       ),
@@ -516,12 +531,12 @@ class _BrowserPageState extends State<BrowserPage> {
                           });
                           unawaited(_open());
                         },
-                        child: const Text('Try again'),
+                        child: Text(L10n.t('Try again')),
                       ),
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: _showConnection,
-                        child: const Text('Connection options'),
+                        child: Text(L10n.t('Connection options')),
                       ),
                     ],
                   ),
@@ -531,10 +546,10 @@ class _BrowserPageState extends State<BrowserPage> {
                 probe: () => readHealth(widget.port),
                 onHealth: _session.health,
                 restart: widget.restart,
-                reconnecting: 'Reconnecting',
-                offline: 'Connection unavailable',
-                retry: 'Try again',
-                leave: 'Show options',
+                reconnecting: L10n.t('Reconnecting'),
+                offline: L10n.t('Connection unavailable'),
+                retry: L10n.t('Try again'),
+                leave: L10n.t('Show options'),
                 onLeave: () => Navigator.of(context).pop('offline'),
               ),
             ],

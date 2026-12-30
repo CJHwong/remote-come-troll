@@ -57,6 +57,11 @@ lipo -create "${libraries[@]}" -output "$APP/Contents/Frameworks/libRcTrollWidge
 rm "${widgets[@]}" "${libraries[@]}"
 rmdir "$WORK"
 cp "$LOGOS"/*.svg "$APPEX/Contents/Resources/"
+mkdir -p "$APPEX/Contents/Resources/zh-TW.lproj"
+cp "$SRC/locales/zh-TW.lproj/Localizable.strings" "$APPEX/Contents/Resources/zh-TW.lproj/"
+cat > "$APPEX/Contents/Resources/zh-TW.lproj/InfoPlist.strings" <<'STRINGS'
+"CFBundleDisplayName" = "遠端來戳";
+STRINGS
 
 cat > "$APPEX/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -70,6 +75,8 @@ cat > "$APPEX/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>XPC!</string>
     <key>CFBundleVersion</key><string>$BUILD</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>zh-TW</string></array>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>RCTrollAppGroup</key><string>$GROUP</string>
     <key>NSExtension</key>

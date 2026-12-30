@@ -1,6 +1,7 @@
 // Preview and Raw in the file reader. Markdown and SVG are drawn by this page. An HTML
 // file is a page from somebody else, so it goes into a sealed frame: the server gives it
 // its own origin and rules, and its scripts stay off until the owner turns them on.
+import { t } from "./i18n.js";
 const KINDS = { md: "markdown", markdown: "markdown", html: "html", htm: "html", svg: "svg" };
 
 export const fileKind = (path) => KINDS[String(path || "").split(".").pop().toLowerCase()] || null;
@@ -36,7 +37,7 @@ export function fileView(api) {
   // and then the back button of a phone would not close the reader.
   function loadFrame() {
     const frame = document.createElement("iframe");
-    frame.title = "Page preview";
+    frame.title = t("Page preview");
     frame.setAttribute("sandbox", file.scripts ? "allow-scripts" : "");
     frame.referrerPolicy = "no-referrer";
     frame.src = api.pageUrl(file.path, file.scripts);
@@ -51,7 +52,7 @@ export function fileView(api) {
   async function loadPicture(place) {
     const opened = file;
     place.disabled = true;
-    place.textContent = `Loading ${place.dataset.alt}`;
+    place.textContent = t("Loading {alt}", { alt: place.dataset.alt });
     try {
       const url = await api.readPicture(place.dataset.path);
       if (opened !== file) return;
@@ -61,7 +62,7 @@ export function fileView(api) {
       place.replaceWith(image);
     } catch {
       place.disabled = false;
-      place.textContent = `Could not load ${place.dataset.alt}. Tap to try again.`;
+      place.textContent = t("Could not load {alt}. Tap to try again.", { alt: place.dataset.alt });
     }
   }
 

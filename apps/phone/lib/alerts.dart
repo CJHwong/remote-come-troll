@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'l10n.dart';
 
 /// What a session wants from a person. The computer decides it.
 enum Kind { needs, failed, finished, working, quiet }
@@ -139,12 +140,12 @@ class Alerts {
 
   String _call(SessionState session) => switch (session.kind) {
     Kind.needs => switch (session.detail) {
-      'permission' => 'Asks for permission',
-      'message' => 'A message from another agent waits for you',
-      _ => 'Has a question',
+      'permission' => L10n.t('Asks for permission'),
+      'message' => L10n.t('A message from another agent waits for you'),
+      _ => L10n.t('Has a question'),
     },
-    Kind.failed => 'Failed',
-    _ => 'Finished',
+    Kind.failed => L10n.t('Failed'),
+    _ => L10n.t('Finished'),
   };
 
   String _title(List<SessionState> sessions) {
@@ -152,19 +153,31 @@ class Alerts {
         sessions.where((session) => session.kind == kind).length;
     final needs = count(Kind.needs);
     final parts = [
-      if (needs > 0) needs == 1 ? '1 needs you' : '$needs need you',
-      if (count(Kind.failed) > 0) '${count(Kind.failed)} failed',
-      if (count(Kind.finished) > 0) '${count(Kind.finished)} finished',
-      if (count(Kind.working) > 0) '${count(Kind.working)} working',
+      if (needs > 0)
+        needs == 1
+            ? L10n.t('1 needs you')
+            : L10n.t('{count} need you', {'count': '$needs'}),
+      if (count(Kind.failed) > 0)
+        L10n.t('{count} failed', {'count': '${count(Kind.failed)}'}),
+      if (count(Kind.finished) > 0)
+        L10n.t('{count} finished', {'count': '${count(Kind.finished)}'}),
+      if (count(Kind.working) > 0)
+        L10n.t('{count} working', {'count': '${count(Kind.working)}'}),
     ];
-    return parts.isEmpty ? 'Nothing is running' : parts.join(', ');
+    return parts.isEmpty
+        ? L10n.t('Nothing is running')
+        : parts.join(L10n.language == 'zh-TW' ? '，' : ', ');
   }
 
   List<String> _lines(List<SessionState> sessions) {
     final shown = sessions.where((s) => s.kind != Kind.quiet).toList()
       ..sort((a, b) => a.kind.index.compareTo(b.kind.index));
     return [
-      for (final session in shown) '${session.title}: ${_state(session)}',
+      for (final session in shown)
+        L10n.t('{title}: {state}', {
+          'title': session.title,
+          'state': _state(session),
+        }),
     ];
   }
 
@@ -173,13 +186,15 @@ class Alerts {
   String _state(SessionState session) {
     final started = _started[session.key];
     return switch (session.kind) {
-      Kind.needs => 'needs you',
-      Kind.failed => 'failed',
-      Kind.finished => 'finished',
-      _ when started == null => 'working',
-      _ =>
-        'working since ${started.hour.toString().padLeft(2, '0')}:'
+      Kind.needs => L10n.t('needs you'),
+      Kind.failed => L10n.t('failed'),
+      Kind.finished => L10n.t('finished'),
+      _ when started == null => L10n.t('working'),
+      _ => L10n.t('working since {time}', {
+        'time':
+            '${started.hour.toString().padLeft(2, '0')}:'
             '${started.minute.toString().padLeft(2, '0')}',
+      }),
     };
   }
 }

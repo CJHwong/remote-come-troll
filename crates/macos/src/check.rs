@@ -39,7 +39,7 @@ fn check_icon(c: &Controller) {
         assert_eq!(button.imagePosition(), NSCellImagePosition::ImageLeading);
         assert_eq!(
             NSAccessibility::accessibilityLabel(&*button).as_deref(),
-            Some(&*NSString::from_str("Remote Come Troll"))
+            Some(&*NSString::from_str(crate::i18n::t("Remote Come Troll")))
         );
         let raster = image.TIFFRepresentation().expect("rendered status icon");
         assert!(raster.length() > 0 && !frames.contains(&raster));
@@ -138,25 +138,28 @@ fn check_server_ownership(options: MenuOptions) -> Result<(), String> {
     owner.start()?;
     owner.shutdown();
     assert_eq!(observer.status()?, Status::Off);
-    click_menu(Status::Off, "Start Server");
+    click_menu(Status::Off, crate::i18n::t("Start Server"));
     wait_server(&mut observer, Status::External)?;
-    click_menu(Status::Owned, "Stop Server");
+    click_menu(Status::Owned, crate::i18n::t("Stop Server"));
     wait_server(&mut observer, Status::Off)?;
     on_main(|c| {
         let external = c.build_menu(Status::External);
         let edit = external
-            .itemWithTitle(&NSString::from_str("Settings…"))
+            .itemWithTitle(&NSString::from_str(crate::i18n::t("Settings…")))
             .expect("config menu item");
         assert_eq!(edit.action(), Some(sel!(openSettings:)));
         assert!(external.indexOfItemWithTitle(&NSString::from_str("Open config file")) < 0);
         external.performActionForItemAtIndex(
-            external.indexOfItemWithTitle(&NSString::from_str("Settings…")),
+            external.indexOfItemWithTitle(&NSString::from_str(crate::i18n::t("Settings…"))),
         );
         preferences::check(c);
         c.check_policy_on_close();
-        assert!(external.indexOfItemWithTitle(&NSString::from_str("Open Web Console")) >= 0);
+        assert!(
+            external.indexOfItemWithTitle(&NSString::from_str(crate::i18n::t("Open Web Console")))
+                >= 0
+        );
         assert_eq!(
-            external.indexOfItemWithTitle(&NSString::from_str("Stop Server")),
+            external.indexOfItemWithTitle(&NSString::from_str(crate::i18n::t("Stop Server"))),
             -1
         );
     });

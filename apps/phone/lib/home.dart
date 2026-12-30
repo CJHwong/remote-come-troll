@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'browser_page.dart';
 import 'connections.dart';
+import 'l10n.dart';
 import 'console_state.dart';
 import 'notices.dart';
 import 'palette.dart';
@@ -91,10 +92,10 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _problem = 'Could not read the saved connections.';
+        _problem = L10n.t('Could not read the saved connections.');
         _detail = error is TransportError
             ? error.message
-            : 'Scan a pairing code to connect again.';
+            : L10n.t('Scan a pairing code to connect again.');
       });
       return;
     }
@@ -151,20 +152,20 @@ class _HomePageState extends State<HomePage> {
     if (pairing.code.isNotEmpty &&
         pairing.expires > 0 &&
         pairing.expires < DateTime.now().millisecondsSinceEpoch) {
-      throw const _Refused(
-        'This pairing code expired. Show a new code on the computer.',
+      throw _Refused(
+        L10n.t('This pairing code expired. Show a new code on the computer.'),
       );
     }
     final endpoint = await _pipe.endpointId(pairing.ticket);
     if (endpoint == null) {
-      throw const _Refused('This pairing link is not valid. Scan it again.');
+      throw _Refused(L10n.t('This pairing link is not valid. Scan it again.'));
     }
     // A new code asks for a new token. Otherwise use this computer's token.
     final stored = _connections.entries[endpoint]?.token;
     final token = pairing.code.isEmpty ? stored : null;
     if (token == null && pairing.code.isEmpty) {
-      throw const _Refused(
-        'This phone has no token for this computer. Scan a new code.',
+      throw _Refused(
+        L10n.t('This phone has no token for this computer. Scan a new code.'),
       );
     }
     await _pipe.start(
@@ -181,12 +182,12 @@ class _HomePageState extends State<HomePage> {
     if (!reachable) {
       final refused = refusalState(await _pipe.refusal());
       if (refused != null) throw _Refused(refusalMessage(refused));
-      throw StateError('The page did not answer.');
+      throw StateError(L10n.t('The page did not answer.'));
     }
     final issued = await _pipe.enrolledToken() ?? token;
     if (issued == null) {
-      throw const _Refused(
-        'The computer did not issue a device token. Scan a new code.',
+      throw _Refused(
+        L10n.t('The computer did not issue a device token. Scan a new code.'),
       );
     }
     // Write the new token down before anything can fail. The saved one stays
@@ -226,13 +227,13 @@ class _HomePageState extends State<HomePage> {
       final status = answer.status;
       if (status == 200) return (candidate, answer.host);
       if (status != 401 && status != 403) {
-        throw StateError('The computer did not confirm.');
+        throw StateError(L10n.t('The computer did not confirm.'));
       }
       if (candidate != tokens.last) await _store.dropStaged();
     }
     await _store.dropStaged();
-    throw const _Refused(
-      'The computer refused this phone. Scan a new code to pair again.',
+    throw _Refused(
+      L10n.t('The computer refused this phone. Scan a new code to pair again.'),
     );
   }
 
@@ -240,18 +241,18 @@ class _HomePageState extends State<HomePage> {
     final String problem;
     final String detail;
     if (error is _Refused) {
-      problem = 'Could not connect with this pairing.';
+      problem = L10n.t('Could not connect with this pairing.');
       detail = error.message;
     } else if (error is TransportError) {
       problem = error.message.contains('code -3')
-          ? 'The saved ticket is no longer valid.'
-          : 'Could not reach the computer.';
+          ? L10n.t('The saved ticket is no longer valid.')
+          : L10n.t('Could not reach the computer.');
       detail = error.message;
     } else {
-      problem = 'Could not reach the computer.';
+      problem = L10n.t('Could not reach the computer.');
       detail = error is StateError
           ? error.message
-          : 'The connection did not answer.';
+          : L10n.t('The connection did not answer.');
     }
     final kept = previous != null && previous.pairing.ticket != pairing.ticket
         ? previous
@@ -259,10 +260,15 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _connected = false;
       _fallback = kept;
-      _problem = kept == null ? problem : 'Could not pair with this computer.';
+      _problem = kept == null
+          ? problem
+          : L10n.t('Could not pair with this computer.');
       _detail = kept == null
           ? detail
-          : '$detail Your connection to ${kept.label} is unchanged.';
+          : L10n.t('{detail} Your connection to {label} is unchanged.', {
+              'detail': detail,
+              'label': kept.label,
+            });
     });
   }
 
@@ -321,7 +327,9 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _restart(String endpoint) async {
     final entry = _connections.entries[endpoint];
-    if (entry == null) throw StateError('This computer is no longer saved.');
+    if (entry == null) {
+      throw StateError(L10n.t('This computer is no longer saved.'));
+    }
     await _pipe.start(
       entry.pairing.ticket,
       entry.pairing.port,
@@ -341,8 +349,8 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     setState(() {
       _connected = false;
-      _problem = 'The connection ended.';
-      _detail = 'The computer stopped answering.';
+      _problem = L10n.t('The connection ended.');
+      _detail = L10n.t('The computer stopped answering.');
     });
   }
 
@@ -353,8 +361,8 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _busy = false;
       _connected = false;
-      _problem = 'Connection cancelled.';
-      _detail = 'No answer arrived from the computer.';
+      _problem = L10n.t('Connection cancelled.');
+      _detail = L10n.t('No answer arrived from the computer.');
     });
   }
 
@@ -378,7 +386,7 @@ class _HomePageState extends State<HomePage> {
     final raw = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Paste pairing link'),
+        title: Text(L10n.t('Paste pairing link')),
         content: TextField(
           autofocus: true,
           autocorrect: false,
@@ -392,7 +400,7 @@ class _HomePageState extends State<HomePage> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, value),
-            child: const Text('Use link'),
+            child: Text(L10n.t('Use link')),
           ),
         ],
       ),
@@ -406,8 +414,10 @@ class _HomePageState extends State<HomePage> {
     final pairing = Pairing.parse(raw);
     if (pairing == null) {
       setState(() {
-        _problem = 'Enter a valid pairing link for this app.';
-        _detail = 'Open Connect on the computer and scan its code again.';
+        _problem = L10n.t('Enter a valid pairing link for this app.');
+        _detail = L10n.t(
+          'Open Connect on the computer and scan its code again.',
+        );
         _connected = false;
         _busy = false;
       });
@@ -452,7 +462,7 @@ class _HomePageState extends State<HomePage> {
         Image.asset('assets/logo.png', width: 26, height: 26),
         const SizedBox(width: 10),
         Text(
-          'Remote Come Troll',
+          L10n.t('Remote Come Troll'),
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: ink,
             fontSize: 13,
@@ -496,7 +506,7 @@ class _HomePageState extends State<HomePage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      'Connect to your lair',
+                      L10n.t('Connect to your lair'),
                       style: theme.textTheme.headlineMedium,
                       textAlign: TextAlign.center,
                     ),
@@ -504,7 +514,9 @@ class _HomePageState extends State<HomePage> {
                     Text(
                       _problem.isNotEmpty
                           ? _problem
-                          : 'Scan the pairing code shown in the Connect panel on your computer.',
+                          : L10n.t(
+                              'Scan the pairing code shown in the Connect panel on your computer.',
+                            ),
                       style: theme.textTheme.bodyLarge?.copyWith(color: ink2),
                       textAlign: TextAlign.center,
                     ),
@@ -520,17 +532,19 @@ class _HomePageState extends State<HomePage> {
                     FilledButton.icon(
                       onPressed: _busy ? null : () => _scan(),
                       icon: const Icon(Icons.qr_code_2, size: 20),
-                      label: const Text('Scan the pairing code'),
+                      label: Text(L10n.t('Scan the pairing code')),
                     ),
                     const SizedBox(height: 10),
                     OutlinedButton(
                       onPressed: _busy ? null : _paste,
-                      child: const Text('Paste a pairing link'),
+                      child: Text(L10n.t('Paste a pairing link')),
                     ),
                     for (final saved in _connections.others())
                       TextButton(
                         onPressed: _busy ? null : () => _open(saved.endpoint),
-                        child: Text('Open ${saved.label}'),
+                        child: Text(
+                          L10n.t('Open {label}', {'label': saved.label}),
+                        ),
                       ),
                   ],
                 ),
@@ -584,16 +598,16 @@ class _HomePageState extends State<HomePage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'ON THE COMPUTER',
+            L10n.t('ON THE COMPUTER'),
             style: theme.textTheme.bodySmall?.copyWith(
               fontSize: 10,
               letterSpacing: 1.1,
               fontWeight: FontWeight.w600,
             ),
           ),
-          step('1', 'Open Connect in the menu bar.'),
-          step('2', 'Turn on remote access.'),
-          step('3', 'Scan the code with this phone.'),
+          step('1', L10n.t('Open Connect in the menu bar.')),
+          step('2', L10n.t('Turn on remote access.')),
+          step('3', L10n.t('Scan the code with this phone.')),
         ],
       ),
     );
@@ -612,15 +626,18 @@ class _HomePageState extends State<HomePage> {
               child: CircularProgressIndicator(strokeWidth: 2, color: green),
             ),
             const SizedBox(height: 24),
-            Text('Connecting to your lair', style: theme.textTheme.bodyLarge),
+            Text(
+              L10n.t('Connecting to your lair'),
+              style: theme.textTheme.bodyLarge,
+            ),
             const SizedBox(height: 8),
             Text(
-              'The first relay connection can take a few seconds.',
+              L10n.t('The first relay connection can take a few seconds.'),
               style: theme.textTheme.bodySmall,
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 16),
-            TextButton(onPressed: _cancel, child: const Text('Cancel')),
+            TextButton(onPressed: _cancel, child: Text(L10n.t('Cancel'))),
           ],
         ),
       ),
@@ -653,16 +670,16 @@ class _HomePageState extends State<HomePage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'CHECK',
+          L10n.t('CHECK'),
           style: theme.textTheme.bodySmall?.copyWith(
             fontSize: 10,
             letterSpacing: 1.1,
             fontWeight: FontWeight.w600,
           ),
         ),
-        check('The Mac is awake.'),
-        check('Remote access is on.'),
-        check('The phone has a network.'),
+        check(L10n.t('The Mac is awake.')),
+        check(L10n.t('Remote access is on.')),
+        check(L10n.t('The phone has a network.')),
       ],
     );
   }
@@ -679,29 +696,29 @@ class _HomePageState extends State<HomePage> {
       if (fallback != null)
         FilledButton(
           onPressed: _busy ? null : () => _open(fallback.endpoint),
-          child: Text('Return to ${fallback.label}'),
+          child: Text(L10n.t('Return to {label}', {'label': fallback.label})),
         )
       else
         FilledButton(
           onPressed: _busy || attempt == null
               ? null
               : () => _connect(attempt, open: true),
-          child: const Text('Retry'),
+          child: Text(L10n.t('Retry')),
         ),
       const SizedBox(height: 10),
       OutlinedButton(
         onPressed: _busy ? null : () => _scan(),
-        child: const Text('Scan a new code'),
+        child: Text(L10n.t('Scan a new code')),
       ),
       for (final saved in others)
         TextButton(
           onPressed: _busy ? null : () => _open(saved.endpoint),
-          child: Text('Switch to ${saved.label}'),
+          child: Text(L10n.t('Switch to {label}', {'label': saved.label})),
         ),
       if (failed != null)
         TextButton(
           onPressed: _busy ? null : () => _forget(failed.endpoint),
-          child: Text('Remove ${failed.label}'),
+          child: Text(L10n.t('Remove {label}', {'label': failed.label})),
         ),
     ];
   }
@@ -735,7 +752,7 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(height: 16),
                     Text(
                       _problem.isEmpty
-                          ? 'Could not reach the computer.'
+                          ? L10n.t('Could not reach the computer.')
                           : _problem,
                       style: theme.textTheme.headlineMedium?.copyWith(
                         fontSize: 26,
@@ -754,7 +771,7 @@ class _HomePageState extends State<HomePage> {
                       ),
                       child: Text(
                         _detail.isEmpty
-                            ? 'The saved ticket did not work.'
+                            ? L10n.t('The saved ticket did not work.')
                             : _detail,
                         style: theme.textTheme.bodySmall,
                       ),

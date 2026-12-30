@@ -2,6 +2,7 @@ use super::{
     Target, path_matches,
     run::{Runner, words},
 };
+use crate::i18n::tf;
 use std::{collections::HashMap, path::Path};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,7 +67,10 @@ pub(super) fn pick_labels(tabs: &[Tab]) -> Vec<String> {
             let index = indices.entry(key).or_insert(0);
             *index += 1;
             if counts[&key] > 1 {
-                format!("{} (split {})", tab.name, index)
+                tf(
+                    "{name} (split {index})",
+                    &[("name", &tab.name), ("index", &index.to_string())],
+                )
             } else {
                 tab.name.clone()
             }
@@ -149,7 +153,7 @@ pub(super) fn focus(runner: &Runner, tab: &Tab) -> Result<(), String> {
             &words(&["-e", script, &tab.window, &tab.tab, &tab.surface, &tab.tty]),
         )
         .map(|_| ())
-        .map_err(|e| format!("could not select the tab: {e}"))
+        .map_err(|e| tf("could not select the tab: {error}", &[("error", &e)]))
 }
 
 pub(super) fn new_tab(runner: &Runner, command: &str) -> Result<(), String> {
@@ -169,7 +173,7 @@ pub(super) fn new_tab(runner: &Runner, command: &str) -> Result<(), String> {
     runner
         .run("/usr/bin/osascript", &words(&["-e", script, command]))
         .map(|_| ())
-        .map_err(|e| format!("could not open a tab: {e}"))
+        .map_err(|e| tf("could not open a tab: {error}", &[("error", &e)]))
 }
 pub(super) fn activate(runner: &Runner, name: &str) {
     // name comes exclusively from the known terminal names in navigation::jump.

@@ -14,7 +14,10 @@ import { questionPanel } from "./question.js";
 import { heldPanel, LAST_STEP } from "./held.js";
 import { sessionName } from "./session-name.js";
 import { besideFile, fileView } from "./file-view.js";
-import { face, gamePad, peek } from "./troll.js";
+import { face, figure, gamePad, peek } from "./troll.js";
+import { currentLanguage, initLanguage, languagePreference, setLanguagePreference, t } from "./i18n.js";
+
+initLanguage();
 
 const DOT_LABEL = {
   working: "Working", attention: "Unread reply", ready: "Ready", failed: "Failed",
@@ -37,8 +40,8 @@ function needsTerminalInput(session) {
 }
 
 function stateLabel(session) {
-  if (needsTerminalInput(session)) return "Needs you";
-  return DOT_LABEL[dotState(session)];
+  if (needsTerminalInput(session)) return t("Needs you");
+  return t(DOT_LABEL[dotState(session)]);
 }
 
 const state = {
@@ -78,6 +81,7 @@ const ui = {
   connectTimer: null,
   revealed: false,
   sessionsSignature: "",
+  loaded: false,
   selectedThreadId: null,
   chatStructure: "",
   chatToolState: "",
@@ -178,18 +182,16 @@ function senderOf({ title, agent, host }) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-const OPEN_SENDER = "Open this session";
-
 function senderHtml(from) {
   const details = [
     agentKind(from.agent) ? "" : from.agent,
-    from.host === "Local" ? "" : `on ${from.host}`,
+    from.host === "Local" ? "" : t("on {host}", { host: from.host }),
     // These words stay on one line.
-    from.step > 1 ? `step\u00a0${from.step}\u00a0of\u00a0${LAST_STEP}` : "",
+    from.step > 1 ? t("step {step} of {last}", { step: from.step, last: LAST_STEP }) : "",
   ].filter(Boolean).join(", ");
-  const words = `<strong>${escapeHtml(from.title)}</strong><span>wrote this, not you${details ? ` (${escapeHtml(details)})` : ""}</span>`;
+  const words = `<strong>${escapeHtml(from.title)}</strong><span>${escapeHtml(t("wrote this, not you"))}${details ? ` (${escapeHtml(details)})` : ""}</span>`;
   const arrow = '<svg class="chev" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l6 5-6 5"/></svg>';
-  const link = senderOf(from) ? `title="${OPEN_SENDER}"` : "disabled";
+  const link = senderOf(from) ? `title="${escapeHtml(t("Open this session"))}"` : "disabled";
   return `<button type="button" class="sender" ${link}>${agentMark(from.agent)}<span class="sender-words">${words}</span>${arrow}</button>`;
 }
 
@@ -204,7 +206,7 @@ function sessionBehind(sender) {
 function linkSenders() {
   for (const sender of chatInner.querySelectorAll(".sender")) {
     sender.disabled = !sessionBehind(sender);
-    sender.title = sender.disabled ? "" : OPEN_SENDER;
+    sender.title = sender.disabled ? "" : t("Open this session");
   }
 }
 
@@ -244,7 +246,7 @@ function userTextHtml(text, imageCount) {
       if (!token || /^\s+$/.test(token)) return escapeHtml(token);
       const number = imageCount && Number(/^\[Image #(\d+)\]$/.exec(token)?.[1]);
       if (number > 0 && number <= imageCount) {
-        return `<button type="button" class="image-ref" data-index="${number - 1}" aria-label="View image ${number}" aria-haspopup="dialog">Image ${number}</button>`;
+        return `<button type="button" class="image-ref" data-index="${number - 1}" aria-label="${escapeHtml(t("View image {number}", { number }))}" aria-haspopup="dialog">${escapeHtml(t("Image {number}", { number }))}</button>`;
       }
       const match = PATH_EDGE.exec(token);
       if (!match) return escapeHtml(token);
@@ -290,7 +292,7 @@ function shellCommand(text) {
 }
 
 function runCommandButton(code) {
-  return `<button type="button" class="run-command" data-command="${escapeHtml(code)}" aria-label="Run command: ${escapeHtml(code.replace(/^!\s+/, ""))}"><span class="run-icon" aria-hidden="true">▶</span><code>${escapeHtml(code)}</code></button>`;
+  return `<button type="button" class="run-command" data-command="${escapeHtml(code)}" aria-label="${escapeHtml(t("Run command: {command}", { command: code.replace(/^!\s+/, "") }))}"><span class="run-icon" aria-hidden="true">▶</span><code>${escapeHtml(code)}</code></button>`;
 }
 
 function inlineMarkdown(text, inLabel = false, runCommands = false) {
@@ -449,7 +451,7 @@ const FENCE = /```([A-Za-z0-9_+-]*)(?:(?:[ \t][^\n`]*)?\n)?([\s\S]*?)```/g;
 
 function codeBlockHtml(language, source) {
   const attr = language ? ` data-lang="${escapeHtml(language)}"` : "";
-  return `<div class="code-block"${attr}><div class="code-head"><span class="code-lang">${escapeHtml(language || "text")}</span><button type="button" class="code-copy">Copy</button></div><pre><code>${escapeHtml(source)}</code></pre></div>`;
+  return `<div class="code-block"${attr}><div class="code-head"><span class="code-lang">${escapeHtml(language || "text")}</span><button type="button" class="code-copy">${escapeHtml(t("Copy"))}</button></div><pre><code>${escapeHtml(source)}</code></pre></div>`;
 }
 
 function richTextHtml(text, runCommands = false) {
@@ -500,10 +502,10 @@ const projectName = (cwd) => {
 function relativeTime(ms) {
   if (!ms) return "";
   const seconds = Math.max(0, (Date.now() - ms) / 1000);
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
-  if (seconds < 86400) return `${Math.round(seconds / 3600)}h`;
-  return `${Math.round(seconds / 86400)}d`;
+  if (seconds < 60) return t("{seconds}s", { seconds: Math.round(seconds) });
+  if (seconds < 3600) return t("{minutes}m", { minutes: Math.round(seconds / 60) });
+  if (seconds < 86400) return t("{hours}h", { hours: Math.round(seconds / 3600) });
+  return t("{days}d", { days: Math.round(seconds / 86400) });
 }
 
 function formatBytes(value) {
@@ -521,9 +523,9 @@ function clock(iso) {
 }
 
 function toolState(status) {
-  if (status === "error") return "Failed";
-  if (status === "running") return "Running";
-  if (status === "stopped") return "Stopped";
+  if (status === "error") return t("Failed");
+  if (status === "running") return t("Running");
+  if (status === "stopped") return t("Stopped");
   return "";
 }
 
@@ -638,6 +640,7 @@ const filePanel = $("#file-panel");
 const fileBackdrop = $("#file-backdrop");
 const fileClose = $("#file-close");
 const fileMaxBtn = $("#file-max");
+const fileSplitBtn = $("#file-split");
 const filesDialog = $("#files-dialog");
 const filesList = $("#files-list");
 const tasksDialog = $("#tasks-dialog");
@@ -699,13 +702,13 @@ function renderTeammate(notice) {
   const summary = notice.summary
     ? `<p class="teammate-summary">${escapeHtml(notice.summary)}</p>`
     : "";
-  return `<details class="teammate" data-key="teammate-${escapeHtml(notice.key)}"><summary><span class="teammate-mark" aria-hidden="true">T</span><span class="teammate-from">${escapeHtml(notice.from || notice.id || "Teammate")}</span><span class="teammate-type">${escapeHtml(type)}</span></summary>${summary}<pre class="teammate-body">${escapeHtml(notice.result)}</pre></details>`;
+  return `<details class="teammate" data-key="teammate-${escapeHtml(notice.key)}"><summary><span class="teammate-mark" aria-hidden="true">T</span><span class="teammate-from">${escapeHtml(notice.from || notice.id || t("Teammate"))}</span><span class="teammate-type">${escapeHtml(type)}</span></summary>${summary}<pre class="teammate-body">${escapeHtml(notice.result)}</pre></details>`;
 }
 
 function renderTeammates(notices) {
   if (!notices.length) return "";
   const count = notices.length;
-  return `<details class="teammates" data-key="teammates-${escapeHtml(notices[0].key)}"><summary><span class="teammate-mark" aria-hidden="true">T</span>${count} teammate message${count === 1 ? "" : "s"}</summary><div class="teammate-list">${notices.map(renderTeammate).join("")}</div></details>`;
+  return `<details class="teammates" data-key="teammates-${escapeHtml(notices[0].key)}"><summary><span class="teammate-mark" aria-hidden="true">T</span>${escapeHtml(t(count === 1 ? "{count} teammate message" : "{count} teammate messages", { count }))}</summary><div class="teammate-list">${notices.map(renderTeammate).join("")}</div></details>`;
 }
 
 function buildTurns(messages) {
@@ -752,14 +755,14 @@ function toolActivity(tools) {
     counts.set(kind, (counts.get(kind) || 0) + 1);
   }
   const formats = {
-    shell: (count) => `${count} shell command${count === 1 ? "" : "s"}`,
-    search: (count) => `${count} search${count === 1 ? "" : "es"}`,
-    read: (count) => `${count} file read${count === 1 ? "" : "s"}`,
-    edit: (count) => `${count} file edit${count === 1 ? "" : "s"}`,
-    web: (count) => `${count} web lookup${count === 1 ? "" : "s"}`,
-    agent: (count) => `${count} subagent${count === 1 ? "" : "s"}`,
-    schedule: (count) => `${count} schedule${count === 1 ? "" : "s"}`,
-    task: (count) => `${count} task${count === 1 ? "" : "s"}`,
+    shell: (count) => t(count === 1 ? "{count} shell command" : "{count} shell commands", { count }),
+    search: (count) => t(count === 1 ? "{count} search" : "{count} searches", { count }),
+    read: (count) => t(count === 1 ? "{count} file read" : "{count} file reads", { count }),
+    edit: (count) => t(count === 1 ? "{count} file edit" : "{count} file edits", { count }),
+    web: (count) => t(count === 1 ? "{count} web lookup" : "{count} web lookups", { count }),
+    agent: (count) => t(count === 1 ? "{count} subagent" : "{count} subagents", { count }),
+    schedule: (count) => t(count === 1 ? "{count} schedule" : "{count} schedules", { count }),
+    task: (count) => t(count === 1 ? "{count} task" : "{count} tasks", { count }),
   };
   const parts = [];
   for (const [kind, format] of Object.entries(formats)) {
@@ -769,10 +772,11 @@ function toolActivity(tools) {
     counts.delete(kind);
   }
   const other = [...counts.values()].reduce((total, count) => total + count, 0);
-  if (other) parts.push(`${other} other tool${other === 1 ? "" : "s"}`);
+  if (other) parts.push(t(other === 1 ? "{count} other tool" : "{count} other tools", { count: other }));
+  const separator = currentLanguage() === "zh-TW" ? "、" : ", ";
   return parts.length
-    ? parts.join(", ")
-    : `${tools.length} tool call${tools.length === 1 ? "" : "s"}`;
+    ? parts.join(separator)
+    : t(tools.length === 1 ? "{count} tool call" : "{count} tool calls", { count: tools.length });
 }
 
 function toolDisclosure(tools) {
@@ -782,7 +786,8 @@ function toolDisclosure(tools) {
       const label = toolState(tool.status);
       const stateHtml = label ? `<span class="tool-state ${tool.status}">${label}</span>` : "";
       const output = tool.output ? `<pre class="tool-output">${escapeHtml(tool.output)}</pre>` : "";
-      return `<div class="tool-row" data-seq="${message.seq}"><span class="tool-name" title="${escapeHtml(tool.name || "tool")}">${escapeHtml(tool.label || tool.name || "tool")}</span><span class="tool-sum">${escapeHtml(tool.summary || "")}</span>${stateHtml}</div>${output}`;
+      const toolName = tool.label || tool.name || t("tool");
+      return `<div class="tool-row" data-seq="${message.seq}"><span class="tool-name" title="${escapeHtml(tool.name || t("tool"))}">${escapeHtml(toolName)}</span><span class="tool-sum">${escapeHtml(tool.summary || "")}</span>${stateHtml}</div>${output}`;
     })
     .join("");
   return `<details class="tools" data-key="tools-${escapeHtml(String(tools[0].seq))}"><summary><svg class="chev" viewBox="0 0 20 20"><path d="M7 5l6 5-6 5"/></svg>${escapeHtml(toolActivity(tools))}</summary><div class="tool-list">${rows}</div></details>`;
@@ -811,8 +816,9 @@ function userBubbleText(message, expanded) {
 function userImagesHtml(images) {
   if (!images.length) return "";
   const previews = images.map((src, index) =>
-    `<button type="button" class="image-preview" aria-label="View image ${index + 1} of ${images.length}" aria-haspopup="dialog"><img src="${escapeHtml(src)}" alt="Image ${index + 1}" loading="lazy" decoding="async"></button>`);
-  return `<div class="user-images" role="group" aria-label="${images.length === 1 ? "1 image" : images.length + " images"}">${previews.join("")}</div>`;
+    `<button type="button" class="image-preview" aria-label="${escapeHtml(t("View image {index} of {total}", { index: index + 1, total: images.length }))}" aria-haspopup="dialog"><img src="${escapeHtml(src)}" alt="${escapeHtml(t("Image {index}", { index: index + 1 }))}" loading="lazy" decoding="async"></button>`);
+  const groupLabel = t(images.length === 1 ? "{count} image" : "{count} images", { count: images.length });
+  return `<div class="user-images" role="group" aria-label="${escapeHtml(groupLabel)}">${previews.join("")}</div>`;
 }
 
 function shellMessageHtml(message) {
@@ -829,7 +835,7 @@ function userBubbleHtml(message) {
   const { view, images, long } = userBubbleText(message, expandedHint);
   const expanded = long && expandedHint;
   const more = long
-    ? `<button type="button" class="user-more" aria-expanded="${expanded}">${expanded ? "Show less" : "Show more"}</button>`
+    ? `<button type="button" class="user-more" aria-expanded="${expanded}">${escapeHtml(expanded ? t("Show less") : t("Show more"))}</button>`
     : "";
   const sender = message.from ? senderHtml(message.from) : "";
   const bubble = view || sender
@@ -904,7 +910,7 @@ function turnMarker(index) {
 
 function waitingTurnHtml(entry) {
   const bubble = entry.shown ? `<div class="bubble">${escapeHtml(entry.shown)}</div>` : "";
-  const edit = ["failed", "unsure"].includes(entry.state) ? '<button class="plain" type="button" data-edit>Edit</button>' : "";
+  const edit = ["failed", "unsure"].includes(entry.state) ? `<button class="plain" type="button" data-edit>${escapeHtml(t("Edit"))}</button>` : "";
   return `<article class="turn user pending ${entry.state}" data-seq="pending" data-id="${entry.id}">${userImagesHtml(entry.images)}${bubble}<p class="delivery" role="status">${escapeHtml(outbox.noteOf(entry))}${edit}</p></article>`;
 }
 
@@ -1074,7 +1080,7 @@ function syncPendingTurn(session) {
 /** The shape of a conversation, while the first messages of a session are on their way. */
 function showSkeleton() {
   if (ui.renderedSessionKey === null && chatInner.firstElementChild?.className === "skeleton") return;
-  chatInner.innerHTML = '<div class="skeleton" aria-label="Loading the conversation"><i></i><i></i><i></i><i></i></div>';
+  chatInner.innerHTML = `<div class="skeleton" aria-label="${escapeHtml(t("Loading the conversation"))}"><i></i><i></i><i></i><i></i></div>`;
   ui.chatStructure = "";
   ui.chatToolState = "";
   ui.renderedSessionKey = null;
@@ -1088,7 +1094,7 @@ function renderChat() {
   const session = state.selected;
   if (!session) {
     chatInner.innerHTML =
-      '<div class="welcome"><h2>Choose a session</h2><p>Start Claude Code, Codex or Pi in tmux on this computer or an SSH machine.</p><button class="btn welcome-sessions" type="button">Open sessions</button></div>';
+      `<div class="welcome"><h2>${escapeHtml(t("Choose a session"))}</h2><p>${escapeHtml(t("Start Claude Code, Codex or Pi in tmux on this computer or an SSH machine."))}</p><button class="btn welcome-sessions" type="button">${escapeHtml(t("Open sessions"))}</button></div>`;
     chatInner.firstElementChild.prepend(face("asleep"));
     ui.chatStructure = "";
     ui.chatToolState = "";
@@ -1173,9 +1179,9 @@ function renderChat() {
   let html = turns.map((turn, index) => turnMarker(index) + renderTurn(turn, runtime)).join("");
   html += waitingTurnsHtml();
   if (!html && hostOffline(session)) {
-    html = `<div class="welcome"><h2>${escapeHtml(session.host)} is offline</h2><p>No messages are cached for this session. They’ll load when the machine reconnects.</p></div>`;
+    html = `<div class="welcome"><h2>${escapeHtml(t("{host} is offline", { host: session.host }))}</h2><p>${escapeHtml(t("No messages are cached for this session. They’ll load when the machine reconnects."))}</p></div>`;
   }
-  chatInner.innerHTML = html || `<div class="welcome"><h2>No messages yet</h2><p>Write to the agent below. Its reply will appear here.</p></div>`;
+  chatInner.innerHTML = html || `<div class="welcome"><h2>${escapeHtml(t("No messages yet"))}</h2><p>${escapeHtml(t("Write to the agent below. Its reply will appear here."))}</p></div>`;
   chatInner.querySelector(".welcome")?.prepend(face(hostOffline(session) ? "stuck" : "awake"));
   highlightCodeBlocks();
   syncMessageRail();
@@ -1270,10 +1276,12 @@ function updateJumpUser() {
   jumpUserBtn.hidden = false;
   const node = turn.querySelector(".user-text") || turn.querySelector(".bubble");
   const text = (node?.textContent || "").replace(/\s+/g, " ").trim();
-  jumpUserText.textContent = text || turn.querySelector(".user-images")?.ariaLabel || "Your message";
+  jumpUserText.textContent = text || turn.querySelector(".user-images")?.ariaLabel || t("Your message");
   const sender = turn.querySelector(".sender strong")?.textContent;
-  $(".jump-user-label").textContent = sender || "You";
-  jumpUserBtn.title = jumpUserBtn.ariaLabel = `Jump to ${sender ? `the message from ${sender}` : "your message"}`;
+  $(".jump-user-label").textContent = sender || t("You");
+  jumpUserBtn.title = jumpUserBtn.ariaLabel = sender
+    ? t("Jump to the message from {sender}", { sender })
+    : t("Jump to your message");
 }
 
 function jumpToUserTurn() {
@@ -1385,7 +1393,7 @@ function renderMessageRail(turns) {
       (isUser
         ? turn.querySelector(".user-text")?.textContent || turn.querySelector(".user-images")?.ariaLabel
         : turn.querySelector(".prose")?.textContent) ||
-      (isUser ? "Your message" : "Agent message");
+      (isUser ? t("Your message") : t("Agent message"));
     tick.title = label.replace(/\s+/g, " ").trim().slice(0, 120);
     msgRail.append(tick);
     ui.railTicks.push(tick);
@@ -1461,29 +1469,35 @@ function hostOffline(session) {
   return Boolean(session && groupOf(session) !== "Local" && Object.hasOwn(state.remoteErrors, session.host));
 }
 
-function offlineGroup(host, cached, expanded) {
+function offlineGroup(host, cached, expanded, withCave = false) {
   const notice = el("details", "host-offline");
   notice.dataset.host = host;
   notice.open = expanded;
   const heading = el("summary");
-  heading.append(el("strong", "", host), el("span", "offline-badge", "Offline"));
-  heading.title = "Show connection details";
+  if (withCave) {
+    const art = el("span", "offline-cave");
+    art.setAttribute("aria-hidden", "true");
+    art.append(caveScene("asleep"));
+    heading.append(art);
+  }
+  heading.append(el("strong", "", host), el("span", "offline-badge", t("Offline")));
+  heading.title = t("Show connection details");
   const status = el("span", "offline-description", cached
-    ? "Showing saved sessions while it reconnects."
-    : "Can’t reach this machine. Retrying automatically.");
+    ? t("Showing saved sessions while it reconnects.")
+    : t("Can’t reach this machine. Retrying automatically."));
   heading.append(status);
   const error = String(state.remoteErrors[host]);
-  let reason = "Check that the machine is awake and reachable over SSH.";
+  let reason = t("Check that the machine is awake and reachable over SSH.");
   if (/timed out|timeout/i.test(error)) {
-    reason = "SSH timed out. Check that the machine is awake and connected to the network.";
+    reason = t("SSH timed out. Check that the machine is awake and connected to the network.");
   } else if (/permission denied|authentication failed/i.test(error)) {
-    reason = "SSH access was denied. Check the account and key for this machine.";
+    reason = t("SSH access was denied. Check the account and key for this machine.");
   } else if (/resolve hostname|name or service not known/i.test(error)) {
-    reason = "The host name couldn’t be found. Check the SSH alias and network.";
+    reason = t("The host name couldn’t be found. Check the SSH alias and network.");
   } else if (/host key verification failed|host identification has changed/i.test(error)) {
-    reason = "SSH couldn’t verify the machine’s identity. Confirm its host key before reconnecting.";
+    reason = t("SSH couldn’t verify the machine’s identity. Confirm its host key before reconnecting.");
   } else if (/connection refused/i.test(error)) {
-    reason = "The machine refused the connection. Check that SSH is running.";
+    reason = t("The machine refused the connection. Check that SSH is running.");
   }
   notice.append(heading, el("p", "", reason));
   return notice;
@@ -1556,7 +1570,7 @@ const asksYou = (session) => needsTerminalInput(session) && !hostOffline(session
 const waitsForYou = (session) => asksYou(session) || Boolean(session.held);
 const placeOf = (session) => projectName(session.cwd) || session.profile || "session";
 
-const taskWords = (count) => `${count} ${count === 1 ? "task" : "tasks"} running`;
+const taskWords = (count) => t(count === 1 ? "{count} task running" : "{count} tasks running", { count });
 /** The agent reports its tasks at the end of a turn, so the number is only true between turns. */
 const idleTasks = (session) => (dotState(session) === "working" || hostOffline(session) ? 0 : session?.tasks || 0);
 
@@ -1567,8 +1581,9 @@ function threadLine(session, offline) {
   const tasks = idleTasks(session);
   const signs = [plain ? "" : stateLabel(session), tasks ? taskWords(tasks) : ""].filter(Boolean);
   if (!signs.length) return place;
-  const where = groupOf(session) === "Local" || !asksYou(session) ? place : `${place}, on ${session.host}`;
-  return `${signs.join(", ")} in ${where}`;
+  const where = groupOf(session) === "Local" || !asksYou(session) ? place : t("{place}, on {host}", { place, host: session.host });
+  const separator = currentLanguage() === "zh-TW" ? "，" : ", ";
+  return t("{signs} in {where}", { signs: signs.join(separator), where });
 }
 
 function threadMark(session, offline) {
@@ -1576,15 +1591,17 @@ function threadMark(session, offline) {
   mark.setAttribute("aria-hidden", "true");
   mark.innerHTML = agentIcon(session.runtime);
   const dot = el("span", `dot ${offline ? "unknown" : dotState(session)}`);
-  if (asksYou(session)) dot.title = "Open the question or terminal";
-  else if (dot.classList.contains("attention")) dot.title = "Clear the unread status";
+  if (asksYou(session)) dot.title = t("Open the question or terminal");
+  else if (dot.classList.contains("attention")) dot.title = t("Clear the unread status");
   if (!offline && idleTasks(session)) mark.append(el("i", "task-ring"));
   mark.append(dot);
   return { mark, dot };
 }
 
 const HELD_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14v9.5H3zM3.5 6l6.5 5 6.5-5"/></svg>';
-const heldWords = (count) => `${count} ${count === 1 ? "message" : "messages"} from another agent ${count === 1 ? "waits" : "wait"} for you`;
+const heldWords = (count) => t(count === 1
+  ? "{count} message from another agent waits for you"
+  : "{count} messages from another agent wait for you", { count });
 
 function heldMark(count) {
   const mark = el("span", "thread-held", count > 1 ? String(count) : "");
@@ -1598,9 +1615,9 @@ function threadRow(session, offline) {
   button.type = "button";
   button.dataset.session = session.id;
   button.dataset.host = session.host || "";
-  const title = session.title || "(untitled)";
+  const title = session.title || t("(untitled)");
   const tasks = idleTasks(session);
-  const description = [offline ? "Saved session. Machine offline" : stateLabel(session), tasks && taskWords(tasks), session.held && heldWords(session.held.length)]
+  const description = [offline ? t("Saved session. Machine offline") : stateLabel(session), tasks && taskWords(tasks), session.held && heldWords(session.held.length)]
     .filter(Boolean).join(". ");
   button.classList.toggle("cached", offline);
   button.classList.toggle("asks", asksYou(session));
@@ -1625,18 +1642,69 @@ function threadRow(session, offline) {
 
 function loadingRow() {
   const row = el("div", "thread-loading");
-  row.append(el("span", "spinner"), el("span", "", "Loading sessions"));
+  row.append(el("span", "spinner"), el("span", "", t("Loading sessions")));
   return row;
 }
 
-function machineGroup(group, sessions, expanded) {
+const CAVE_ART = `
+  <svg class="cave-back" viewBox="0 0 160 112" aria-hidden="true">
+    <path fill="#4E6D48" stroke="#101D16" stroke-width="4" stroke-linejoin="round" d="M8 106C10 88 20 72 34 60C34 46 44 34 58 26C64 16 76 8 88 8C102 8 114 16 122 28C138 36 148 50 150 64C156 76 158 92 156 106Z"/>
+    <path fill="#829C5C" d="M36 60C38 48 48 38 62 31C68 22 78 15 88 15C100 15 110 21 117 31C132 39 141 51 144 64C132 54 114 48 96 48C74 48 52 53 36 60Z"/>
+    <path fill="#A3BA73" d="M58 26C64 16 76 8 88 8C102 8 114 16 122 28C110 21 101 18 90 18C78 18 67 21 58 26Z"/>
+    <path fill="#19271A" stroke="#101D16" stroke-width="4" stroke-linejoin="round" d="M48 106C46 88 50 74 60 64C68 56 78 51 88 51C100 51 112 56 120 65C129 75 132 89 130 106Z"/>
+    <path fill="#4E6D48" d="M36 74L44 70L49 78L42 82Z"/>
+    <path fill="#A3BA73" d="M126 76L135 72L138 80L130 84Z"/>
+    <path fill="#829C5C" d="M28 90L36 86L40 94L31 97Z"/>
+  </svg>
+  <div class="connecting-troll-clip"></div>
+  <svg class="cave-front" viewBox="0 0 160 112" aria-hidden="true">
+    <path fill="#19271A" stroke="#101D16" stroke-width="4" stroke-linejoin="round" d="M22 106C38 96 54 96 68 101C80 105 96 105 108 100C122 95 136 96 150 106Z"/>
+    <path fill="#829C5C" d="M32 103C44 99 54 100 64 103C52 104 42 105 32 103Z"/>
+    <path fill="#4E6D48" stroke="#101D16" stroke-width="3" stroke-linejoin="round" d="M118 103L126 99L133 104L130 108L121 108Z"/>
+  </svg>`;
+
+function caveScene(mood) {
+  const cave = el("div", "connecting-cave");
+  cave.innerHTML = CAVE_ART;
+  cave.querySelector(".connecting-troll-clip").append(figure(mood));
+  return cave;
+}
+
+/** The first connection has no session list yet. The troll peeks out of his cave while the state arrives. */
+function connectingList() {
+  const box = el("div", "threads-connecting");
+  box.setAttribute("role", "status");
+  box.setAttribute("aria-live", "polite");
+  const art = el("div", "connecting-art");
+  art.setAttribute("aria-hidden", "true");
+  art.append(caveScene("awake"));
+  const title = el("p", "connecting-title");
+  const dots = el("span", "connecting-dots");
+  dots.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 3; i += 1) dots.append(el("i"));
+  title.append(document.createTextNode(t("Connecting to sessions")), dots);
+  const rows = el("div", "connecting-rows");
+  rows.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 3; i += 1) {
+    const row = el("div", "connecting-row");
+    const lines = el("span", "connecting-lines");
+    lines.append(el("i"), el("i"));
+    row.append(el("span", "connecting-mark"), lines);
+    rows.append(row);
+  }
+  box.append(art, title, rows);
+  return box;
+}
+
+function machineGroup(group, sessions, expanded, withCave = false) {
   const rows = sessions.filter((session) => groupOf(session) === group);
   if (Object.hasOwn(state.remoteErrors, group) && group !== "Local") {
-    return [offlineGroup(group, rows.length, expanded.has(group)), ...rows.map((session) => threadRow(session, true))];
+    return [offlineGroup(group, rows.length, expanded.has(group), withCave), ...rows.map((session) => threadRow(session, true))];
   }
   const loading = group !== "Local" && (state.remoteLoading || []).includes(group);
-  if (rows.length) return [el("div", "group-label", group), ...rows.map((session) => threadRow(session, false))];
-  return loading ? [el("div", "group-label", group), loadingRow()] : [];
+  const label = group === "Local" ? t("Local") : group;
+  if (rows.length) return [el("div", "group-label", label), ...rows.map((session) => threadRow(session, false))];
+  return loading ? [el("div", "group-label", label), loadingRow()] : [];
 }
 
 let glideKey = "";
@@ -1680,6 +1748,7 @@ function renderPorch() {
 function renderThreads() {
   $("#menu-btn").classList.toggle("waiting", state.sessions.some((session) => waitsForYou(session) && !sameSelection(session)));
   const signature = JSON.stringify([
+    ui.loaded,
     state.remoteErrors,
     state.remoteLoading,
     state.sessions.map((session) => [
@@ -1713,11 +1782,14 @@ function renderThreads() {
   ];
   const remote = [...new Set(hosts)].filter((host) => host !== "Local").sort((a, b) => a.localeCompare(b));
   const expanded = new Set(Array.from(threadsEl.querySelectorAll(".host-offline[open]"), (item) => item.dataset.host));
+  // One cave for the whole list, on the first offline machine, even when several are offline.
+  const caveHost = remote.find((host) => Object.hasOwn(state.remoteErrors, host));
   const rows = [
     ...asking.map((session) => threadRow(session, false)),
-    ...["Local", ...remote].flatMap((group) => machineGroup(group, rest, expanded)),
+    ...["Local", ...remote].flatMap((group) => machineGroup(group, rest, expanded, group === caveHost)),
   ];
-  threadsEl.replaceChildren(...(rows.length ? rows : [el("p", "threads-empty", "No tmux sessions.")]));
+  const shown = !ui.loaded ? [connectingList()] : rows.length ? rows : [el("p", "threads-empty", t("No tmux sessions."))];
+  threadsEl.replaceChildren(...shown);
   placeFocusGlide();
   followFocusedRow();
   updateThreadScroll();
@@ -1738,7 +1810,7 @@ function renderTaskLine(session) {
   const running = messagesReady(session.id) ? ui.messages.filter((message) => isRunningTask(message) && message.tool.kind === "shell") : [];
   const started = count === 1 && running.length === 1 ? relativeTime(Date.parse(running[0].ts)) : "";
   taskLine.querySelector("b").textContent = taskWords(count);
-  taskLine.querySelector("span").textContent = started ? ` for ${started}` : "";
+  taskLine.querySelector("span").textContent = started ? t(" for {time}", { time: started }) : "";
 }
 
 function renderHeader() {
@@ -1761,8 +1833,8 @@ function renderHeader() {
   headMark.hidden = !session;
   names.sync(session);
   if (!session) {
-    titleEl.textContent = "No session selected";
-    metaEl.textContent = "Claude Code, Codex and Pi sessions in tmux appear here.";
+    titleEl.textContent = t("No session selected");
+    metaEl.textContent = t("Claude Code, Codex and Pi sessions in tmux appear here.");
     hostEl.hidden = true;
     statusEl.className = "status-pill";
     statusEl.textContent = "";
@@ -1772,12 +1844,13 @@ function renderHeader() {
     return;
   }
 
-  titleEl.textContent = session.title || "(untitled)";
+  titleEl.textContent = session.title || t("(untitled)");
   const runtime = session.runtime;
   const place = placeOf(session);
-  const profile = session.profile && session.profile !== place ? `, ${session.profile}` : "";
-  const machine = groupOf(session) === "Local" ? "" : `, on ${session.host}`;
-  metaEl.textContent = `${agentName(runtime)} in ${place}${profile}${machine}`;
+  const sep = currentLanguage() === "zh-TW" ? "，" : ", ";
+  const profile = session.profile && session.profile !== place ? `${sep}${session.profile}` : "";
+  const machine = groupOf(session) === "Local" ? "" : `${sep}${session.host}`;
+  metaEl.textContent = t("{agent} in {place}{profile}{machine}", { agent: agentName(runtime), place, profile, machine });
   headMark.className = agentClass(runtime);
   if (headMark.dataset.runtime !== runtime) headMark.innerHTML = agentIcon(runtime);
   headMark.dataset.runtime = runtime;
@@ -1787,10 +1860,10 @@ function renderHeader() {
   statusEl.className = showStatus ? `status-pill visible ${dot}` : "status-pill";
   statusEl.textContent = showStatus ? stateLabel(session) : "";
   statusEl.title = session.statusDetail ||
-    (dot === "unknown" ? "The app has no live status from the agent yet." : "");
+    (dot === "unknown" ? t("The app has no live status from the agent yet.") : "");
 
   hostEl.hidden = !unavailable;
-  hostEl.textContent = unavailable ? `${session.host} offline` : "";
+  hostEl.textContent = unavailable ? t("{host} offline", { host: session.host }) : "";
   tasksBtn.disabled = unavailable;
   $("#files-btn").disabled = unavailable;
   screenButton.disabled = unavailable;
@@ -1823,9 +1896,9 @@ const names = sessionName({
   async send(session, text) {
     try {
       const { response, reply } = await sessionRequest(session, "messages", { text, requestId: newRequestId() }, 30000);
-      return response.ok && reply?.ok ? "" : reply?.error || "The session was not renamed.";
+      return response.ok && reply?.ok ? "" : reply?.error || t("The session was not renamed.");
     } catch {
-      return "The new name may not have arrived. Check the terminal.";
+      return t("The new name may not have arrived. Check the terminal.");
     }
   },
 });
@@ -1841,11 +1914,11 @@ const question = questionPanel($("#question"), {
     const query = new URLSearchParams({ host: session.host, expectedPaneId: session.paneId });
     const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}/screen?${query}`, { cache: "no-store", signal });
     const data = await response.json();
-    if (!response.ok || typeof data.text !== "string") throw new Error(data.error || "Could not read the terminal.");
+    if (!response.ok || typeof data.text !== "string") throw new Error(data.error || t("Could not read the terminal."));
     return trimScreen(data.text);
   },
   async sendKey(session, key) {
-    const unconfirmed = "Your keys may not have arrived. Check the terminal before you type again.";
+    const unconfirmed = t("Your keys may not have arrived. Check the terminal before you type again.");
     const { response, reply } = await sessionRequest(session, "keys", { key }, 15000).catch(() => {
       throw new Error(unconfirmed);
     });
@@ -1865,10 +1938,10 @@ const question = questionPanel($("#question"), {
 
 /** The server writes its reasons for the agent that asked. These are the ones that you can solve here. */
 const HELD_PROBLEMS = {
-  busy: "This session works on something else. Try again when it is done.",
-  waiting: "This session waits for your answer first.",
-  draft: "This session has text in its input box, or it shows a menu. Look at its terminal first.",
-  scan: "The server could not look at this session. Try again.",
+  busy: () => t("This session works on something else. Try again when it is done."),
+  waiting: () => t("This session waits for your answer first."),
+  draft: () => t("This session has text in its input box, or it shows a menu. Look at its terminal first."),
+  scan: () => t("The server could not look at this session. Try again."),
 };
 
 const held = heldPanel($("#held"), {
@@ -1876,7 +1949,7 @@ const held = heldPanel($("#held"), {
   offline: () => terminalOffline,
   report: (message) => toast(message, "negative"),
   // The turn of the sender ended when its message had to wait, and nothing wakes it up.
-  sent: (sender) => toast(`Sent. Now tell ${sender} to read the answer.`),
+  sent: (sender) => toast(t("Sent. Now tell {sender} to read the answer.", { sender })),
   room: makeRoom,
   agentMark,
   clock,
@@ -1885,14 +1958,14 @@ const held = heldPanel($("#held"), {
     const path = `/api/sessions/${encodeURIComponent(session.id)}/held?${query}`;
     const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(15000) }).catch(() => null);
     const data = await response?.json().catch(() => null);
-    if (!response?.ok || !Array.isArray(data?.held)) throw new Error(data?.error || "Could not read the message that waits.");
+    if (!response?.ok || !Array.isArray(data?.held)) throw new Error(data?.error || t("Could not read the message that waits."));
     return data.held;
   },
   async act({ id, host }, { task, receiverMode }, action) {
-    const lost = "The server did not answer. Look at the conversation before you try again.";
+    const lost = t("The server did not answer. Look at the conversation before you try again.");
     try {
       const { response, reply } = await sessionRequest({ id, host }, "held", { task, receiverMode, action }, 45000);
-      return response.ok ? "" : HELD_PROBLEMS[reply?.code] || reply?.error || lost;
+      return response.ok ? "" : HELD_PROBLEMS[reply?.code]?.() || reply?.error || lost;
     } catch {
       return lost;
     }
@@ -1962,10 +2035,10 @@ function renderComposer() {
   renderQuestion(prompt && ui.confirmed ? session : null);
   // A lost connection stops Send only. The draft stays open for writing.
   composerEl.disabled = !selected || unavailable || prompt;
-  if (unavailable) composerEl.placeholder = `${session.host} is offline. This session is read-only.`;
-  else if (!session) composerEl.placeholder = "Choose a session to write.";
-  else if (prompt) composerEl.placeholder = `${agentName(session.runtime)} needs you`;
-  else composerEl.placeholder = `Tell ${agentName(session.runtime)} what to do`;
+  if (unavailable) composerEl.placeholder = t("{host} is offline. This session is read-only.", { host: session.host });
+  else if (!session) composerEl.placeholder = t("Choose a session to write.");
+  else if (prompt) composerEl.placeholder = t("{agent} needs you", { agent: agentName(session.runtime) });
+  else composerEl.placeholder = t("Tell {agent} what to do", { agent: agentName(session.runtime) });
   // Opening the tray on a short phone screen shouldn't hide the last caption.
   const follow = attachmentTray.hidden && attachments.count() && nearBottom();
   attachments.render();
@@ -1975,8 +2048,8 @@ function renderComposer() {
   const hint = $("#composer-hint-text");
   if (hint) {
     hint.textContent = unavailable
-      ? "You can send messages when the machine reconnects."
-      : "Enter to send. Shift+Enter for a new line.";
+      ? t("You can send messages when the machine reconnects.")
+      : t("Enter to send. Shift+Enter for a new line.");
   }
   renderHeld();
 }
@@ -2038,7 +2111,7 @@ function renderHistoryMore() {
   const show = Boolean(state.selected && !hostOffline(state.selected) && ui.hasEarlier);
   historyMore.hidden = !show;
   historyBtn.disabled = ui.earlierLoading;
-  historyBtn.textContent = ui.earlierLoading ? "Loading earlier messages" : "Load earlier messages";
+  historyBtn.textContent = ui.earlierLoading ? t("Loading earlier messages") : t("Load earlier messages");
 }
 
 async function loadEarlier() {
@@ -2071,7 +2144,7 @@ async function loadEarlier() {
     if (typeof data.earliestSeq === "number") ui.earliest = data.earliestSeq;
     ui.hasEarlier = Boolean(data.hasEarlier);
   } catch (error) {
-    toast(error.message || "Could not load earlier messages.", "negative");
+    toast(error.message || t("Could not load earlier messages."), "negative");
   } finally {
     ui.earlierLoading = false;
     scheduleRender();
@@ -2174,6 +2247,7 @@ function settleOutbox(key, messages) {
 
 function apply(data) {
   const stick = nearBottom();
+  ui.loaded = true;
   state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
   names.settle(state.sessions, data.selected);
   clearCall();
@@ -2470,7 +2544,7 @@ function setPollState(offline) {
   if (changed && offline) pauseTerminal();
   if (changed && !offline) void refreshScreen();
   connection(connectionEl, "server", offline);
-  const label = offline ? "Reconnecting" : "Server connected";
+  const label = offline ? t("Reconnecting") : t("Server connected");
   if (sideState.textContent !== label) sideState.replaceChildren(el("i"), document.createTextNode(label));
   sideState.classList.toggle("offline", offline);
   renderComposer();
@@ -2502,7 +2576,7 @@ async function acknowledgeSession(id, host) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   } catch (error) {
-    toast(`Could not clear the status. ${error.message}`, "negative");
+    toast(t("Could not clear the status. {error}", { error: error.message }), "negative");
   }
 }
 
@@ -2518,7 +2592,7 @@ function selectSession(id, host = "") {
   ui.scrollBottom = true;
   ui.anchorUser = false;
   rememberSelection();
-  const keepsPanel = largeScreen.matches && panelRoute && !hostOffline(state.selected);
+  const keepsPanel = (largeScreen.matches || splitActive()) && panelRoute && !hostOffline(state.selected);
   if (!keepsPanel) closePanel(false);
   closeMenu();
   clearTimeout(ui.loadingTimer);
@@ -2671,7 +2745,7 @@ async function deliverMessage(session, text, options = {}) {
     entry.state = unsure ? "unsure" : "failed";
     entry.reason = error.message;
     const here = selectionKey() === draftKey;
-    if (!here) toast(`A message to ${session.title || "another session"} was not confirmed. Open that session to see it.`, "negative");
+    if (!here) toast(t("A message to {session} was not confirmed. Open that session to see it.", { session: session.title || t("another session") }), "negative");
     else if (unsure || ["permission_prompt", "thread_unknown", "status_unavailable"].includes(error.code)) {
       openScreen();
       // On a phone the terminal covers the message, so the reason stands there too.
@@ -2694,7 +2768,7 @@ async function sendMessage() {
   const attached = attachments.take(draftKey);
   const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
   const pastes = count - images.length;
-  const summary = pastes > 1 ? pastes + " text pastes" : pastes ? "Pasted text" : "";
+  const summary = pastes > 1 ? t("{count} text pastes", { count: pastes }) : pastes ? t("Pasted text") : "";
   composerEl.value = "";
   ui.drafts.delete(draftKey);
   resizeComposer();
@@ -2710,11 +2784,11 @@ function openRunCommand(button) {
   const command = button.dataset.command || "";
   if (!session || !command) return;
   if (hostOffline(session)) {
-    toast(`${session.host} is offline. This session is read-only.`, "negative");
+    toast(t("{host} is offline. This session is read-only.", { host: session.host }), "negative");
     return;
   }
   if (terminalOffline) {
-    toast("The console is offline. Try again when the connection returns.", "negative");
+    toast(t("The console is offline. Try again when the connection returns."), "negative");
     return;
   }
   if (ui.sending.has(selectionKey())) return;
@@ -2802,7 +2876,7 @@ function syncAgentIcon() {
 
 function syncHostSelect() {
   const option = newSessionHost.selectedOptions[0];
-  newSessionHostValue.textContent = option ? option.textContent : "Local";
+  newSessionHostValue.textContent = option ? option.textContent : t("Local");
 }
 
 function fillSelectMenu(menu, select, symbolFor) {
@@ -2894,9 +2968,9 @@ function bindSelect(trigger, menu, select, symbolFor) {
 
 function syncFolderField() {
   const value = newSessionFolder.value;
-  folderPickText.textContent = value || "Choose a folder";
+  folderPickText.textContent = value || t("Choose a folder");
   folderPickBtn.classList.toggle("empty", !value);
-  folderPickBtn.setAttribute("aria-label", value ? `Folder: ${value}` : "Choose a folder");
+  folderPickBtn.setAttribute("aria-label", value ? t("Folder: {value}", { value }) : t("Choose a folder"));
 }
 
 function syncBrandMenu() {
@@ -2948,13 +3022,13 @@ async function loadFolders(host, path, allowFallback = true, restoreFocus = fals
   const request = ++ui.folderRequest;
   ui.folderOpen = true;
   if (!folderDialog.open) folderDialog.showModal();
-  folderMachine.textContent = host === "Local" ? "On this Mac" : `On ${host}`;
+  folderMachine.textContent = host === "Local" ? t("On this Mac") : t("On {host}", { host });
   newSessionBrowse.setAttribute("aria-expanded", "true");
   folderList.replaceChildren();
   folderUp.disabled = true;
   folderChoose.disabled = true;
-  folderPathEl.textContent = path || "Home folder";
-  setFolderStatus("Reading folders");
+  folderPathEl.textContent = path || t("Home folder");
+  setFolderStatus(t("Reading folders"));
   try {
     const params = new URLSearchParams({ host });
     if (path) params.set("path", path);
@@ -2967,7 +3041,7 @@ async function loadFolders(host, path, allowFallback = true, restoreFocus = fals
     }
     if (!response.ok) {
       if (request !== ui.folderRequest) return;
-      showFolderError(data.error || `Could not read folders (${response.status}).`);
+      showFolderError(data.error || t("Could not read folders ({status}).", { status: response.status }));
       if (restoreFocus) focusFolderEntry();
       return;
     }
@@ -2988,13 +3062,13 @@ async function loadFolders(host, path, allowFallback = true, restoreFocus = fals
       return button;
     }));
     folderList.scrollTop = 0;
-    if (!folders.length) setFolderStatus("No subfolders. Choose this folder or go up.");
-    else if (data.truncated) setFolderStatus(`Showing the first ${folders.length} folders. Type the path to open another folder.`);
+    if (!folders.length) setFolderStatus(t("No subfolders. Choose this folder or go up."));
+    else if (data.truncated) setFolderStatus(t("Showing the first {count} folders. Type the path to open another folder.", { count: folders.length }));
     else setFolderStatus("");
     if (restoreFocus) focusFolderEntry();
   } catch (error) {
     if (request !== ui.folderRequest) return;
-    showFolderError(error?.message || "The server did not answer. Try again.");
+    showFolderError(error?.message || t("The server did not answer. Try again."));
     if (restoreFocus) focusFolderEntry();
   }
 }
@@ -3022,7 +3096,7 @@ function openNewSession() {
   const selected = state.selected;
   const hosts = newSessionHosts();
   newSessionHost.replaceChildren(...hosts.map((host) => {
-    const option = el("option", "", host);
+    const option = el("option", "", host === "Local" ? t("Local") : host);
     option.value = host;
     return option;
   }));
@@ -3037,7 +3111,7 @@ function openNewSession() {
   if (folderDialog.open) folderDialog.close();
   resetFolderPicker();
   newSessionSubmit.disabled = false;
-  newSessionSubmit.textContent = "Start session";
+  newSessionSubmit.textContent = t("Start session");
   newSessionDialog.showModal();
   if (compactDialog.matches) newSessionClose.focus({ preventScroll: true });
   else newSessionFolder.focus();
@@ -3050,7 +3124,7 @@ async function submitNewSession() {
   const cwd = newSessionFolder.value.trim();
   if (!cwd) {
     const touch = touchDialog.matches;
-    showNewSessionError(touch ? "Choose a folder." : "Enter the absolute path of a folder.");
+    showNewSessionError(touch ? t("Choose a folder.") : t("Enter the absolute path of a folder."));
     if (touch) folderPickBtn.focus();
     else newSessionFolder.focus();
     return;
@@ -3058,7 +3132,7 @@ async function submitNewSession() {
   if (ui.folderOpen) closeFolderPicker();
   const request = ui.newSessionRequest;
   newSessionSubmit.disabled = true;
-  newSessionSubmit.textContent = "Starting";
+  newSessionSubmit.textContent = t("Starting");
   showNewSessionError("");
   try {
     const response = await fetch("/api/sessions", {
@@ -3069,7 +3143,7 @@ async function submitNewSession() {
     if (request !== ui.newSessionRequest || !newSessionDialog.open) return;
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      showNewSessionError(data.error || `Could not start the session (HTTP ${response.status}).`);
+      showNewSessionError(data.error || t("Could not start the session (HTTP {status}).", { status: response.status }));
       return;
     }
     const row = data.session;
@@ -3081,15 +3155,15 @@ async function submitNewSession() {
         /* the selection opens when the next state arrives */
       }
       selectSession(row.id, row.host || host);
-      toast(`${agentName(runtime)} session started.`);
+      toast(t("{agent} session started.", { agent: agentName(runtime) }));
     }
   } catch (error) {
     if (request !== ui.newSessionRequest || !newSessionDialog.open) return;
-    showNewSessionError(error.message || "The server did not answer. Try again.");
+    showNewSessionError(error.message || t("The server did not answer. Try again."));
   } finally {
     if (request === ui.newSessionRequest) {
       newSessionSubmit.disabled = false;
-      newSessionSubmit.textContent = "Start session";
+      newSessionSubmit.textContent = t("Start session");
     }
   }
 }
@@ -3100,10 +3174,14 @@ const fileIndex = $("#file-index");
 const filePreview = $("#file-preview");
 const fileNone = $("#file-none");
 const panelOverlay = window.matchMedia("(max-width: 1099px), (pointer: coarse) and (orientation: landscape) and (max-height: 520px)");
+// An unfolded phone has room for two panes when the session list is out of the way.
+const splitLayout = window.matchMedia("(min-width: 600px) and (pointer: coarse)");
 const toolButtons = { tasks: tasksBtn, files: $("#files-btn"), terminal: $("#screen-btn") };
 const toolViews = { tasks: tasksDialog, files: filesDialog, terminal: screenDialog };
 let panelRoute = null;
 let panelOpener = null;
+let panelSplit = false;
+let panelBorderControl = null;
 let listPosition = 0;
 let dismissingPanelHistory = false;
 // True while nobody asked for the panel: a large screen opened it.
@@ -3113,8 +3191,26 @@ let openedFile = null;
 const PANEL_KEY = "rct.panel";
 const PANEL_CLOSED = "closed";
 
+const splitActive = () => app.classList.contains("panel-split");
+
+/** Show the split option only on an unfolded touch screen whose session list is hidden.
+    Leaving that condition returns to the cover panel. */
+function syncPanelSplit() {
+  const available = splitLayout.matches && listClosed() && Boolean(panelRoute);
+  if (!available) panelSplit = false;
+  const active = panelSplit && available;
+  app.classList.toggle("panel-split", active);
+  fileSplitBtn.hidden = !available;
+  fileSplitBtn.setAttribute("aria-pressed", String(active));
+  const label = active ? t("Use full panel") : t("Split with chat");
+  fileSplitBtn.setAttribute("aria-label", label);
+  fileSplitBtn.title = label;
+  setPanelModality();
+  panelBorderControl?.sync();
+}
+
 function setPanelModality() {
-  const modal = Boolean(panelRoute) && (panelOverlay.matches || app.classList.contains("file-max"));
+  const modal = Boolean(panelRoute) && ((!splitActive() && panelOverlay.matches) || app.classList.contains("file-max"));
   filePanel.setAttribute("role", modal ? "dialog" : "complementary");
   if (modal) filePanel.setAttribute("aria-modal", "true");
   else filePanel.removeAttribute("aria-modal");
@@ -3124,7 +3220,7 @@ function setPanelModality() {
 
 // A docked panel changes line wrapping. Hold the visible message in place through that reflow.
 function holdPlace(change) {
-  const docked = !panelOverlay.matches;
+  const docked = !panelOverlay.matches || splitActive();
   const bottom = docked && nearBottom();
   const anchor = docked && !bottom ? captureEarlierAnchor() : null;
   change();
@@ -3214,13 +3310,14 @@ function onScreenSize() {
     layOutFiles();
     if (!fileIndex.hidden) renderFiles();
   }
+  syncPanelSplit();
   dockPanel();
 }
 
 function onPanelOverlay() {
   // Over the conversation, a panel that nobody asked for is only in the way.
   if (panelOverlay.matches && panelCameItself) hidePanel(false);
-  else setPanelModality();
+  else syncPanelSplit();
 }
 
 /** `quiet` is for a panel that the page opens itself: it does not move or take the focus. */
@@ -3234,6 +3331,7 @@ function showPanel(route, trigger, { fromHistory = false, quiet = false } = {}) 
   if (previous?.view === "files") listPosition = fileIndex.scrollTop;
   panelRoute = { ...route, sessionId: ui.selectedId, host: ui.selectedHost };
   panelCameItself = quiet;
+  syncPanelSplit();
   if (route.view === "preview") openedFile = panelRoute;
   if (!quiet) rememberPanel(tab);
   if (!fromHistory) writePanelHistory();
@@ -3302,6 +3400,7 @@ function hidePanel(restoreFocus = true) {
   screenDialog.hidden = tasksDialog.hidden = filesDialog.hidden = true;
   setFileMax(false);
   setPanelVisible(false);
+  syncPanelSplit();
   if (restoreFocus) {
     let opener = panelOpener;
     if (!opener?.isConnected && opener?.dataset.path) {
@@ -3497,13 +3596,13 @@ function startTerminal() {
   if (!ui.selectedId) return;
   const target = state.sessions.find((session) => sameSelection(session));
   if (!target) {
-    screenText.textContent = "This session is no longer available.";
+    screenText.textContent = t("This session is no longer available.");
     screenWarning.hidden = screenKeys.hidden = true;
     return;
   }
   terminalView = { target, text: null, prompt: "", timer: null, read: null, ready: false,
     queue: [], flush: null, sending: false, notice: "", refusal: "" };
-  screenText.textContent = "Reading the terminal";
+  screenText.textContent = t("Reading the terminal");
   screenWarning.hidden = true;
   screenKeys.hidden = true;
   void refreshScreen();
@@ -3539,7 +3638,7 @@ function verifyTerminalTarget(view, capturedPane = view.target.paneId) {
   if (!hostOffline(current) && current?.host === view.target.host && current?.paneId === view.target.paneId &&
       capturedPane === view.target.paneId) return true;
   stopTerminal();
-  screenText.textContent = "This terminal moved. Open Terminal again to read it.";
+  screenText.textContent = t("This terminal moved. Open Terminal again to read it.");
   screenWarning.hidden = true;
   return false;
 }
@@ -3564,7 +3663,7 @@ const trimScreen = (text) => text.replace(/(?:\s|\x1b\[[0-9;]*m)+$/, "");
 
 /** One line over the terminal: a problem with your keys, an open prompt, or why a message was not sent. */
 function showScreenWarning(view) {
-  const prompt = view.prompt && "A prompt is open. Read it before choosing a key.";
+  const prompt = view.prompt && t("A prompt is open. Read it before choosing a key.");
   const words = view.notice || prompt || view.refusal;
   screenWarning.querySelector("span").textContent = words;
   screenWarning.hidden = !words;
@@ -3585,7 +3684,7 @@ function showTerminal(view, data) {
   if (view.text !== data.text) {
     const previousLines = follow ? null : screenText.textContent.split("\n");
     view.text = data.text;
-    screenText.innerHTML = ansiHtml(trimScreen(view.text) || "(empty)");
+    screenText.innerHTML = ansiHtml(trimScreen(view.text) || t("(empty)"));
     screenText.scrollLeft = scrollLeft;
     screenText.scrollTop = follow ? screenText.scrollHeight : terminalReadingOffset(previousLines, scrollTop);
   }
@@ -3607,12 +3706,12 @@ async function refreshScreen() {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    if (typeof data.text !== "string") throw new Error("Could not read the terminal.");
+    if (typeof data.text !== "string") throw new Error(t("Could not read the terminal."));
     if (!terminalVisible(view) || view.read !== controller || !verifyTerminalTarget(view, data.paneId)) return;
     if ((data.id !== undefined && data.id !== view.target.id) ||
         (data.host !== undefined && data.host !== view.target.host)) {
       stopTerminal();
-      screenText.textContent = "The open session changed. Open Terminal again to read it.";
+      screenText.textContent = t("The open session changed. Open Terminal again to read it.");
       return;
     }
     showTerminal(view, data);
@@ -3621,7 +3720,7 @@ async function refreshScreen() {
       view.prompt = "";
       discardTerminalInput(view);
       screenKeys.hidden = true;
-      screenWarning.querySelector("span").textContent = error.message || "Could not read the terminal.";
+      screenWarning.querySelector("span").textContent = error.message || t("Could not read the terminal.");
       screenWarning.hidden = false;
       if (view.text === null) screenText.textContent = "";
     }
@@ -3641,7 +3740,7 @@ function discardTerminalInput(view) {
   view.queue.length = 0;
   view.ready = false;
   keyboard.setReady(false);
-  if (uncertain) view.notice = "Your keys may not have arrived. Check the terminal before you type again.";
+  if (uncertain) view.notice = t("Your keys may not have arrived. Check the terminal before you type again.");
 }
 
 // Only adjacent text can share a request. Paste and named keys retain their boundaries.
@@ -3658,7 +3757,7 @@ function queueTerminalInput(input) {
   } else {
     if (view.queue.length >= 256) {
       discardTerminalInput(view);
-      view.notice = "Some keys were too fast for the connection. Check the terminal before you go on.";
+      view.notice = t("Some keys were too fast for the connection. Check the terminal before you go on.");
       showScreenWarning(view);
       screenKeys.hidden = true;
       void refreshScreen();
@@ -3692,13 +3791,13 @@ async function flushTerminalInput(view) {
     });
     const reply = await response.json().catch(() => null);
     if (!response.ok || reply?.ok !== true) {
-      throw new Error(reply?.error || "Your keys may not have arrived. Check the terminal before you type again.");
+      throw new Error(reply?.error || t("Your keys may not have arrived. Check the terminal before you type again."));
     }
   } catch (error) {
     if (view === terminalView) {
       discardTerminalInput(view);
       view.notice = controller.signal.aborted || error instanceof TypeError
-        ? "Your keys may not have arrived. Check the terminal before you type again." : error.message;
+        ? t("Your keys may not have arrived. Check the terminal before you type again.") : error.message;
       showScreenWarning(view);
       screenKeys.hidden = true;
     }
@@ -3737,21 +3836,21 @@ function deviceRow(device) {
   dot.setAttribute("aria-hidden", "true");
   row.appendChild(dot);
   const id = String(device.id || "");
-  row.appendChild(el("span", "device-key", id ? `${id.slice(0, 12)}…` : "unknown"));
+  row.appendChild(el("span", "device-key", id ? `${id.slice(0, 12)}…` : t("unknown")));
   const seen = device.seen < 60
-    ? `${device.seen}s`
-    : `${Math.round(device.seen / 60)}m`;
-  const label = DEVICE_STATE_LABELS[device.state] || "Unknown";
-  const lastSeen = device.state === "connected" || !device.seen ? "" : `, last seen ${seen} ago`;
+    ? t("{seconds}s", { seconds: device.seen })
+    : t("{minutes}m", { minutes: Math.round(device.seen / 60) });
+  const label = t(DEVICE_STATE_LABELS[device.state] || "Unknown");
+  const lastSeen = device.state === "connected" || !device.seen ? "" : t(", last seen {seen} ago", { seen });
   const state = `${label}${lastSeen}`;
   row.appendChild(el("span", "device-meta", state));
-  row.title = [device.via, device.port ? `port ${device.port}` : "", id, state]
+  row.title = [device.via, device.port ? t("port {port}", { port: device.port }) : "", id, state]
     .filter(Boolean)
     .join(" / ");
   if (device.enrolled) {
-    const revoke = actionButton("Revoke", "btn-danger");
+    const revoke = actionButton(t("Revoke"), "btn-danger");
     revoke.addEventListener("click", () => {
-      if (!window.confirm("Revoke this device? It loses access until it pairs again with a new code.")) return;
+      if (!window.confirm(t("Revoke this device? It loses access until it pairs again with a new code."))) return;
       connectAction("revoke", revoke, { peer: id });
     });
     row.appendChild(revoke);
@@ -3767,8 +3866,8 @@ function renderConnectDevices(devices) {
   const summary = el("p", "device-summary");
   summary.id = "connect-device-summary";
   summary.textContent = rows.length
-    ? `${connected} connected, ${rows.length} listed`
-    : "No device is paired yet.";
+    ? t("{connected} connected, {listed} listed", { connected, listed: rows.length })
+    : t("No device is paired yet.");
   const list = el("div", "device-list");
   for (const device of rows) list.appendChild(deviceRow(device));
   host.replaceChildren(summary, ...(rows.length ? [list] : []));
@@ -3803,15 +3902,15 @@ function answerOn(button, words) {
 }
 
 async function copyFrom(button, text) {
-  if (!text) answerOn(button, "Nothing to copy");
-  else answerOn(button, (await copyText(text)) ? "Copied" : "Could not copy");
+  if (!text) answerOn(button, t("Nothing to copy"));
+  else answerOn(button, (await copyText(text)) ? t("Copied") : t("Could not copy"));
 }
 
 async function connectAction(action, button, payload = {}) {
   const label = button?.textContent;
   if (button) {
     button.disabled = true;
-    button.textContent = "Working";
+    button.textContent = t("action.working", null, "Working");
   }
   ui.connectRevision++;
   try {
@@ -3821,12 +3920,12 @@ async function connectAction(action, button, payload = {}) {
       body: JSON.stringify(payload),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    if (!response.ok) throw new Error((data.error && t(data.error)) || `HTTP ${response.status}`);
     state.connect = data;
     renderConnect();
-    if (action !== "stop" && !data.running) throw new Error(data.error || "Remote access did not start.");
+    if (action !== "stop" && !data.running) throw new Error(data.error || t("Remote access did not start."));
   } catch (error) {
-    toast(error.message || "The connection action failed.", "negative");
+    toast(error.message || t("The connection action failed."), "negative");
   } finally {
     if (button) {
       button.disabled = false;
@@ -3851,8 +3950,8 @@ function connectQr(previous, endpoint, identity, description) {
 
 function renderStoppedConnect() {
   const actions = el("div", "actions");
-  connectBody.appendChild(el("p", "dialog-note", "Remote access is off."));
-  const start = actionButton("Turn on remote access", "btn-primary");
+  connectBody.appendChild(el("p", "dialog-note", t("Remote access is off.")));
+  const start = actionButton(t("Turn on remote access"), "btn-primary");
   start.addEventListener("click", () => connectAction("start", start));
   actions.appendChild(start);
   connectBody.appendChild(actions);
@@ -3861,10 +3960,10 @@ function renderStoppedConnect() {
 /// The time left on a live code, from the server's own expiry.
 function pairCountdownText(expires) {
   const remaining = Math.ceil((expires - Date.now()) / 1000);
-  if (remaining <= 0) return "The code expired. Make a new code to pair again.";
+  if (remaining <= 0) return t("The code expired. Make a new code to pair again.");
   const minutes = Math.floor(remaining / 60);
   const seconds = String(remaining % 60).padStart(2, "0");
-  return `Expires in ${minutes}:${seconds}`;
+  return t("Expires in {minutes}:{seconds}", { minutes, seconds });
 }
 
 function tickPairCountdown() {
@@ -3879,21 +3978,21 @@ function pairingPanel(data, previousQr) {
   const wrap = el("div", "pairing");
   const actions = el("div", "actions");
   if (data.pairState === "live" && data.pairUri) {
-    wrap.appendChild(el("p", "dialog-note", "Scan this code with the phone. The code works once."));
-    wrap.appendChild(connectQr(previousQr, "/api/connect/qr.svg", data.pairUri, "Pair a new phone"));
+    wrap.appendChild(el("p", "dialog-note", t("Scan this code with the phone. The code works once.")));
+    wrap.appendChild(connectQr(previousQr, "/api/connect/qr.svg", data.pairUri, t("Pair a new phone")));
     const countdown = el("p", "dialog-note pair-countdown", pairCountdownText(data.pairExpires));
     countdown.dataset.expires = String(data.pairExpires);
     wrap.appendChild(countdown);
-    const replace = actionButton("Make a new code");
+    const replace = actionButton(t("Make a new code"));
     replace.addEventListener("click", () => connectAction("pair", replace));
     actions.appendChild(replace);
   } else {
     const minutes = Math.round((data.pairTtlSeconds || 0) / 60);
     const text = data.pairState === "expired"
-      ? "The pairing code expired. Pair New Device makes a new one."
-      : `No pairing code is live. Pair New Device makes a code that works once and expires after ${minutes} minutes.`;
+      ? t("The pairing code expired. Pair New Device makes a new one.")
+      : t("No pairing code is live. Pair New Device makes a code that works once and expires after {minutes} minutes.", { minutes });
     wrap.appendChild(el("p", "dialog-note", text));
-    const pair = actionButton("Pair New Device", "btn-primary");
+    const pair = actionButton(t("Pair New Device"), "btn-primary");
     pair.addEventListener("click", () => connectAction("pair", pair));
     actions.appendChild(pair);
   }
@@ -3920,15 +4019,15 @@ function renderConnect() {
   const previousQr = connectBody.querySelector(".qr-card img");
   connectBody.replaceChildren();
   if (!data) {
-    connectBody.appendChild(el("p", "dialog-note", "Reading the connection"));
+    connectBody.appendChild(el("p", "dialog-note", t("Reading the connection")));
     return;
   }
 
-  if (data.error) connectBody.appendChild(el("div", "error-box", data.error));
+  if (data.error) connectBody.appendChild(el("div", "error-box", t(data.error)));
 
   if (!data.enabled) {
     connectBody.appendChild(
-      el("p", "dialog-note", "The --no-connect flag disables remote access for this run."),
+      el("p", "dialog-note", t("The --no-connect flag disables remote access for this run.")),
     );
     return;
   }
@@ -3938,7 +4037,7 @@ function renderConnect() {
     return;
   }
 
-  connectBody.appendChild(el("p", "dialog-note", "Remote access is on. Pair a phone with a new code."));
+  connectBody.appendChild(el("p", "dialog-note", t("Remote access is on. Pair a phone with a new code.")));
   connectBody.appendChild(pairingPanel(data, previousQr));
   const devices = el("div", "connect-devices");
   devices.id = "connect-devices";
@@ -3946,18 +4045,18 @@ function renderConnect() {
   renderConnectDevices(data.devices);
 
   const actions = el("div", "actions");
-  const rotate = actionButton("Rotate address", "btn-danger");
+  const rotate = actionButton(t("Rotate address"), "btn-danger");
   rotate.addEventListener("click", () => {
     ui.rotateOpen = true;
     openDialog("rotate");
   });
-  const stop = actionButton("Turn off remote access");
+  const stop = actionButton(t("Turn off remote access"));
   stop.addEventListener("click", () => connectAction("stop", stop));
   actions.append(rotate, stop);
   if ((data.devices || []).some((device) => device.enrolled)) {
-    const revoke = actionButton("Revoke all devices", "btn-danger");
+    const revoke = actionButton(t("Revoke all devices"), "btn-danger");
     revoke.addEventListener("click", () => {
-      if (!window.confirm("Revoke every device? All of them lose access until each pairs again with a new code.")) return;
+      if (!window.confirm(t("Revoke every device? All of them lose access until each pairs again with a new code."))) return;
       connectAction("revoke", revoke, {});
     });
     actions.appendChild(revoke);
@@ -3978,7 +4077,7 @@ async function refreshConnect() {
     renderConnectDevices(data.devices);
   } catch {
     if (!state.connect && ui.connectOpen) {
-      connectBody.textContent = "Could not read remote access status.";
+      connectBody.textContent = t("Could not read remote access status.");
     }
   }
 }
@@ -4002,7 +4101,7 @@ async function openConnect() {
   ui.connectView = "";
   state.connect = null;
   openDialog("connect");
-  connectBody.innerHTML = `<p class="dialog-note">Reading the connection</p>`;
+  connectBody.innerHTML = `<p class="dialog-note">${escapeHtml(t("Reading the connection"))}</p>`;
   await refreshConnect();
   startConnectPolling();
 }
@@ -4252,7 +4351,7 @@ const reader = fileView({
   pageUrl: (path, scripts) =>
     `/api/sessions/${encodeURIComponent(ui.selectedId)}/page?path=${encodeURIComponent(path)}&${hostQuery(ui.selectedId)}${scripts ? "&scripts=1" : ""}`,
   showRaw(text, path, line) {
-    highlightFile(text || "(empty)", path);
+    highlightFile(text || t("(empty)"), path);
     scrollFileToLine(line);
   },
   showPicture(url, name) {
@@ -4261,7 +4360,7 @@ const reader = fileView({
   },
   async readPicture(path) {
     const { response, data } = await fetchFile(path);
-    if (!response.ok || data.kind !== "image") throw new Error(data.error || "not a picture");
+    if (!response.ok || data.kind !== "image") throw new Error(data.error || t("not a picture"));
     return data.dataUrl;
   },
 });
@@ -4269,7 +4368,7 @@ const reader = fileView({
 async function readPanelFile(target, targetLine) {
   const request = ui.fileRequest;
   fileTitle.textContent = targetLine ? `${target}:${targetLine}` : target;
-  fileMeta.textContent = "Reading";
+  fileMeta.textContent = t("Reading");
   filePreview.scrollTop = filePreview.scrollLeft = 0;
   fileText.className = "";
   fileText.textContent = "";
@@ -4291,11 +4390,11 @@ async function readPanelFile(target, targetLine) {
       fileImage.hidden = false;
       fileImageEl.src = data.dataUrl;
       fileImageEl.alt = data.relative || data.path;
-      fileMeta.textContent = `${data.path} / ${formatBytes(data.size)} / image`;
+      fileMeta.textContent = `${data.path} / ${formatBytes(data.size)} / ${t("image")}`;
     } else {
-      fileMeta.textContent = `${data.path}${targetLine ? `:${targetLine}` : ""} / ${Math.max(1, String(text || "").split("\n").length)} lines`;
+      fileMeta.textContent = t("{path} / {count} lines", { path: `${data.path}${targetLine ? `:${targetLine}` : ""}`, count: Math.max(1, String(text || "").split("\n").length) });
       if (reader.handles()) return;
-      highlightFile(text || "(empty)", data.path || target);
+      highlightFile(text || t("(empty)"), data.path || target);
       scrollFileToLine(targetLine);
     }
   } catch (error) {
@@ -4310,9 +4409,9 @@ async function readPanelFile(target, targetLine) {
 /// A failed fetch means the server did not answer. Its own messages pass through unchanged.
 function fileErrorText(error) {
   if (error instanceof TypeError) {
-    return "The server did not answer. Open the file again when the connection returns.";
+    return t("The server did not answer. Open the file again when the connection returns.");
   }
-  return error.message || "Could not read the file.";
+  return error.message || t("Could not read the file.");
 }
 
 function textNodeAt(root, offset) {
@@ -4354,7 +4453,7 @@ function scrollFileToLine(line) {
 function setFileMax(max) {
   app.classList.toggle("file-max", max);
   fileMaxBtn.setAttribute("aria-pressed", String(max));
-  const label = max ? "Restore panel" : "Enlarge panel";
+  const label = max ? t("Restore panel") : t("Enlarge panel");
   setPanelModality();
   fileMaxBtn.setAttribute("aria-label", label);
   fileMaxBtn.title = label;
@@ -4371,7 +4470,7 @@ let checkingListSession = null;
 function renderFiles() {
   const sessionId = ui.selectedId;
   if (!sessionId || !messagesReady(sessionId)) {
-    filesList.replaceChildren(el("p", "files-empty", "No files in this session."));
+    filesList.replaceChildren(el("p", "files-empty", t("No files in this session.")));
     fileListSignature = "";
     return;
   }
@@ -4382,8 +4481,8 @@ function renderFiles() {
     const checked = ui.fileChecks.get(`${selectionKey()}:${path}`);
     return !checked || now - checked.at >= FILE_CHECK_TTL_MS;
   });
-  let empty = "No files in this session.";
-  if (unchecked.length) empty = ui.fileCheckAvailable === false ? "Could not verify session files." : "Checking files";
+  let empty = t("No files in this session.");
+  if (unchecked.length) empty = ui.fileCheckAvailable === false ? t("Could not verify session files.") : t("Checking files");
   const signature = JSON.stringify([sessionId, known, known.length ? "" : empty]);
   if (signature !== fileListSignature) {
     const focusedPath = filesList.contains(document.activeElement) ? document.activeElement.dataset.path : null;
@@ -4491,16 +4590,16 @@ function updateToolBadges() {
   const fileCount = enabled ? files : 0;
   paintBadge(tasksBadge, taskCount);
   paintBadge(filesBadge, fileCount);
-  tasksBtn.title = taskCount ? `Tasks: ${taskCount} running` : "Tasks";
+  tasksBtn.title = taskCount ? t("Tasks: {count} running", { count: taskCount }) : t("Tasks");
   tasksBtn.setAttribute("aria-label", tasksBtn.title);
-  filesBtn.title = fileCount ? `Files: ${fileCount} in this session` : "Files";
+  filesBtn.title = fileCount ? t("Files: {count} in this session", { count: fileCount }) : t("Files");
   filesBtn.setAttribute("aria-label", filesBtn.title);
   const setEntry = (button, text) => {
     const label = button.querySelector("span") || button;
     label.textContent = text;
   };
-  setEntry(taskEntry, taskCount ? `Tasks (${taskCount})` : "Tasks");
-  setEntry(fileEntry, fileCount ? `Files (${fileCount})` : "Files");
+  setEntry(taskEntry, taskCount ? t("Tasks ({count})", { count: taskCount }) : t("Tasks"));
+  setEntry(fileEntry, fileCount ? t("Files ({count})", { count: fileCount }) : t("Files"));
 }
 
 function renderTasks() {
@@ -4513,12 +4612,12 @@ function renderTasks() {
   taskListSignature = signature;
   const focus = tasksList.contains(document.activeElement) ? document.activeElement.dataset.task : null;
   if (!tools.length) {
-    tasksList.replaceChildren(el("p", "task-empty", "No running tasks in this session."));
+    tasksList.replaceChildren(el("p", "task-empty", t("No running tasks in this session.")));
     return;
   }
   const section = el("section", "task-section");
   const head = el("div", "task-section-head");
-  head.append(el("h3", "", "Running"), el("span", "task-count", String(tools.length)));
+  head.append(el("h3", "", t("Running")), el("span", "task-count", String(tools.length)));
   section.appendChild(head);
   for (const message of tools) {
     section.appendChild(message.tool.kind === "shell" ? shellTaskRow(message) : toolTaskRow(message));
@@ -4533,7 +4632,7 @@ function shellTaskRow(message) {
   const key = `${selectionKey()}:${tool.taskId}`;
   const canExpand = Boolean(tool.taskId && tool.outputPath);
   const main = canExpand ? el("button", "task-main") : el("div", "task-main static");
-  main.appendChild(el("span", "task-label", tool.label || "Shell"));
+  main.appendChild(el("span", "task-label", tool.label || t("Shell")));
   main.appendChild(el("span", "task-summary", tool.summary || ""));
   main.appendChild(el("span", "task-state", relativeTime(Date.parse(message.ts)) || toolState(tool.status)));
   if (canExpand) {
@@ -4547,7 +4646,7 @@ function shellTaskRow(message) {
   }
   row.appendChild(main);
   if (canExpand && ui.taskOpen.has(key)) row.append(...taskDetail(tool, key));
-  const meta = taskMeta([tool.taskId, message.ts ? `started ${clock(message.ts)}` : ""]);
+  const meta = taskMeta([tool.taskId, message.ts ? t("started {time}", { time: clock(message.ts) }) : ""]);
   if (meta) row.appendChild(meta);
   return row;
 }
@@ -4555,14 +4654,14 @@ function shellTaskRow(message) {
 /** What the task runs, and what it wrote. */
 function taskDetail(tool, key) {
   const command = tool.command || tool.summary || "";
-  const copy = el("button", "", "Copy");
+  const copy = el("button", "", t("Copy"));
   copy.type = "button";
-  copy.setAttribute("aria-label", "Copy the command");
+  copy.setAttribute("aria-label", t("Copy the command"));
   copy.addEventListener("click", () => copyFrom(copy, command));
   const runs = el("div", "task-part");
-  runs.append(el("span", "", "Runs"), copy);
+  runs.append(el("span", "", t("Runs")), copy);
   const writes = el("div", "task-part");
-  writes.append(el("span", "", "Output"), el("small", "", "Newest lines, live"));
+  writes.append(el("span", "", t("Output")), el("small", "", t("Newest lines, live")));
   const output = el("pre", "task-output");
   output.dataset.output = key;
   output.tabIndex = 0;
@@ -4574,9 +4673,9 @@ function taskDetail(tool, key) {
 
 function taskOutputText(key) {
   const output = ui.taskOutputs.get(key);
-  if (!output) return "Loading";
-  if (!output.text) return "No output yet.";
-  return (output.truncated ? "Earlier output is hidden.\n" : "") + output.text;
+  if (!output) return t("Loading");
+  if (!output.text) return t("No output yet.");
+  return (output.truncated ? t("Earlier output is hidden.\n") : "") + output.text;
 }
 
 /** New output goes into the open row. A person who reads older lines keeps their place. */
@@ -4595,9 +4694,9 @@ function toolTaskRow(message) {
   const main = el("div", "task-main static");
   const summary =
     tool.kind === "schedule" && tool.cron
-      ? `${tool.cron}${tool.recurring === false ? " (once)" : ""}`
+      ? `${tool.cron}${tool.recurring === false ? t(" (once)") : ""}`
       : tool.summary || "";
-  main.appendChild(el("span", "task-label", tool.label || tool.name || "Task"));
+  main.appendChild(el("span", "task-label", tool.label || tool.name || t("Task")));
   main.appendChild(el("span", "task-summary", summary));
   const state = toolState(tool.status);
   if (state) main.appendChild(el("span", `task-state ${tool.status || ""}`, state));
@@ -4605,7 +4704,7 @@ function toolTaskRow(message) {
   if (tool.kind === "schedule" && tool.prompt) {
     row.appendChild(el("p", "task-prompt", String(tool.prompt).slice(0, 400)));
   }
-  const bits = [tool.subagent_type, tool.delaySeconds ? `in ${tool.delaySeconds}s` : "", message.ts ? clock(message.ts) : ""];
+  const bits = [tool.subagent_type, tool.delaySeconds ? t("in {seconds}s", { seconds: tool.delaySeconds }) : "", message.ts ? clock(message.ts) : ""];
   const meta = taskMeta(bits);
   if (meta) row.appendChild(meta);
   return row;
@@ -4663,7 +4762,7 @@ async function readTaskOutput(sessionId, taskId) {
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     return { text: String(data.text || ""), truncated: Boolean(data.truncated) };
   } catch (error) {
-    return { text: error.message || "Could not read the output.", truncated: false };
+    return { text: error.message || t("Could not read the output."), truncated: false };
   }
 }
 
@@ -4671,7 +4770,7 @@ let toastTimer = null;
 /** Only for an error that has no other place on the page. */
 function toast(message, variant = "info") {
   clearTimeout(toastTimer);
-  toastEl.textContent = message;
+  toastEl.textContent = t(message);
   toastEl.className = `toast ${variant === "info" ? "" : variant}`.trim();
   toastWrap.dataset.state = "shown";
   toastTimer = setTimeout(() => { toastWrap.dataset.state = ""; }, 5000);
@@ -4712,7 +4811,41 @@ function renderSettings() {
   for (const button of settingsDialog.querySelectorAll("[data-theme-choice]")) {
     button.setAttribute("aria-pressed", String(button.dataset.themeChoice === themeChoice()));
   }
+  for (const button of settingsDialog.querySelectorAll("[data-language-choice]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.languageChoice === languagePreference()));
+  }
 }
+
+/** Apply a new language to the static page and to every part of the console that is already drawn. */
+function setLanguage(choice) {
+  setLanguagePreference(choice);
+  // Static nodes already changed. Force the rendered parts to draw again in the new language.
+  ui.sessionsSignature = "";
+  ui.chatStructure = "";
+  ui.chatToolState = "";
+  ui.renderedMessages = [];
+  renderSettings();
+  renderQuestion(null);
+  render();
+  held.redraw();
+  renderHeld();
+  sideState.replaceChildren(
+    el("i"),
+    document.createTextNode(terminalOffline ? t("Reconnecting") : t("Server connected")),
+  );
+  labelMenuButton();
+  syncPanelSplit();
+  document.dispatchEvent(new Event("rc-language"));
+  if (ui.connectOpen) {
+    ui.connectView = "";
+    renderConnect();
+  }
+  if (typeof showShamanPanel === "function" && !settingsDialog.querySelector("#shaman")?.hidden) {
+    showShamanPanel();
+  }
+}
+
+let showShamanPanel = null;
 
 chatInner.addEventListener("animationend", (event) => {
   if (event.animationName === "session-arrives") chatInner.classList.remove("arrives");
@@ -4720,6 +4853,7 @@ chatInner.addEventListener("animationend", (event) => {
 
 function bindSettings() {
   const showShaman = shamanSettings(settingsDialog, state);
+  showShamanPanel = showShaman;
   for (const button of document.querySelectorAll(".settings-btn")) {
     button.addEventListener("click", () => {
       renderSettings();
@@ -4729,7 +4863,9 @@ function bindSettings() {
   }
   settingsDialog.addEventListener("click", (event) => {
     const choice = event.target.closest("[data-theme-choice]");
-    if (choice) setTheme(choice.dataset.themeChoice);
+    const language = event.target.closest("[data-language-choice]");
+    if (language) setLanguage(language.dataset.languageChoice);
+    else if (choice) setTheme(choice.dataset.themeChoice);
     else if (event.target === settingsDialog || event.target.id === "settings-done") settingsDialog.close();
   });
 }
@@ -4738,7 +4874,7 @@ const listClosed = () => app.classList.contains("list-closed");
 
 /** The button opens the drawer on a phone, and hides or shows the list beside a conversation. */
 function labelMenuButton() {
-  const label = drawerLayout.matches ? "Open sessions" : listClosed() ? "Show sessions" : "Hide sessions";
+  const label = drawerLayout.matches ? t("Open sessions") : listClosed() ? t("Show sessions") : t("Hide sessions");
   const button = $("#menu-btn");
   button.title = button.ariaLabel = label;
   button.setAttribute("aria-expanded", String(drawerLayout.matches ? ui.sidebarOpen : !listClosed()));
@@ -4748,10 +4884,18 @@ function closeList(closed) {
   if (closed === listClosed()) return;
   const main = $(".main");
   const before = main.getBoundingClientRect().left;
+  // The split view belongs to the hidden-list layout. Close the panel from its split place
+  // before the list returns, so it slides out to the right instead of across the chat.
+  const closingPanel = !closed && panelSplit && panelRoute;
+  if (closingPanel) {
+    panelSplit = false;
+    hidePanel(false);
+  }
   app.classList.add("list-moves");
   app.classList.toggle("list-closed", closed);
   storage.set("rct.list", closed ? "closed" : "open");
   labelMenuButton();
+  if (!closingPanel) syncPanelSplit();
   const moved = before - main.getBoundingClientRect().left;
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   main.animate({ translate: [`${moved}px 0`, "0 0"] }, { duration: 240, easing: "cubic-bezier(0.32, 0.72, 0, 1)" });
@@ -4862,7 +5006,7 @@ function bind() {
     const expanded = bubble.classList.toggle("expanded");
     if (expanded) ui.expandedUsers.add(key);
     else ui.expandedUsers.delete(key);
-    more.textContent = expanded ? "Show less" : "Show more";
+    more.textContent = expanded ? t("Show less") : t("Show more");
     more.setAttribute("aria-expanded", String(expanded));
     const message = ui.messages.find((item) => String(item.seq) === bubble.dataset.seq);
     const textEl = bubble.querySelector(".user-text");
@@ -4992,7 +5136,14 @@ function bind() {
   panelBack.addEventListener("click", backWithinPanel);
   panelOverlay.addEventListener("change", onPanelOverlay);
   largeScreen.addEventListener("change", onScreenSize);
-  panelBorder({ app, panel: filePanel, grip: $("#panel-border"), storage, holdPlace });
+  splitLayout.addEventListener("change", syncPanelSplit);
+  panelBorderControl = panelBorder({ app, panel: filePanel, grip: $("#panel-border"), storage, holdPlace });
+  fileSplitBtn.addEventListener("click", () => {
+    if (app.classList.contains("file-max")) setFileMax(false);
+    panelSplit = !panelSplit;
+    syncPanelSplit();
+    fileSplitBtn.focus();
+  });
   window.addEventListener("popstate", onPanelPop);
   document.addEventListener("keydown", cyclePanelFocus);
   panelTabs.forEach((tab, index) => {
@@ -5109,7 +5260,7 @@ function bind() {
     if (folderDialog.open) folderDialog.close();
     resetFolderPicker();
     newSessionSubmit.disabled = false;
-    newSessionSubmit.textContent = "Start session";
+    newSessionSubmit.textContent = t("Start session");
     showNewSessionError("");
   });
   document.querySelectorAll("[data-close]").forEach((node) => {
@@ -5153,10 +5304,10 @@ function unauthorized(message) {
   box.style.cssText =
     "max-width:34rem;margin:18vh auto;padding:0 1.5rem;font:16px/1.5 system-ui,sans-serif;color:#222";
   const title = document.createElement("h1");
-  title.textContent = "Open the panel from the app";
+  title.textContent = t("Open the panel from the app");
   title.style.cssText = "font-size:1.35rem;margin:0 0 .75rem";
   const body = document.createElement("p");
-  body.textContent = message;
+  body.textContent = t(message);
   body.style.cssText = "margin:0;color:#555";
   box.append(title, body);
   document.body.replaceChildren(box);
@@ -5177,7 +5328,7 @@ async function authenticate() {
       body: JSON.stringify({ token }),
     });
     if (!response.ok) {
-      const error = new Error("The pairing link has expired.");
+      const error = new Error(t("The pairing link has expired."));
       error.status = response.status;
       error.refused = true;
       throw error;
@@ -5187,8 +5338,8 @@ async function authenticate() {
   if (!response.ok) {
     const error = new Error(
       response.status === 401
-        ? "This browser has no owner or device session. Open the panel from the menu bar app."
-        : "The server did not accept this session.",
+        ? t("This browser has no owner or device session. Open the panel from the menu bar app.")
+        : t("The server did not accept this session."),
     );
     error.status = response.status;
     throw error;
@@ -5210,7 +5361,7 @@ async function boot() {
       postToPhone(error.refused ? { type: "auth-failed", status: error.status || 0 } : { type: "auth-missing" });
       return;
     }
-    unauthorized(error.message || "This page is not authorized.");
+    unauthorized(error.message || t("This page is not authorized."));
     return;
   }
   if (state.role !== "owner") {
