@@ -1,3 +1,4 @@
+use crate::i18n::{t, tf};
 use crate::navigation::Target;
 use rc_troll_server::{Desktop, Session};
 pub use rc_troll_session::Accent;
@@ -151,7 +152,10 @@ impl Model {
                     .unwrap_or_default(),
                 alive: Some(true),
                 refusal: (!local && s.connection != "connected").then(|| {
-                    format!("no live status from {host}, so its pane may hold another run")
+                    tf(
+                        "no live status from {host}, so its pane may hold another run",
+                        &[("host", &host)],
+                    )
                 }),
             };
             let row = Row {
@@ -167,19 +171,20 @@ impl Model {
                 title: title.clone(),
                 tab: title,
                 detail: if prompt {
-                    let ask = if s.status_detail.is_empty() {
-                        "Needs you".into()
+                    let detail = detail_text(&s.status_detail);
+                    let ask = if detail.is_empty() {
+                        t("Needs you").into()
                     } else {
-                        format!("Needs you · {}", s.status_detail)
+                        tf("Needs you · {detail}", &[("detail", detail)])
                     };
                     joined(ask, running(tasks))
                 } else if s.status_detail.is_empty() {
                     joined(running(tasks), s.title)
                 } else {
-                    joined(running(tasks), s.status_detail)
+                    joined(running(tasks), detail_text(&s.status_detail).to_string())
                 },
                 detail_primary: needs || s.status == "idle",
-                age: duration(now - updated),
+                age: age_text(now - updated),
                 accent,
                 working,
                 tasks,
@@ -203,11 +208,34 @@ impl Model {
     }
 }
 
+/// The age of an event in the compact form of `duration`, with a localized unit.
+fn age_text(seconds: i64) -> String {
+    let raw = duration(seconds);
+    let split = raw.find(|c: char| !c.is_ascii_digit()).unwrap_or(raw.len());
+    let (number, unit) = raw.split_at(split);
+    match unit {
+        "s" => tf("{seconds}s", &[("seconds", number)]),
+        "m" => tf("{minutes}m", &[("minutes", number)]),
+        "h" => tf("{hours}h", &[("hours", number)]),
+        "d" => tf("{days}d", &[("days", number)]),
+        _ => raw,
+    }
+}
+
+/// The two fixed status details from the session scanner. Any other detail comes from the agent.
+fn detail_text(detail: &str) -> &str {
+    match detail {
+        "finished" => t("finished"),
+        "input needed" => t("input needed"),
+        other => other,
+    }
+}
+
 fn running(tasks: u32) -> String {
     match tasks {
         0 => String::new(),
-        1 => "1 task running".into(),
-        count => format!("{count} tasks running"),
+        1 => t("1 task running").into(),
+        count => tf("{count} tasks running", &[("count", &count.to_string())]),
     }
 }
 
@@ -215,6 +243,7 @@ fn joined(first: String, second: String) -> String {
     match (first.is_empty(), second.is_empty()) {
         (true, _) => second,
         (_, true) => first,
+        _ if crate::i18n::current() == crate::i18n::Lang::ZhTw => format!("{first}，{second}"),
         _ => format!("{first}, {second}"),
     }
 }
@@ -259,9 +288,9 @@ fn group_rows(
     }));
     let empty_hint = groups.is_empty().then(|| {
         if installed {
-            "No sessions to show."
+            t("No sessions to show.")
         } else {
-            "No events directory yet.\nOpen Settings → Integrations to set up your agents."
+            t("No events directory yet.\nOpen Settings → Integrations to set up your agents.")
         }
         .into()
     });
@@ -292,9 +321,13 @@ fn shared_refusal(row: &Row, rows: &[(u8, State, Row)]) -> Option<String> {
         })
         .count();
     (count > 1).then(|| {
-        format!(
-            "pane {} is shared by {count} sessions on {}",
-            t.pane, t.host
+        crate::i18n::tf(
+            "pane {pane} is shared by {count} sessions on {host}",
+            &[
+                ("pane", &t.pane),
+                ("count", &count.to_string()),
+                ("host", &t.host),
+            ],
         )
     })
 }

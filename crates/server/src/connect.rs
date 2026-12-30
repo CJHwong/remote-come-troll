@@ -698,7 +698,7 @@ impl Connect {
                 // SAFETY: the pid came from a live child and SIGTERM has no memory preconditions.
                 unsafe { libc::kill(pid as i32, libc::SIGTERM) };
             }
-            match timeout(Duration::from_secs(4), child.wait()).await {
+            match timeout(Duration::from_secs(1), child.wait()).await {
                 Ok(status) => {
                     status.map_err(|e| error(e.to_string()))?;
                 }

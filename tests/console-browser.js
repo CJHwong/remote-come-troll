@@ -2102,12 +2102,224 @@ async (page) => {
     await fine.close();
   }
 
+  /// Before the first state arrives, the list shows its waiting animation, not an empty list.
+  async function checkConnecting() {
+    const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-TW" });
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(8000);
+    const errors = [];
+    tab.on("pageerror", (error) => errors.push(String(error)));
+    try {
+      await tab.route("**/api/events*", (route) => route.fulfill({ status: 204, body: "" }));
+      await tab.goto(`ORIGIN/#token=TOKEN`);
+      await tab.locator(".threads-connecting").waitFor();
+      expect((await tab.locator(".threads-empty").count()) === 0, "the empty list shows before the first state");
+      expect((await tab.locator(".connecting-title").innerText()).includes("正在連線至工作階段"), "the connecting text is missing");
+      expect((await tab.locator(".connecting-row").count()) === 3, "the connecting rows are missing");
+      expect(await tab.locator(".connecting-art .troll-figure").evaluate((node) => node.getAnimations().length > 0), "the connecting art does not move");
+      expect(!errors.length, errors.join("\n"));
+    } finally {
+      await context.close();
+    }
+  }
+
+  /// Offline machines share one sleeping cave. Several offline machines do not repeat it.
+  async function checkOfflineCave() {
+    const context = await browser.newContext({ viewport: DESKTOP });
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(8000);
+    const errors = [];
+    tab.on("pageerror", (error) => errors.push(String(error)));
+    try {
+      await tab.addInitScript(() => { delete window.EventSource; });
+      await tab.route("**/api/state*", (route) => route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          sessions: [],
+          remoteErrors: {
+            office: "ssh: connect to host office port 22: Connection timed out",
+            lab: "ssh: connect to host lab port 22: Connection refused",
+          },
+          remoteLoading: [],
+          hosts: ["office", "lab"],
+          serverTime: Date.now(),
+          tmuxAvailable: true,
+        }),
+      }));
+      await tab.goto(`ORIGIN/#token=TOKEN`);
+      await tab.locator(".host-offline").first().waitFor();
+      expect((await tab.locator(".host-offline").count()) === 2, "the offline machines are missing");
+      expect((await tab.locator(".offline-cave").count()) === 1, "the offline caves duplicate");
+      expect((await tab.locator(".host-offline").first().locator(".offline-cave").count()) === 1, "the cave is not on the first offline machine");
+      expect(await tab.locator(".offline-cave .troll-figure").evaluate((node) => node.getAnimations().length > 0), "the offline troll does not move");
+      expect(!(await tab.locator(".threads-connecting").count()), "the connecting cave shows at the same time");
+      expect(!errors.length, errors.join("\n"));
+    } finally {
+      await context.close();
+    }
+  }
+
+  /// On a phone the usage strip stays at the bottom of the list while the list loads.
+  async function checkPhoneUsageBottom() {
+    const context = await browser.newContext({ viewport: PHONE, hasTouch: true, isMobile: true });
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(8000);
+    const errors = [];
+    tab.on("pageerror", (error) => errors.push(String(error)));
+    try {
+      await tab.route("**/api/events*", (route) => route.fulfill({ status: 204, body: "" }));
+      await tab.route("**/api/usage*", (route) => route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          machines: [{
+            host: "Local",
+            readAt: Math.floor(Date.now() / 1000),
+            reading: false,
+            readings: [{ provider: "claude", state: "working", windows: [{ span: "weekly", used_percent: 87, resets_at: Math.floor(Date.now() / 1000) + 3600 }] }],
+          }],
+        }),
+      }));
+      await tab.goto(`ORIGIN/#token=TOKEN`);
+      await tab.locator(".threads-connecting").waitFor();
+      await tab.locator(".usage-row").waitFor();
+      await tab.waitForTimeout(200);
+      const spots = await tab.evaluate(() => {
+        const usage = document.querySelector("#usage").getBoundingClientRect();
+        const foot = document.querySelector(".side-foot").getBoundingClientRect();
+        return { usageBottom: Math.round(usage.bottom), footTop: Math.round(foot.top) };
+      });
+      expect(spots.footTop - spots.usageBottom >= 8 && spots.footTop - spots.usageBottom <= 14, `the usage strip is ${spots.footTop - spots.usageBottom} px above the footer while loading`);
+      expect(!errors.length, errors.join("\n"));
+    } finally {
+      await context.close();
+    }
+  }
+
+  /// The console follows the browser language, and a choice in Settings overrides it.
+  async function checkLanguage() {
+    const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-TW" });
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(8000);
+    const errors = [];
+    tab.on("pageerror", (error) => errors.push(String(error)));
+    const waitTitle = (text) => tab.waitForFunction((want) => document.title === want, text);
+    try {
+      await tab.goto(`ORIGIN/#token=TOKEN`);
+      await tab.locator('.thread[data-session="asks"]').waitFor({ state: "attached" });
+      await waitTitle("遠端來戳");
+      expect((await tab.locator("html").getAttribute("lang")) === "zh-TW", "the page does not name its language");
+      expect((await tab.locator(".brand-name").textContent()).trim() === "遠端來戳", "the brand is not 遠端來戳");
+      expect((await row(tab, "asks").innerText()).includes("需要你"), "a waiting row did not use the Chinese state");
+      expect((await tab.locator(".brand-actions .settings-btn").getAttribute("title")) === "設定", "the settings button is not translated");
+      await tab.locator(".brand-actions .settings-btn").click();
+      await tab.locator("#settings-dialog[open]").waitFor();
+      expect((await tab.locator("#settings-title").textContent()).trim() === "設定", "the settings heading is not translated");
+      expect((await tab.locator('#language-choices [data-language-choice="system"]').textContent()).trim() === "系統", "the System choice is not translated");
+      expect((await tab.locator('#language-choices [data-language-choice="system"]').getAttribute("aria-pressed")) === "true", "the system language is not selected");
+      await tab.locator('#language-choices [data-language-choice="en"]').click();
+      await waitTitle("Remote Come Troll");
+      expect((await tab.locator("html").getAttribute("lang")) === "en", "English was not applied");
+      expect((await tab.locator("#settings-title").textContent()).trim() === "Settings", "the settings heading stayed translated");
+      expect((await tab.evaluate(() => localStorage.getItem("rct-language"))) === "en", "the English choice was not stored");
+      await tab.locator("#settings-done").click();
+      await tab.reload();
+      await tab.locator('.thread[data-session="asks"]').waitFor({ state: "attached" });
+      await waitTitle("Remote Come Troll");
+      expect((await tab.locator(".brand-name").textContent()).trim() === "Remote Come Troll", "the reload lost English");
+      await tab.locator(".brand-actions .settings-btn").click();
+      await tab.locator("#settings-dialog[open]").waitFor();
+      await tab.locator('#language-choices [data-language-choice="zh-TW"]').click();
+      await waitTitle("遠端來戳");
+      expect((await tab.locator('#language-choices [data-language-choice="zh-TW"]').getAttribute("aria-pressed")) === "true", "繁體中文 is not selected");
+      await tab.locator("#settings-done").click();
+      await tab.reload();
+      await tab.locator('.thread[data-session="asks"]').waitFor({ state: "attached" });
+      await waitTitle("遠端來戳");
+      expect((await row(tab, "asks").innerText()).includes("需要你"), "the reload lost Chinese");
+      expect(!errors.length, errors.join("\n"));
+    } finally {
+      await context.close();
+    }
+  }
+
+  /// An unfolded phone keeps the cover panel by default. With the list hidden, it offers a
+  /// draggable split view between the conversation and the side panel.
+  async function checkSplitPhone() {
+    const { tab, close } = await open(FOLDABLE, true);
+    const panel = tab.locator("#file-panel");
+    const main = tab.locator(".main");
+    const split = tab.locator("#file-split");
+    const size = async (locator) => {
+      const box = await locator.boundingBox();
+      return { width: Math.round(box.width), x: Math.round(box.x) };
+    };
+    await choose(tab, "needle");
+    await tab.locator("#menu-btn").click();
+    await tab.waitForFunction(() => document.querySelector("#app").classList.contains("list-closed"));
+    await tab.locator("#screen-btn").click();
+    await panel.waitFor();
+    expect(await split.isVisible(), "the split option is missing with the list hidden");
+    expect((await split.getAttribute("aria-pressed")) === "false", "cover mode is not the default");
+    expect(await main.evaluate((node) => node.inert), "cover mode leaves the conversation open");
+    expect((await size(panel)).width === 440, `the cover panel is ${(await size(panel)).width} px`);
+    expect(!(await tab.locator("#panel-border").isVisible()), "cover mode shows a resize border");
+
+    await split.click();
+    expect((await split.getAttribute("aria-pressed")) === "true", "split did not turn on");
+    expect(!(await main.evaluate((node) => node.inert)), "split mode locks the conversation");
+    expect(await tab.locator("#file-backdrop").isHidden(), "split mode keeps the backdrop");
+    expect(await tab.locator("#panel-border").isVisible(), "split mode has no resize border");
+    expect(Math.abs((await size(panel)).width - 360) <= 2, `the split is ${(await size(panel)).width} px, not half`);
+    expect(Math.abs((await size(main)).width - 360) <= 2, `the chat is ${(await size(main)).width} px, not half`);
+    expect((await size(panel)).x === (await size(main)).width, "the panes overlap");
+
+    const drag = async (x) => {
+      const border = await tab.locator("#panel-border").boundingBox();
+      await tab.mouse.move(border.x + 6, 400);
+      await tab.mouse.down();
+      await tab.mouse.move(x, 400, { steps: 6 });
+      await tab.mouse.up();
+    };
+    await drag(300);
+    expect(Math.abs((await size(panel)).width - 426) <= 3, `the drag gave ${(await size(panel)).width} px`);
+    await drag(10);
+    expect((await size(panel)).width === 460 && (await size(main)).width === 260, `the drag passed the chat limit: ${(await size(panel)).width}/${(await size(main)).width}`);
+    await drag(710);
+    expect((await size(panel)).width === 260 && (await size(main)).width === 460, `the drag passed the panel limit: ${(await size(panel)).width}/${(await size(main)).width}`);
+    await tab.locator("#panel-border").dblclick({ position: { x: 6, y: 300 } });
+    expect(Math.abs((await size(panel)).width - 360) <= 2, "double click did not restore the half split");
+
+    await split.click();
+    expect(!(await tab.locator("#panel-border").isVisible()), "cover mode kept the border");
+    expect(await main.evaluate((node) => node.inert), "cover mode does not lock the conversation");
+    expect((await size(panel)).width === 440, `the cover panel is ${(await size(panel)).width} px`);
+
+    await split.click();
+    expect((await split.getAttribute("aria-pressed")) === "true", "split did not turn on again");
+    const leaving = await tab.evaluate(async () => {
+      document.querySelector("#menu-btn").click();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return Math.round(document.querySelector("#file-panel").getBoundingClientRect().left);
+    });
+    expect(leaving >= 350, `the panel left from ${leaving} px, not from the split edge`);
+    await panel.waitFor({ state: "hidden" });
+    expect(!(await tab.locator("#app").evaluate((node) => node.classList.contains("list-closed"))), "the list did not return");
+    expect(!(await split.isVisible()), "the split option stayed after the list returned");
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
+    await checkConnecting();
+    await checkOfflineCave();
+    await checkPhoneUsageBottom();
+    await checkLanguage();
     await checkAnswers();
     await Promise.all([
       checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
-      checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(),
+      checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await checkLargeScreen();

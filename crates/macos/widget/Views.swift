@@ -121,7 +121,7 @@ struct ReadingRow: View {
         Text(line.title).font(.system(size: 12.5)).lineLimit(1).frame(width: 52, alignment: .leading)
       }
       if !reading.working {
-        Text("Not working").font(.system(size: 11)).foregroundStyle(.secondary)
+        Text(L("Not working")).font(.system(size: 11)).foregroundStyle(.secondary)
         Spacer(minLength: 0)
       } else if compact, let worst = reading.worstWindow(at: entry.date) {
         Meter(window: worst, tint: tint, date: entry.date)
@@ -165,7 +165,7 @@ struct ToolBlock: View {
           .lineLimit(1)
         }
       } else {
-        Text(reading.reason ?? "Not working").font(.system(size: 11)).foregroundStyle(.secondary)
+        Text(reading.reason ?? L("Not working")).font(.system(size: 11)).foregroundStyle(.secondary)
           .lineLimit(2)
       }
     }
@@ -174,7 +174,9 @@ struct ToolBlock: View {
 
   private func left(_ window: Window) -> String {
     let left = window.left(at: entry.date)
-    return left.isEmpty || left == "reset" ? left : "\(left) left"
+    if left.isEmpty { return left }
+    if left == "reset" { return L("reset") }
+    return String(format: L("%@ left"), left)
   }
 }
 
@@ -209,8 +211,8 @@ struct UsageFace: View {
         }
         footer(snapshot)
       } else {
-        Text("Plan usage").font(.headline)
-        Text("Choose the tools to track in Remote Come Troll, Settings, Plan usage.")
+        Text(L("Plan usage")).font(.headline)
+        Text(L("Choose the tools to track in Remote Come Troll, Settings, Plan usage."))
           .font(.caption).foregroundStyle(.secondary)
         Spacer(minLength: 0)
       }
@@ -221,9 +223,12 @@ struct UsageFace: View {
   private func footer(_ snapshot: Snapshot) -> some View {
     Group {
       if entry.stale {
-        Text("Not updating").foregroundStyle(Palette.warn)
+        Text(L("Not updating")).foregroundStyle(Palette.warn)
       } else if let read = snapshot.readDate {
-        Text("Read at \(read, style: .time)").foregroundStyle(.tertiary)
+        HStack(spacing: 3) {
+          Text(L("Read at")).foregroundStyle(.tertiary)
+          Text(read, style: .time).foregroundStyle(.tertiary)
+        }
       }
     }
     .font(.system(size: 8, design: .monospaced))

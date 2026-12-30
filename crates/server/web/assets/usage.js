@@ -1,6 +1,7 @@
 // Plan usage per machine, under the session list. The server decides when to
 // read each machine. The page only asks for the latest numbers once a minute.
 // A tap expands a row in place. A floating card covered the rows on a phone.
+import { currentLanguage, t } from "./i18n.js";
 const strip = document.querySelector("#usage");
 
 const POLL_MS = 60_000;
@@ -12,6 +13,7 @@ const LOGOS = { ollama: "i-ollama", codex: "i-openai", claude: "i-claude" };
 const NAMES = { ollama: "Ollama", codex: "Codex", claude: "Claude" };
 const SPANS = { session: "5h", weekly: "7d" };
 const SPAN_NAMES = { session: "5 hours", weekly: "7 days" };
+const locale = () => (currentLanguage() === "zh-TW" ? "zh-TW" : []);
 
 let machines = [];
 let selected = null;
@@ -49,7 +51,7 @@ function bar(value) {
 
 function meter(window, wide) {
   const node = el("span", ["meter", wide ? "wide" : "", level(window.used_percent)].filter(Boolean).join(" "));
-  const label = el("span", "", `${SPANS[window.span]} `);
+  const label = el("span", "", `${t(SPANS[window.span])} `);
   label.append(el("b", "", percent(window.used_percent)));
   node.append(label, bar(window.used_percent));
   return node;
@@ -69,12 +71,12 @@ function row(machine, reading) {
   button.addEventListener("click", () => toggle(machine.host, reading.provider));
   button.append(logo(reading.provider), el("span", "usage-name", NAMES[reading.provider] || reading.provider));
   if (reading.state !== "working") {
-    button.append(el("span", "usage-note", "Not working"));
+    button.append(el("span", "usage-note", t("Not working")));
     return button;
   }
   const windows = planWindows(reading);
   if (!windows.length) {
-    button.append(el("span", "usage-note", "No plan limit"));
+    button.append(el("span", "usage-note", t("No plan limit")));
     return button;
   }
   for (const window of windows) button.append(meter(window, windows.length === 1));
@@ -92,7 +94,7 @@ function renderStrip() {
   for (const machine of shown) {
     // One machine needs no label: the session list above already names it.
     if (shown.length > 1 || machine.error) {
-      strip.append(el("div", `usage-host${machine.error ? " failed" : ""}`, machine.host));
+      strip.append(el("div", `usage-host${machine.error ? " failed" : ""}`, machine.host === LOCAL ? t("Local") : machine.host));
     }
     // A phone has no hover, so the reason is a line, not a tooltip.
     if (machine.error) strip.append(el("div", "usage-error", machine.error));
@@ -104,26 +106,26 @@ function renderStrip() {
 }
 
 function clock(seconds) {
-  return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return new Date(seconds * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
 function until(seconds) {
   const minutes = Math.max(0, Math.round((seconds * 1000 - Date.now()) / 60_000));
   const days = Math.floor(minutes / 1440);
   const hours = Math.floor((minutes % 1440) / 60);
-  if (days) return `${days}d ${hours}h`;
-  return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+  if (days) return t("{days}d {hours}h", { days, hours });
+  return hours ? t("{hours}h {minutes}m", { hours, minutes: minutes % 60 }) : t("{minutes}m", { minutes });
 }
 
 function resetText(window) {
-  if (!window.resets_at) return "No reset time reported";
-  const date = new Date(window.resets_at * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
-  return `Resets in ${until(window.resets_at)}, ${date} ${clock(window.resets_at)}`;
+  if (!window.resets_at) return t("No reset time reported");
+  const date = new Date(window.resets_at * 1000).toLocaleDateString(locale(), { month: "short", day: "numeric" });
+  return t("Resets in {until}, {date} {time}", { until: until(window.resets_at), date, time: clock(window.resets_at) });
 }
 
 function windowLine(window) {
   const line = el("div", ["line", level(window.used_percent)].filter(Boolean).join(" "));
-  const name = window.model ? `${window.model} ${SPANS[window.span]}` : SPAN_NAMES[window.span];
+  const name = window.model ? `${window.model} ${t(SPANS[window.span])}` : t(SPAN_NAMES[window.span]);
   line.append(el("span", "", name), bar(window.used_percent), el("b", "", percent(window.used_percent)));
   return [line, el("div", "reset", resetText(window))];
 }
@@ -133,13 +135,16 @@ function detail(machine, reading) {
   if (reading.state === "working") {
     for (const window of reading.windows || []) box.append(...windowLine(window));
     if (!planWindows(reading).some((window) => window.span === "session")) {
-      box.append(el("div", "note", "This plan reports no 5-hour limit."));
+      box.append(el("div", "note", t("This plan reports no 5-hour limit.")));
     }
   } else {
-    box.append(el("p", "problem", reading.reason || "The last read failed."));
+    box.append(el("p", "problem", reading.reason || t("The last read failed.")));
   }
-  const when = machine.readAt ? `Read at ${clock(machine.readAt / 1000)}` : "";
-  box.append(el("div", "read", machine.reading ? `${when}. Reading again` : when));
+  const time = machine.readAt ? clock(machine.readAt / 1000) : "";
+  const when = machine.reading
+    ? (time ? t("Read at {time}. Reading again", { time }) : t("Reading again"))
+    : (time ? t("Read at {time}", { time }) : "");
+  box.append(el("div", "read", when));
   return box;
 }
 
@@ -192,5 +197,6 @@ export function startUsage() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") void load();
   });
+  document.addEventListener("rc-language", render);
   void load();
 }

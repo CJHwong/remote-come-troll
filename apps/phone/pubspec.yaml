@@ -2,13 +2,15 @@ name: remote_come_troll_phone
 description: A phone shell for Remote Come Troll over dumbpipe.
 publish_to: 'none'
 
-version: 0.15.0+37
+version: 0.16.0+38
 
 environment:
   sdk: ^3.12.2
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
   crypto: ^3.0.8
   cupertino_icons: ^2.0.0

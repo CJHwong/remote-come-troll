@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">遠端來戳</string>
+    <string name="channel_live">執行中的工作階段</string>
+    <string name="channel_needs">需要你</string>
+    <string name="channel_failed">失敗</string>
+    <string name="channel_finished">已完成</string>
+    <string name="more">以及其他 %1$d 項</string>
+    <string name="action_reply">回覆</string>
+    <string name="reply_to">回覆 %1$s</string>
+    <string name="sending_reply">正在傳送你的回覆</string>
+    <string name="reply_sent">回覆已傳送</string>
+    <string name="reply_unconfirmed">回覆未確認。%1$s</string>
+    <string name="reply_body">%1$s\n\n你的回覆：%2$s</string>
+    <string name="app_closed_reply">應用程式已關閉。請開啟應用程式並再次傳送回覆。</string>
+</resources>

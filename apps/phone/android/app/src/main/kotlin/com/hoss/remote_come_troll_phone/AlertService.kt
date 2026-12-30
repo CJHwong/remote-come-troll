@@ -122,7 +122,12 @@ class ReplyReceiver : BroadcastReceiver() {
         if (text.isEmpty()) return
         val channel = Alerts.channel
         if (channel == null) {
-            Alerts.replied(context, target, text, "The app is closed. Open it and send the reply again.")
+            Alerts.replied(
+                context,
+                target,
+                text,
+                context.getString(R.string.app_closed_reply),
+            )
             return
         }
         Alerts.sending(context, target)

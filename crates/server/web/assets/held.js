@@ -1,5 +1,6 @@
 // A message from another agent that waits for you. The troll holds it above the message box
 // until you send it or drop it.
+import { t } from "./i18n.js";
 import { button, el, foldingDock } from "./question.js";
 import { peek } from "./troll.js";
 
@@ -25,10 +26,10 @@ const decision = ({ task, receiverMode }) => `${task} ${receiverMode}`;
 /** Everything that waits. The row of a session and the full list give the same words. */
 const summary = (list) => list.map(decision).sort().join("\n");
 
-const senderName = ({ title, host }, unnamed) => `${visible(title) || unnamed}${host === "Local" ? "" : ` on ${host}`}`;
+const senderName = ({ title, host }, unnamed) => `${visible(title) || unnamed}${host === "Local" ? "" : t(" on {host}", { host })}`;
 
 /** You can open another session while a note shows, so it names its own. */
-const inSession = ({ title }, words) => `${title || "A session"}: ${words}`;
+const inSession = ({ title }, words) => t("{title}: {words}", { title: title || t("A session"), words });
 
 /** `api` holds load, act, sent, report, room, offline, agentName, agentMark and clock. */
 export function heldPanel(root, api) {
@@ -106,7 +107,7 @@ export function heldPanel(root, api) {
     }
   }
 
-  const place = () => (messages.length > 1 ? `1 of ${messages.length}` : "");
+  const place = () => (messages.length > 1 ? t("1 of {total}", { total: messages.length }) : "");
 
   function show(list) {
     messages = list;
@@ -199,9 +200,9 @@ export function heldPanel(root, api) {
     words.prepend(el("time", { textContent: api.clock(time) }));
     const all = button("plain", () => {
       const open = words.classList.toggle("open");
-      all.lastChild.data = open ? "Show less" : "Show more";
+      all.lastChild.data = open ? t("Show less") : t("Show more");
       all.ariaExpanded = String(open);
-    }, "Show more");
+    }, t("Show more"));
     all.ariaExpanded = "false";
     return el("div", { className: "held-letter" }, words, all);
   }
@@ -215,24 +216,24 @@ export function heldPanel(root, api) {
   function card(message) {
     const { task, sender, step } = message;
     const receiver = api.agentName(session);
-    const from = senderName(sender, "An agent");
+    const from = senderName(sender, t("An agent"));
     // A name with a hyphen stays on one line.
     const mode = (name) => (MODES[name] || name).replaceAll("-", "\u2011");
     const problem = el("p", { className: "dock-problem", role: "alert", hidden: true });
-    const why = el("p", { className: "held-why" }, el("strong", { textContent: "Why it waits. " }), message.reason);
+    const why = el("p", { className: "held-why" }, el("strong", { textContent: t("Why it waits. ") }), message.reason);
     const sides = el(
       "dl",
       { className: "held-sides" },
-      side(sender.agent, "Sender", mode(message.senderMode)),
-      side(receiver, "Receiver", mode(message.receiverMode)),
-      step > 1 && side("", "Step", `${step} of ${LAST_STEP}`),
+      side(sender.agent, t("Sender"), t(mode(message.senderMode))),
+      side(receiver, t("Receiver"), t(mode(message.receiverMode))),
+      step > 1 && side("", t("Step"), t("{step} of {total}", { step, total: LAST_STEP })),
     );
-    const drop = button("plain", () => void act("drop", drop, "Dropping"), "Drop it");
-    const send = button("done", () => void act("release", send, "Sending"), "Send it");
+    const drop = button("plain", () => void act("drop", drop, t("Dropping")), t("Drop it"));
+    const send = button("done", () => void act("release", send, t("Sending")), t("Send it"));
     const middle = el("span", { className: "held-place", textContent: place() });
     const parts = {
-      title: `${from} has a message for ${receiver}`,
-      label: `A message from ${from} waits for you`,
+      title: t("{from} has a message for {receiver}", { from, receiver }),
+      label: t("A message from {from} waits for you", { from }),
       content: [problem, letter(message), why, sides],
       foot: el("div", { className: "dock-foot dock-steps" }, drop, middle, send),
     };
@@ -266,7 +267,7 @@ export function heldPanel(root, api) {
       root.classList.toggle("busy", busy());
       quiet = true;
     }
-    if (action === "release" && !reason) api.sent(senderName(message.sender, "that agent"));
+    if (action === "release" && !reason) api.sent(senderName(message.sender, t("that agent")));
     if (asked !== session) {
       if (reason) api.report(inSession(asked, reason));
       // After a switch and back, the news waited for this answer.
@@ -297,5 +298,12 @@ export function heldPanel(root, api) {
     // A slide knows where it ends, and it made the room before it started.
     if (!root.getAnimations().length && !root.style.translate) fit();
   }).observe(root);
-  return { update };
+  /** Redraw the card in a new language without reading the computer again. */
+  function redraw() {
+    if (!messages.length) return;
+    remove();
+    show(messages);
+  }
+
+  return { update, redraw };
 }

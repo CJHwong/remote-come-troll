@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'pairing.dart';
+import 'l10n.dart';
 
 class ScannerPage extends StatefulWidget {
   const ScannerPage({super.key});
@@ -30,7 +31,7 @@ class _ScannerPageState extends State<ScannerPage> {
     }
     if (capture.barcodes.isNotEmpty && _problem == null) {
       setState(() {
-        _problem = 'That is not a Remote Come Troll pairing code.';
+        _problem = L10n.t('That is not a Remote Come Troll pairing code.');
       });
     }
   }
@@ -39,12 +40,12 @@ class _ScannerPageState extends State<ScannerPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Scan the pairing code'),
+        title: Text(L10n.t('Scan the pairing code')),
         actions: [
           IconButton(
             onPressed: () => _controller.toggleTorch(),
             icon: const Icon(Icons.flashlight_on),
-            tooltip: 'Torch',
+            tooltip: L10n.t('Torch'),
           ),
         ],
       ),
@@ -58,7 +59,9 @@ class _ScannerPageState extends State<ScannerPage> {
               padding: const EdgeInsets.all(24),
               child: Text(
                 _problem ??
-                    'Point the camera at the QR code in the Connect panel.',
+                    L10n.t(
+                      'Point the camera at the QR code in the Connect panel.',
+                    ),
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: Colors.white,

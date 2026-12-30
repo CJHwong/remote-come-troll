@@ -44,7 +44,9 @@ struct DashboardBackground: View {
 
 /// "1d 19h left", or "reset" once the reset time has passed.
 private func countdown(_ left: String) -> String {
-  left.isEmpty || left == "reset" ? left : "\(left) left"
+  if left.isEmpty { return left }
+  if left == "reset" { return L("reset") }
+  return String(format: L("%@ left"), left)
 }
 
 /// Angles run from 180 (0%) to 360 (100%), clockwise across the top.
@@ -172,7 +174,9 @@ struct Dial: View {
     .frame(width: geometry.width, height: geometry.height, alignment: .topLeading)
     .opacity(dim ? 0.5 : 1)
     .accessibilityElement()
-    .accessibilityValue(percent.map { "\(Int($0.rounded())) percent" } ?? "Not working")
+    .accessibilityValue(
+      percent.map { String(format: L("%d percent"), Int($0.rounded())) } ?? L("Not working")
+    )
   }
 }
 
@@ -204,7 +208,7 @@ struct ShortBar: View {
     let used = window.used(at: date)
     VStack(spacing: 2) {
       HStack(spacing: 3) {
-        (Text("5h ").foregroundColor(Dash.tertiary)
+        (Text(L("5h") + " ").foregroundColor(Dash.tertiary)
           + Text(countdown(window.left(at: date))).foregroundColor(Dash.secondary))
           .lineLimit(1)
         Spacer(minLength: 2)
@@ -249,7 +253,7 @@ struct DialColumn: View {
           Text("\(primary.label) ").foregroundColor(Dash.tertiary)
             + Text(countdown(primary.left(at: entry.date)))
         } else {
-          Text("Not working")
+          Text(L("Not working"))
         }
       }
       .font(.system(size: 10, weight: .medium)).foregroundStyle(Dash.secondary).lineLimit(1)
@@ -293,7 +297,7 @@ struct DashboardFace: View {
   var body: some View {
     VStack(spacing: 4) {
       if lines.isEmpty {
-        Text("Choose the tools to track in Remote Come Troll, Settings, Plan usage.")
+        Text(L("Choose the tools to track in Remote Come Troll, Settings, Plan usage."))
           .font(.system(size: 11)).foregroundStyle(Dash.secondary).multilineTextAlignment(.center)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -315,9 +319,12 @@ struct DashboardFace: View {
     HStack(spacing: 4) {
       if entry.stale {
         Circle().fill(Dash.warn).frame(width: 5, height: 5)
-        Text("Not updating").foregroundStyle(Dash.warn)
+        Text(L("Not updating")).foregroundStyle(Dash.warn)
       } else if let read = entry.snapshot?.readDate {
-        Text("Read at \(read, style: .time)").foregroundStyle(Dash.tertiary.opacity(0.8))
+        HStack(spacing: 3) {
+          Text(L("Read at")).foregroundStyle(Dash.tertiary.opacity(0.8))
+          Text(read, style: .time).foregroundStyle(Dash.tertiary.opacity(0.8))
+        }
       }
     }
     // Centered, because the rounded corners clip a line at either edge.
@@ -373,8 +380,8 @@ struct DashboardFace: View {
     return VStack(spacing: 0) {
       HStack(spacing: 0) {
         Color.clear.frame(width: nameWidth, height: 1)
-        Text("5-hour").frame(maxWidth: .infinity)
-        Text("7-day").frame(maxWidth: .infinity)
+        Text(L("5-hour")).frame(maxWidth: .infinity)
+        Text(L("7-day")).frame(maxWidth: .infinity)
       }
       .font(.system(size: 9.5, weight: .medium)).foregroundStyle(Dash.tertiary)
       ForEach(Array(shown.enumerated()), id: \.element.id) { index, line in
@@ -387,7 +394,7 @@ struct DashboardFace: View {
             DialCell(window: reading.planWindows.first { $0.span == "session" }, tint: tint, entry: entry)
             DialCell(window: reading.planWindows.first { $0.span == "weekly" }, tint: tint, entry: entry)
           } else {
-            Text(reading.reason ?? "Not working").font(.system(size: 10)).foregroundStyle(Dash.secondary)
+            Text(reading.reason ?? L("Not working")).font(.system(size: 10)).foregroundStyle(Dash.secondary)
               .lineLimit(2).frame(maxWidth: .infinity)
           }
         }

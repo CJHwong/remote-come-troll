@@ -7,6 +7,7 @@ import 'dart:math';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'l10n.dart';
 
 abstract class PipeTransport {
   Future<void> start(String ticket, int port, {String? token, String? code});
@@ -137,7 +138,7 @@ class DumbpipeTransport implements PipeTransport {
     final endpoint = _endpoint;
     if (endpoint == null) {
       throw TransportError(
-        'The pipe library is too old to read a ticket. Update the app.',
+        L10n.t('The pipe library is too old to read a ticket. Update the app.'),
       );
     }
     final ticket = ticketText.toNativeUtf8();
@@ -170,7 +171,7 @@ class DumbpipeTransport implements PipeTransport {
     final output = malloc<Uint8>(64);
     try {
       if (_deviceKey!(secret, output) != 0) {
-        throw TransportError('Could not derive the device public key.');
+        throw TransportError(L10n.t('Could not derive the device public key.'));
       }
       return String.fromCharCodes(output.asTypedList(64));
     } finally {
@@ -200,7 +201,11 @@ class DumbpipeTransport implements PipeTransport {
     try {
       final result = _start!(ticket, port, secret, tokenPointer, codePointer);
       if (result != 0) {
-        throw TransportError('The pipe refused the ticket (code $result).');
+        throw TransportError(
+          L10n.t('The pipe refused the ticket (code {code}).', {
+            'code': '$result',
+          }),
+        );
       }
     } finally {
       malloc.free(ticket);
@@ -247,7 +252,9 @@ class DumbpipeTransport implements PipeTransport {
       }
     }
     if (generation != _generation) return;
-    throw TransportError('The computer did not answer through the ticket.');
+    throw TransportError(
+      L10n.t('The computer did not answer through the ticket.'),
+    );
   }
 }
 

@@ -1,4 +1,5 @@
 //! The login item belongs to the signed application bundle that calls this API.
+use crate::i18n::t;
 use objc2_service_management::{SMAppService, SMAppServiceStatus as Status};
 
 pub fn state() -> Status {
@@ -21,19 +22,19 @@ pub struct LoginView {
 
 pub fn view(status: Status) -> LoginView {
     let (on, note, needs_approval) = match status {
-        Status::Enabled => (true, "Starts when you log in.", false),
+        Status::Enabled => (true, t("Starts when you log in."), false),
         Status::RequiresApproval => (
             false,
-            "Registered, waiting for your approval in System Settings.",
+            t("Registered, waiting for your approval in System Settings."),
             true,
         ),
         Status::NotFound => (
             false,
-            "Off. The registered app copy is missing. Turn on to register this one.",
+            t("Off. The registered app copy is missing. Turn on to register this one."),
             false,
         ),
-        Status::NotRegistered => (false, "Off. Turn on to start when you log in.", false),
-        _ => (false, "The login item state is unknown.", false),
+        Status::NotRegistered => (false, t("Off. Turn on to start when you log in."), false),
+        _ => (false, t("The login item state is unknown."), false),
     };
     LoginView {
         on,

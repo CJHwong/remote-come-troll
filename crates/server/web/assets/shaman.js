@@ -1,4 +1,5 @@
 // This panel only reads the report and controls the run. Closing the tab needs no handoff.
+import { currentLanguage, t } from "./i18n.js";
 export function shamanSettings(dialog, state) {
   const get = (name) => dialog.querySelector("#shaman-" + name);
   const panel = dialog.querySelector("#shaman");
@@ -8,11 +9,12 @@ export function shamanSettings(dialog, state) {
   const targets = get("targets");
   const report = get("report");
   let available = [], timer, version = 0, run = null;
-  const stamp = (at) => new Date(at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const stamp = (at) => new Date(at).toLocaleString(currentLanguage() === "zh-TW" ? "zh-TW" : [], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const same = (a, b) => a.host === b.host && a.runtime === b.runtime && a.id === b.id;
   function name(target) {
     const row = available.find((s) => same(s, target)) || state.sessions.find((s) => same(s, target));
-    return (row?.title || target.id.slice(0, 12)) + " · " + target.runtime + " · " + target.host;
+    const host = target.host === "Local" ? t("Local") : target.host;
+    return (row?.title || target.id.slice(0, 12)) + " · " + target.runtime + " · " + host;
   }
 
   function list() {
@@ -27,35 +29,35 @@ export function shamanSettings(dialog, state) {
       label.append(box, name({ host, runtime, id }));
       targets.append(label);
     }
-    if (!rows.length) targets.textContent = "No sessions with a transcript are available.";
+    if (!rows.length) targets.textContent = t("No sessions with a transcript are available.");
   }
 
   function display(entries) {
     report.replaceChildren();
     const suggestions = entries.filter((e) => e.question);
-    get("review").querySelector("summary").textContent = "Morning report · " + suggestions.length;
+    get("review").querySelector("summary").textContent = t("Morning report · {count}", { count: suggestions.length });
     const note = document.createElement("p");
-    note.textContent = entries.length + " checks in the last seven days. Only suggestions appear below.";
+    note.textContent = t("{count} checks in the last seven days. Only suggestions appear below.", { count: entries.length });
     report.append(note);
     for (const e of suggestions.reverse()) {
       const item = document.createElement("article");
       const title = document.createElement("strong");
       title.textContent = name(e.target);
       const when = document.createElement("p");
-      when.textContent = stamp(e.at) + " · Idle at least 20 min · " + (e.decision === "ask" ? "For session" : "For you");
+      when.textContent = t("{time} · Idle at least 20 min · {target}", { time: stamp(e.at), target: e.decision === "ask" ? t("For session") : t("For you") });
       const question = document.createElement("div");
       question.textContent = e.question;
       const reason = document.createElement("p");
       reason.textContent = e.evidence;
       const progress = document.createElement("p");
-      progress.textContent = e.resumed ? "Later activity at " + stamp(e.resumed) : "No later activity observed.";
+      progress.textContent = e.resumed ? t("Later activity at {time}", { time: stamp(e.resumed) }) : t("No later activity observed.");
       const group = document.createElement("div");
       group.className = "segments";
-      for (const label of ["Useful", "Redundant", "Unsafe"]) {
+      for (const feedback of ["useful", "redundant", "unsafe"]) {
+        const label = feedback[0].toUpperCase() + feedback.slice(1);
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = label;
-        const feedback = label.toLowerCase();
+        button.textContent = t(label);
         button.setAttribute("aria-pressed", String(e.feedback === feedback));
         button.onclick = () => update({ action: "rate", target: e.target, at: e.at, feedback });
         group.append(button);
@@ -75,11 +77,11 @@ export function shamanSettings(dialog, state) {
       } : { cache: "no-store" });
       const data = await response.json();
       if (request !== version) return;
-      if (!response.ok) throw new Error(data.error || "Could not read the preview.");
+      if (!response.ok) throw new Error(data.error || t("Could not read the preview."));
       if (data.available) available = data.available;
       const changed = run?.until !== data.run?.until || JSON.stringify(run?.targets) !== JSON.stringify(data.run?.targets);
       run = data.run;
-      toggle.textContent = run ? "On" : "Off";
+      toggle.textContent = run ? t("On") : t("Off");
       toggle.setAttribute("aria-checked", String(!!run));
       if (reset || changed) list();
       until.disabled = !!run;
@@ -87,7 +89,7 @@ export function shamanSettings(dialog, state) {
         const end = new Date(run?.until || Date.now() + 8 * 60 * 60 * 1000);
         until.value = [end.getHours(), end.getMinutes()].map((v) => String(v).padStart(2, "0")).join(":");
       }
-      info.textContent = data.warning || (run ? "Watching until " + stamp(run.until) : "Select sessions, then turn on preview. Up to three checks per session in 24 hours.");
+      info.textContent = data.warning || (run ? t("Watching until {time}", { time: stamp(run.until) }) : t("Select sessions, then turn on preview. Up to three checks per session in 24 hours."));
       display(data.entries);
       toggle.disabled = false;
       if (run) timer = setTimeout(update, Math.max(1000, Math.min(30000, run.until - Date.now() + 100)));
@@ -103,7 +105,7 @@ export function shamanSettings(dialog, state) {
     if (run) return update({ action: "stop" });
     const selected = [...targets.querySelectorAll("input:checked")].map((box) => JSON.parse(box.value));
     if (!selected.length || !until.value) {
-      info.textContent = "Select at least one session and a stop time.";
+      info.textContent = t("Select at least one session and a stop time.");
       return;
     }
     const end = new Date();

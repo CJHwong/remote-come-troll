@@ -4,6 +4,7 @@ use super::{
     model::{Model, Row, Snapshot},
     navigation, on_main,
 };
+use crate::i18n::{t, tf};
 use notify::{RecursiveMode, Watcher};
 use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -203,7 +204,7 @@ impl Sources {
             &[],
         )?;
         if keeps_running_settings(&config) {
-            on_main(|c| c.config_error(Some(EMPTY_SETTINGS_NOTICE.into())));
+            on_main(|c| c.config_error(Some(empty_settings_notice().into())));
             return Ok(());
         }
         let old = crate::settings().ok_or("Missing menu settings")?;
@@ -239,8 +240,9 @@ impl Sources {
 }
 
 /// The notice for an empty settings file. The server uses the same rule.
-const EMPTY_SETTINGS_NOTICE: &str =
-    "The settings file is empty. The app keeps its running settings.";
+fn empty_settings_notice() -> &'static str {
+    t("The settings file is empty. The app keeps its running settings.")
+}
 
 /// An empty file is most often a save in progress, so the running routes and
 /// state folder stay. A missing default file is an intentional reset to defaults.
@@ -277,7 +279,9 @@ fn run(
                 }
                 Request::ReloadConfig => {
                     if let Err(error) = sources.reload(&options, &tx) {
-                        on_main(move |c| c.config_error(Some(format!("Configuration: {error}"))));
+                        on_main(move |c| {
+                            c.config_error(Some(tf("Configuration: {error}", &[("error", &error)])))
+                        });
                     }
                     Ok(())
                 }

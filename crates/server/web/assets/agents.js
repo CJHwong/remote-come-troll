@@ -1,4 +1,5 @@
 // The agents that the page knows. Every other agent keeps its own name and gets a neutral mark.
+import { t } from "./i18n.js";
 const logo = (id) => `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
 const PROMPT_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6l4 4-4 4M10.5 14H16"/></svg>';
 
@@ -17,7 +18,7 @@ export function agentKind(name) {
 const known = (name) => AGENTS[agentKind(name)];
 
 /** This is text and not HTML, because an unknown agent chose it by itself. */
-export const agentName = (name) => known(name)?.name || String(name || "Agent");
+export const agentName = (name) => known(name)?.name || String(name || t("Agent"));
 export const agentIcon = (name) => known(name)?.icon || PROMPT_ICON;
 /** The class that gives a mark its color. */
 export const agentClass = (name) => `mark ${agentKind(name) || "other"}`;

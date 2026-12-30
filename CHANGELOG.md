@@ -6,6 +6,36 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-30
+
+### Added
+
+- Traditional Chinese (Taiwan) interface for the macOS app, its Plan Usage widget, the web
+  console and the Android phone shell. The name in zh-TW is 遠端來戳. The Mac and web console
+  follow the system language, with a manual selector in Settings; the phone follows Android.
+- Split view on an unfolded phone. With the session list hidden, the panel header offers a
+  two-pane layout: chat and the side panel sit side by side, and the border resizes them.
+  Cover mode stays the default.
+- A cave animation with the troll while the session list connects. Offline machines show one
+  sleeping cave on the first offline card, not one per machine.
+
+### Changed
+
+- The Mac menu bar icon rests in its idle or working image, and makes one short row sweep when
+  work starts or stops.
+- Closing the app stops web connections and phone sharing in parallel, with a one-second limit
+  for each, instead of waiting up to nine seconds.
+- The web console settings dialog has a language section and a scrolling body above the Done
+  button. Usage labels no longer wrap in zh-TW, and on a phone the usage strip stays at the
+  bottom while the list loads.
+
+### Fixed
+
+- Claude usage reads a reset date with an explicit year, so the weekly reset time appears again.
+- No empty session list or "No tmux sessions." text shows before the first state arrives.
+- Missing template strings in the console no longer show `${escapeHtml(...)}` on screen.
+- The split view closes its panel from the split edge when the session list opens again.
+
 ## [0.15.0] - 2026-12-29
 
 ### Added

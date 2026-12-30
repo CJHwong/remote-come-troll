@@ -1,5 +1,6 @@
 //! Only an in-process listener started by this controller can be stopped by it.
 use super::MenuOptions;
+use crate::i18n::{t, tf};
 use objc2::AnyThread;
 use objc2_foundation::{NSString, NSUserDefaults};
 use sha2::{Digest, Sha256};
@@ -77,7 +78,11 @@ impl Snapshot {
 }
 
 /// The text shown when the console of an independent server cannot be opened from here.
-pub(super) const EXTERNAL_GUIDANCE: &str = "This web server was started outside the app. Run `rc-troll serve --open` in its terminal to open its console.";
+pub(super) fn external_guidance() -> &'static str {
+    t(
+        "This web server was started outside the app. Run `rc-troll serve --open` in its terminal to open its console.",
+    )
+}
 
 /// One process that listens on the server port, as the kernel reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,13 +99,13 @@ pub(super) struct ListenerProcess {
 /// another user's listener, so an empty list is refused rather than trusted.
 pub(super) fn verify_listener(processes: &[ListenerProcess], uid: u32) -> Result<(), String> {
     if processes.is_empty() {
-        return Err("No process could be found listening on the server port.".into());
+        return Err(t("No process could be found listening on the server port.").into());
     }
     for process in processes {
         if process.uid != uid {
-            return Err(format!(
-                "The process listening on the server port (pid {}) belongs to another user.",
-                process.pid
+            return Err(tf(
+                "The process listening on the server port (pid {pid}) belongs to another user.",
+                &[("pid", &process.pid.to_string())],
             ));
         }
         let named_rc_troll = process
@@ -109,9 +114,9 @@ pub(super) fn verify_listener(processes: &[ListenerProcess], uid: u32) -> Result
             .and_then(std::path::Path::file_name)
             .is_some_and(|name| name == "rc-troll");
         if !named_rc_troll {
-            return Err(format!(
-                "The process listening on the server port (pid {}) is not an rc-troll binary.",
-                process.pid
+            return Err(tf(
+                "The process listening on the server port (pid {pid}) is not an rc-troll binary.",
+                &[("pid", &process.pid.to_string())],
             ));
         }
     }
@@ -125,15 +130,26 @@ pub(super) fn launch_outcome(status: u16, body: &[u8]) -> Result<String, String>
             .ok()
             .and_then(|v| v["code"].as_str().map(str::to_owned))
             .filter(|code| !code.is_empty())
-            .ok_or_else(|| format!("The server sent no launch code. {EXTERNAL_GUIDANCE}")),
-        401 | 403 => Err(format!(
-            "The server does not accept this app's owner token. It may use another state folder. {EXTERNAL_GUIDANCE}"
+            .ok_or_else(|| {
+                tf(
+                    "The server sent no launch code. {guidance}",
+                    &[("guidance", external_guidance())],
+                )
+            }),
+        401 | 403 => Err(tf(
+            "The server does not accept this app's owner token. It may use another state folder. {guidance}",
+            &[("guidance", external_guidance())],
         )),
-        404 => Err(format!(
-            "The server is an older version without app launch. {EXTERNAL_GUIDANCE}"
+        404 => Err(tf(
+            "The server is an older version without app launch. {guidance}",
+            &[("guidance", external_guidance())],
         )),
-        other => Err(format!(
-            "The server answered HTTP {other}. {EXTERNAL_GUIDANCE}"
+        other => Err(tf(
+            "The server answered HTTP {other}. {guidance}",
+            &[
+                ("other", &other.to_string()),
+                ("guidance", external_guidance()),
+            ],
         )),
     }
 }
@@ -144,7 +160,7 @@ fn listening_processes(port: u16) -> Result<Vec<ListenerProcess>, String> {
     let output = Command::new("/usr/sbin/lsof")
         .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpu"])
         .output()
-        .map_err(|e| format!("Could not run lsof: {e}"))?;
+        .map_err(|e| tf("Could not run lsof: {error}", &[("error", &e.to_string())]))?;
     let text = String::from_utf8_lossy(&output.stdout);
     let mut processes = Vec::new();
     for line in text.lines() {
@@ -186,13 +202,19 @@ fn read_owner_token(state_dir: &std::path::Path) -> Result<String, String> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&path)
-        .map_err(|e| format!("Cannot read this app's owner token: {e}. {EXTERNAL_GUIDANCE}"))?;
+        .map_err(|e| {
+            tf(
+                "Cannot read this app's owner token: {error}. {guidance}",
+                &[("error", &e.to_string()), ("guidance", external_guidance())],
+            )
+        })?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     // SAFETY: getuid takes no arguments and cannot fail.
     let uid = unsafe { libc::getuid() };
     if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-        return Err(format!(
-            "This app's owner token file is not private. {EXTERNAL_GUIDANCE}"
+        return Err(tf(
+            "This app's owner token file is not private. {guidance}",
+            &[("guidance", external_guidance())],
         ));
     }
     let mut token = String::new();
@@ -201,8 +223,9 @@ fn read_owner_token(state_dir: &std::path::Path) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     let token = token.trim().to_owned();
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!(
-            "This app's owner token is invalid. {EXTERNAL_GUIDANCE}"
+        return Err(tf(
+            "This app's owner token is invalid. {guidance}",
+            &[("guidance", external_guidance())],
         ));
     }
     Ok(token)
@@ -468,7 +491,10 @@ impl Server {
         if opened.success() {
             Ok(())
         } else {
-            Err(format!("Could not open the web console ({opened})."))
+            Err(tf(
+                "Could not open the web console ({code}).",
+                &[("code", &opened.to_string())],
+            ))
         }
     }
 
@@ -477,7 +503,7 @@ impl Server {
         let processes = listening_processes(self.options.port)?;
         // SAFETY: getuid takes no arguments and cannot fail.
         verify_listener(&processes, unsafe { libc::getuid() })
-            .map_err(|reason| format!("{reason} {EXTERNAL_GUIDANCE}"))?;
+            .map_err(|reason| format!("{reason} {}", external_guidance()))?;
         Ok(processes.iter().map(|p| p.pid).collect())
     }
 
@@ -489,8 +515,9 @@ impl Server {
             Err(reason) => return Some(reason),
         };
         if pids.iter().any(|pid| self.refused_launch.contains(pid)) {
-            return Some(format!(
-                "Opening this server's console failed before. {EXTERNAL_GUIDANCE}"
+            return Some(tf(
+                "Opening this server's console failed before. {guidance}",
+                &[("guidance", external_guidance())],
             ));
         }
         read_owner_token(&self.state_dir()).err()
@@ -510,7 +537,12 @@ impl Server {
         );
         let result = self
             .request(&head)
-            .map_err(|e| format!("The server did not answer: {e}. {EXTERNAL_GUIDANCE}"))
+            .map_err(|e| {
+                tf(
+                    "The server did not answer: {error}. {guidance}",
+                    &[("error", &e.to_string()), ("guidance", external_guidance())],
+                )
+            })
             .and_then(|(status, body)| launch_outcome(status, &body));
         if result.is_err() {
             self.refused_launch.extend(pids);

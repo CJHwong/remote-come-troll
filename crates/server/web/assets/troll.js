@@ -13,6 +13,13 @@ const FACES = {
 };
 const PAD = `<path fill="#FFF2D4" stroke="#101D16" stroke-width="26" stroke-linejoin="round" d="M372 565c43 0 67 23 100 23h80c33 0 57-23 100-23 52 0 88 29 105 77l35 108c14 45-10 73-44 73-42 0-75-42-111-70-12-9-25-14-40-14H427c-15 0-28 5-40 14-36 28-69 70-111 70-34 0-58-28-44-73l35-108c17-48 53-77 105-77Z"/><path fill="#293D2D" d="M382 608h27q9 0 9 9v24h24q9 0 9 9v27q0 9-9 9h-24v24q0 9-9 9h-27q-9 0-9-9v-24h-24q-9 0-9-9v-27q0-9 9-9h24v-24q0-9 9-9Z"/><circle class="press" cx="612" cy="636" r="30" fill="#2d5a34"/><circle class="press late" cx="684" cy="690" r="30" fill="#bc5a24"/>`;
 const HAND = `<g fill="#ADC981" stroke="#101D16" stroke-width="14"><rect x="12" y="8" width="40" height="66" rx="20"/><rect x="54" y="8" width="40" height="66" rx="20"/><rect x="96" y="8" width="40" height="66" rx="20"/></g>`;
+const BODY = `
+<path fill="#FFF2D4" stroke="#101D16" stroke-width="22" stroke-linejoin="round" d="M372 565c43 0 67 23 100 23h80c33 0 57-23 100-23 52 0 88 29 105 77l35 108c14 45-10 73-44 73-42 0-75-42-111-70-12-9-25-14-40-14H427c-15 0-28 5-40 14-36 28-69 70-111 70-34 0-58-28-44-73l35-108c17-48 53-77 105-77Z"/>
+<path fill="#293D2D" d="M382 608h27q9 0 9 9v24h24q9 0 9 9v27q0 9-9 9h-24v24q0 9-9 9h-27q-9 0-9-9v-24h-24q-9 0-9-9v-27q0-9 9-9h24v-24q0-9 9-9Z"/>
+<circle cx="620" cy="643" r="22" fill="#293D2D"/>
+<circle cx="673" cy="681" r="24" fill="#925024"/>
+<g class="troll-hand left"><path fill="#ADC981" stroke="#101D16" stroke-width="18" stroke-linejoin="round" d="M256 657c24 1 46 15 51 33 5 16-7 30-26 30h-20c-2 22-12 45-33 45-23 0-32-23-29-49 3-32 25-61 57-59Z"/></g>
+<g class="troll-hand right"><path fill="#ADC981" stroke="#101D16" stroke-width="18" stroke-linejoin="round" d="M768 657c-24 1-46 15-51 33-5 16 7 30 26 30h20c2 22 12 45 33 45 23 0 32-23 29-49-3-32-25-61-57-59Z"/></g>`;
 
 function drawing(viewBox, shapes) {
   const svg = document.createElementNS(SVG, "svg");
@@ -30,6 +37,8 @@ function piece(className, ...children) {
 }
 
 export const face = (mood) => piece("troll-face", drawing("130 150 764 480", HEAD + FACES[mood]));
+/** The whole troll, with his shell and both hands, for places where he climbs into view. */
+export const figure = (mood) => piece("troll-figure", drawing("130 150 764 740", HEAD + FACES[mood] + BODY));
 export const gamePad = () => piece("game-pad", drawing("215 545 594 295", PAD));
 
 /** He holds on to the top edge of what he is placed on. A poke makes him flinch. */

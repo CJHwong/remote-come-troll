@@ -65,11 +65,11 @@ object Alerts {
         val loud = NotificationManager.IMPORTANCE_HIGH
         manager(context).createNotificationChannels(
             listOf(
-                NotificationChannel("live", "Running sessions", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel("live", context.getString(R.string.channel_live), NotificationManager.IMPORTANCE_LOW)
                     .apply { setShowBadge(false) },
-                NotificationChannel("needs", "Needs you", loud),
-                NotificationChannel("failed", "Failed", loud),
-                NotificationChannel("finished", "Finished", loud),
+                NotificationChannel("needs", context.getString(R.string.channel_needs), loud),
+                NotificationChannel("failed", context.getString(R.string.channel_failed), loud),
+                NotificationChannel("finished", context.getString(R.string.channel_finished), loud),
             ),
         )
     }
@@ -84,7 +84,7 @@ object Alerts {
     fun live(context: Context, title: String, lines: List<String>, computer: String): Notification {
         val style = Notification.InboxStyle()
         lines.take(6).forEach { style.addLine(it) }
-        if (lines.size > 6) style.addLine("and ${lines.size - 6} more")
+        if (lines.size > 6) style.addLine(context.getString(R.string.more, lines.size - 6))
         val open = Intent(context, MainActivity::class.java)
         return base(context, "live", title)
             .setContentText(lines.firstOrNull() ?: computer)
@@ -142,8 +142,8 @@ object Alerts {
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val icon = Icon.createWithResource(context, R.drawable.ic_notice)
-        return Notification.Action.Builder(icon, "Reply", intent)
-            .addRemoteInput(RemoteInput.Builder(TYPED).setLabel("Reply to ${target.title}").build())
+        return Notification.Action.Builder(icon, context.getString(R.string.action_reply), intent)
+            .addRemoteInput(RemoteInput.Builder(TYPED).setLabel(context.getString(R.string.reply_to, target.title)).build())
             .setAuthenticationRequired(true)
             .build()
     }
@@ -158,11 +158,11 @@ object Alerts {
             .setAutoCancel(true)
 
     fun sending(context: Context, target: Target) =
-        manager(context).notify(target.tag, ALERT, progress(context, target, "Sending your reply").build())
+        manager(context).notify(target.tag, ALERT, progress(context, target, context.getString(R.string.sending_reply)).build())
 
     /** Android keeps showing an entry that got a reply, so its last words must be true. */
     private fun sent(context: Context, target: Target) {
-        val notice = progress(context, target, "Reply sent").setTimeoutAfter(4000)
+        val notice = progress(context, target, context.getString(R.string.reply_sent)).setTimeoutAfter(4000)
         manager(context).notify(target.tag, ALERT, notice.build())
     }
 
@@ -170,8 +170,8 @@ object Alerts {
     fun replied(context: Context, target: Target, text: String, problem: String?) {
         if (problem == null) return sent(context, target)
         val notice = base(context, "failed", target.title)
-            .setContentText("Reply not confirmed. $problem")
-            .setStyle(Notification.BigTextStyle().bigText("$problem\n\nYour reply: $text"))
+            .setContentText(context.getString(R.string.reply_unconfirmed, problem))
+            .setStyle(Notification.BigTextStyle().bigText(context.getString(R.string.reply_body, problem, text)))
             .setContentIntent(open(context, target))
             .setAutoCancel(true)
             .setGroup(target.tag)

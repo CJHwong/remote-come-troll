@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'pairing.dart';
+import 'l10n.dart';
 
 /// The few storage calls the connection list needs. Tests pass a map, so a
 /// second store over the same map is an app restart.
@@ -52,7 +53,9 @@ class SavedConnection {
   /// are still told apart.
   String get label {
     final short = endpoint.substring(0, 8);
-    return name == null ? 'computer $short' : '$name ($short)';
+    return name == null
+        ? L10n.t('computer {short}', {'short': short})
+        : '$name ($short)';
   }
 
   Map<String, Object> toJson() => {
@@ -115,7 +118,7 @@ class Connections {
   static Connections decode(String raw) {
     final Object? decoded = jsonDecode(raw);
     if (decoded is! Map || decoded['entries'] is! Map) {
-      throw const FormatException('The saved connections are malformed.');
+      throw FormatException(L10n.t('The saved connections are malformed.'));
     }
     final entries = <String, SavedConnection>{};
     (decoded['entries'] as Map).forEach((key, value) {

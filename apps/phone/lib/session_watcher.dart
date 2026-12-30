@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import 'alerts.dart';
+import 'l10n.dart';
 import 'notices.dart';
 import 'session_feed.dart';
 
@@ -69,7 +70,7 @@ class SessionWatcher with WidgetsBindingObserver {
   Future<void> _begin() async {
     if (_running || _closed || !await _notices.allowed() || _closed) return;
     _running = true;
-    await _show('Connecting', const []);
+    await _show(L10n.t('Connecting'), const []);
     _feed.start();
   }
 
@@ -93,8 +94,8 @@ class SessionWatcher with WidgetsBindingObserver {
       _feed.stop();
       unawaited(
         _safely(
-          () => _show('No alerts', const [
-            'Update Remote Come Troll on the computer to get them.',
+          () => _show(L10n.t('No alerts'), [
+            L10n.t('Update Remote Come Troll on the computer to get them.'),
           ]),
         ),
       );
@@ -142,12 +143,16 @@ class SessionWatcher with WidgetsBindingObserver {
     if (_closed) return;
     if (changed) await _notices.note('link ${link.name}');
     if (link == Link.refused) {
-      await _show('No alerts', const ['Open the app to connect again.']);
+      await _show(L10n.t('No alerts'), [
+        L10n.t('Open the app to connect again.'),
+      ]);
     } else if (link == Link.down) {
       if (changed) await _notices.awake();
       // One loss is normal when the phone changes networks.
       if (_losses == 3) {
-        await _show('Not connected', const ['Trying again. Alerts will wait.']);
+        await _show(L10n.t('Not connected'), [
+          L10n.t('Trying again. Alerts will wait.'),
+        ]);
       }
     }
   }
@@ -155,7 +160,7 @@ class SessionWatcher with WidgetsBindingObserver {
   Future<void> _send(Reply reply) => _safely(() async {
     final secret = await token();
     final problem = secret == null
-        ? 'This phone is not connected to the computer.'
+        ? L10n.t('This phone is not connected to the computer.')
         : await sendReply(
             port,
             secret,

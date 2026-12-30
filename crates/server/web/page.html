@@ -198,6 +198,9 @@
           <p class="file-meta" id="file-meta" hidden></p>
         </div>
         <div class="file-actions">
+          <button class="icon-btn file-split-btn" id="file-split" type="button" aria-label="Split with chat" title="Split with chat" aria-pressed="false" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zM10 4v12"/></svg>
+          </button>
           <button class="icon-btn file-max-btn" id="file-max" type="button" aria-label="Enlarge panel" title="Enlarge panel" aria-pressed="false">
             <svg class="expand" viewBox="0 0 20 20"><path d="M3 8V3h5M17 8V3h-5M3 12v5h5M17 12v5h-5"/></svg>
             <svg class="collapse" viewBox="0 0 20 20"><path d="M8 3v5H3M12 3v5h5M8 17v-5H3M12 17v-5h5"/></svg>
@@ -446,8 +449,18 @@
   </dialog>
 
   <dialog class="sheet" id="settings-dialog" aria-labelledby="settings-title">
-    <h2 id="settings-title">Colors</h2>
-    <div class="segments" id="theme-choices" role="group" aria-labelledby="settings-title">
+    <div class="sheet-body">
+    <h2 id="settings-title">Settings</h2>
+    <section id="language-settings" aria-labelledby="language-title">
+      <h2 id="language-title">Language</h2>
+      <div class="segments" id="language-choices" role="group" aria-labelledby="language-title">
+        <button type="button" data-language-choice="system">System</button>
+        <button type="button" data-language-choice="en">English</button>
+        <button type="button" data-language-choice="zh-TW">繁體中文</button>
+      </div>
+    </section>
+    <h2 id="colors-title">Colors</h2>
+    <div class="segments" id="theme-choices" role="group" aria-labelledby="colors-title">
       <button type="button" data-theme-choice="system">System</button>
       <button type="button" data-theme-choice="light">Light</button>
       <button type="button" data-theme-choice="dark">Dark</button>
@@ -468,6 +481,7 @@
         <div id="shaman-report"></div>
       </details>
     </section>
+    </div>
     <button type="button" class="btn btn-primary sheet-done" id="settings-done">Done</button>
   </dialog>
 

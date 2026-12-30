@@ -3,6 +3,7 @@
 //! The window, sidebar and scroll view stay in place while the page is shown.
 //! A redraw replaces the page body, or only the phone card.
 use super::*;
+use crate::i18n::{t, tf};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSUserDefaults};
 use rc_troll_config::{Edit, Editor};
@@ -74,6 +75,7 @@ enum Action {
     ShareAtLaunch,
     /// Turn one plan meter of this Mac on or off.
     Track(rc_troll_usage::Provider),
+    Language,
     Server(server::Action),
     CopyReport,
     Logs,
@@ -93,6 +95,18 @@ enum Region {
 fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
+pub(super) fn language_preference() -> String {
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(&ns("language"))
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "system".into())
+}
+pub(super) fn set_language_preference(value: &str) {
+    // SAFETY: The key and value are live Foundation strings on the main thread.
+    unsafe {
+        NSUserDefaults::standardUserDefaults().setObject_forKey(Some(&ns(value)), &ns("language"));
+    }
+}
 pub(super) fn flag(key: &str) -> bool {
     NSUserDefaults::standardUserDefaults().boolForKey(&ns(key))
 }
@@ -109,7 +123,7 @@ fn confirm(m: MainThreadMarker, title: &str, body: &str, verb: &str) -> bool {
     alert.setMessageText(&ns(title));
     alert.setInformativeText(&ns(body));
     alert.addButtonWithTitle(&ns(verb));
-    alert.addButtonWithTitle(&ns("Cancel"));
+    alert.addButtonWithTitle(&ns(t("Cancel")));
     alert.runModal() == NSAlertFirstButtonReturn
 }
 /// Ask for one line of text. `None` when the person cancels.
@@ -117,8 +131,8 @@ fn ask(m: MainThreadMarker, title: &str, body: &str, value: &str) -> Option<Stri
     let alert = NSAlert::new(m);
     alert.setMessageText(&ns(title));
     alert.setInformativeText(&ns(body));
-    alert.addButtonWithTitle(&ns("Save"));
-    alert.addButtonWithTitle(&ns("Cancel"));
+    alert.addButtonWithTitle(&ns(t("Save")));
+    alert.addButtonWithTitle(&ns(t("Cancel")));
     let field = NSTextField::textFieldWithString(&ns(value), m);
     field.setFrame(rect(0., 0., 300., 24.));
     alert.setAccessoryView(Some(&field));
@@ -194,14 +208,14 @@ impl UsageReport {
     }
     fn note(&self) -> String {
         if self.checking {
-            return "Reading…".into();
+            return t("Reading…").into();
         }
         if !self.error.is_empty() {
             return self.error.clone();
         }
         self.readings
             .first()
-            .map(|r| format!("Read at {}", layout::clock(r.read_at)))
+            .map(|r| tf("Read at {time}", &[("time", &layout::clock(r.read_at))]))
             .unwrap_or_default()
     }
 }
@@ -222,9 +236,17 @@ fn run_usage() -> Result<Vec<rc_troll_usage::Reading>, String> {
     let limit = Duration::from_secs(state::CHECK_LIMIT_SECS);
     let (status, text) = run_with_deadline(&mut cmd, Some(limit))?;
     if !status.success() {
-        return Err(format!("Reading plan usage failed ({status})."));
+        return Err(tf(
+            "Reading plan usage failed ({status}).",
+            &[("status", &status.to_string())],
+        ));
     }
-    serde_json::from_str(&text).map_err(|e| format!("Unreadable plan usage: {e}"))
+    serde_json::from_str(&text).map_err(|e| {
+        tf(
+            "Unreadable plan usage: {error}",
+            &[("error", &e.to_string())],
+        )
+    })
 }
 /// Start a job for one machine. A report made for another SSH target is dropped first.
 fn start_report(
@@ -282,9 +304,9 @@ fn run_with_deadline(
         if until.is_some_and(|until| Instant::now() >= until) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!(
-                "The check timed out after {} seconds. Choose Check Again to retry.",
-                state::CHECK_LIMIT_SECS
+            return Err(tf(
+                "The check timed out after {seconds} seconds. Choose Check Again to retry.",
+                &[("seconds", &state::CHECK_LIMIT_SECS.to_string())],
             ));
         }
         std::thread::sleep(Duration::from_millis(40));
@@ -339,22 +361,22 @@ impl MachineReport {
                 self.last_success = Some(Instant::now());
                 match component {
                     Some("codex") if self.data["codex"]["profiles"].as_array().is_some_and(|rows|rows.iter().any(|r|r["migration"].is_string()))=>{
-                        "Previous plugin retained. Review the new plugin in Codex /hooks, then choose Finish Migration."
+                        t("Previous plugin retained. Review the new plugin in Codex /hooks, then choose Finish Migration.")
                     }
                     Some("codex") => {
-                        "Installed. Review the plugin in /hooks in each Codex profile."
+                        t("Installed. Review the plugin in /hooks in each Codex profile.")
                     }
                     Some("claude") => {
-                        "Installed. Run /reload-plugins in Claude Code or open a new session."
+                        t("Installed. Run /reload-plugins in Claude Code or open a new session.")
                     }
-                    Some("pi") => PI_RELOAD,
-                    Some(_) => "Installation verified.",
+                    Some("pi") => pi_reload(),
+                    Some(_) => t("Installation verified."),
                     None => "",
                 }
                 .to_owned()
             }
             Err(reason) if self.last_success.is_some() => {
-                format!("Showing previous results. {reason}")
+                tf("Showing previous results. {reason}", &[("reason", &reason)])
             }
             Err(reason) => reason,
         };
@@ -364,14 +386,14 @@ impl MachineReport {
         self.job.is_none() && !self.failed && !self.data.is_null()
     }
     fn footer(&self, host: &str) -> String {
-        let host = if host.is_empty() { "this Mac" } else { host };
+        let host = if host.is_empty() { t("this Mac") } else { host };
         match self.job {
-            Some(Job::Checking) => format!("Checking {host} in the background…"),
-            Some(Job::Installing) => format!("Updating {host}…"),
+            Some(Job::Checking) => tf("Checking {host} in the background…", &[("host", host)]),
+            Some(Job::Installing) => tf("Updating {host}…", &[("host", host)]),
             None if !self.message.is_empty() => self.message.clone(),
             None => self.data["checkedAt"]
                 .as_i64()
-                .map(|ts| format!("Checked at {}.", layout::clock(ts)))
+                .map(|ts| tf("Checked at {time}.", &[("time", &layout::clock(ts))]))
                 .unwrap_or_default(),
         }
     }
@@ -501,7 +523,7 @@ impl Window {
         // The width is fixed: the pages are laid out for it. Only the height grows.
         window.setContentMinSize(NSSize::new(MIN_SIZE.0, MIN_SIZE.1));
         window.setContentMaxSize(NSSize::new(MIN_SIZE.0, f64::MAX));
-        window.setTitle(&ns("Remote Come Troll Settings"));
+        window.setTitle(&ns(t("Remote Come Troll Settings")));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
         window.setMovableByWindowBackground(true);
@@ -553,9 +575,9 @@ impl Window {
         self.editor
             .borrow_mut()
             .as_mut()
-            .ok_or("Fix the configuration file before editing.")?
+            .ok_or_else(|| t("Fix the configuration file before editing.").to_owned())?
             .save(edit)?;
-        self.message.replace("Saved.".into());
+        self.message.replace(t("Saved.").into());
         Ok(())
     }
     fn machines(&self) -> Vec<(String, String)> {
@@ -1130,12 +1152,21 @@ impl Controller {
             self.present(Details(name));
             return;
         }
+        let language = matches!(action, Action::Language);
         if let Err(message) = self.perform_setting(action, sender) {
             w.message.replace(message);
             // A save refused because the file changed on disk reloads the editor at once.
             self.config_changed();
         }
-        if w.window.isVisible() {
+        if language {
+            NSApplication::sharedApplication(self.mtm())
+                .setMainMenu(Some(&crate::main_menu(self.mtm())));
+            self.draw_page();
+            if let Some(snapshot) = self.state().snapshot.borrow().as_ref() {
+                self.update_icon(snapshot.working(), snapshot.attention);
+            }
+            self.draw();
+        } else if w.window.isVisible() {
             self.redraw_keeping_edits();
         }
     }
@@ -1163,6 +1194,18 @@ impl Controller {
                     self.update_icon(snapshot.working(), snapshot.attention);
                 }
             }
+            Action::Language => {
+                let index = sender
+                    .downcast_ref::<NSSegmentedControl>()
+                    .map(|control| control.selectedSegment())
+                    .unwrap_or(0);
+                let preference = match index {
+                    1 => "en",
+                    2 => "zh-TW",
+                    _ => "system",
+                };
+                crate::i18n::set_preference(preference);
+            }
             Action::Add => {
                 let alias = w.text("alias");
                 w.save(Edit::Add(&alias))?;
@@ -1173,7 +1216,7 @@ impl Controller {
             Action::PickAlias => {
                 let picker = sender
                     .downcast_ref::<NSPopUpButton>()
-                    .ok_or("Choose an SSH alias.")?;
+                    .ok_or_else(|| t("Choose an SSH alias.").to_owned())?;
                 if picker.indexOfSelectedItem() > 0
                     && let Some(title) = picker.titleOfSelectedItem()
                     && let Some(field) = w.fields.borrow().get("alias")
@@ -1195,7 +1238,7 @@ impl Controller {
                 } else if let Some(picker) = sender.downcast_ref::<NSPopUpButton>() {
                     picker.indexOfSelectedItem()
                 } else {
-                    return Err("Choose a machine.".into());
+                    return Err(t("Choose a machine.").into());
                 };
                 let key = w
                     .machines()
@@ -1273,9 +1316,11 @@ impl Controller {
         if !next
             && !confirm(
                 self.mtm(),
-                "Allow remote input during confirmations?",
-                "A remote device could answer a pending permission or confirmation prompt. Keep protection on unless you need this.",
-                "Allow Input",
+                t("Allow remote input during confirmations?"),
+                t(
+                    "A remote device could answer a pending permission or confirmation prompt. Keep protection on unless you need this.",
+                ),
+                t("Allow Input"),
             )
         {
             return Ok(());
@@ -1303,7 +1348,7 @@ impl Controller {
         let w = self.prefs();
         w.field_errors.borrow_mut().remove("port");
         let Some(port) = w.text("port").parse::<u16>().ok().filter(|p| *p > 0) else {
-            let error = "Enter a port between 1 and 65535.";
+            let error = t("Enter a port between 1 and 65535.");
             w.field_errors.borrow_mut().insert("port", error.into());
             return Err(error.into());
         };
@@ -1317,8 +1362,8 @@ impl Controller {
     }
     fn save_advanced(&self) -> Result<(), String> {
         let w = self.prefs();
-        let discovery = state::seconds(&w.text("discovery"), 0.1, "discovery");
-        let idle = state::seconds(&w.text("idle"), 0.5, "idle");
+        let discovery = state::seconds(&w.text("discovery"), 0.1, t("discovery"));
+        let idle = state::seconds(&w.text("idle"), 0.5, t("idle"));
         let mut errors = w.field_errors.borrow_mut();
         errors.remove("discovery");
         errors.remove("idle");
@@ -1348,13 +1393,16 @@ impl Controller {
             self.inspect(key, Some((name, false)), true);
             return;
         }
-        let target = if key.is_empty() { "this Mac" } else { &key };
+        let target = if key.is_empty() { t("this Mac") } else { &key };
         let body = install_scope(name, migrate);
         if confirm(
             self.mtm(),
-            &format!("Update {name} on {target}?"),
+            &tf(
+                "Update {name} on {target}?",
+                &[("name", name), ("target", target)],
+            ),
             body,
-            "Continue",
+            t("Continue"),
         ) {
             self.inspect(key, Some((name, migrate)), true);
         }
@@ -1363,9 +1411,11 @@ impl Controller {
         let w = self.prefs();
         if !confirm(
             self.mtm(),
-            &format!("Remove {name}?"),
-            "This removes the machine and its remote overrides from this Mac’s configuration. Files, plugins and the recorder on the other machine stay in place.",
-            "Remove",
+            &tf("Remove {name}?", &[("name", name)]),
+            t(
+                "This removes the machine and its remote overrides from this Mac’s configuration. Files, plugins and the recorder on the other machine stay in place.",
+            ),
+            t("Remove"),
         ) {
             return Ok(());
         }
@@ -1385,11 +1435,13 @@ impl Controller {
         let w = self.prefs();
         let current = w
             .target_of(name)
-            .ok_or("This machine is no longer configured.")?;
+            .ok_or_else(|| t("This machine is no longer configured.").to_owned())?;
         let Some(ssh) = ask(
             self.mtm(),
-            &format!("Edit {name}"),
-            "Enter the SSH alias or host. The name stays the same. A custom route in the configuration file keeps its own command.",
+            &tf("Edit {name}", &[("name", name)]),
+            t(
+                "Enter the SSH alias or host. The name stays the same. A custom route in the configuration file keeps its own command.",
+            ),
             &current,
         ) else {
             return Ok(());
@@ -1416,37 +1468,41 @@ impl Controller {
         }
         w.copied.replace(text);
         w.message.replace(
-            "Copied a diagnostic report. Tokens, keys, pairing codes and transcript text are left out."
+            t("Copied a diagnostic report. Tokens, keys, pairing codes and transcript text are left out.")
                 .into(),
         );
     }
 }
 
 /// A running Pi session loads the recorder only after one of these.
-const PI_RELOAD: &str = "Start a new session, or run /reload in Pi.";
+pub(super) fn pi_reload() -> &'static str {
+    t("Start a new session, or run /reload in Pi.")
+}
 
 /// What an installer component changes, for its confirmation.
 fn install_scope(name: &str, migrate: bool) -> &'static str {
     match name {
-        "tmux" => {
-            "Back up the tmux configuration, install the shared sidebar and restart its renderer. Regular panes stay open."
+        "tmux" => t(
+            "Back up the tmux configuration, install the shared sidebar and restart its renderer. Regular panes stay open.",
+        ),
+        "repair" => t(
+            "Repair works on the whole machine: it restores the recorder, marketplace and verified missing compatibility files, and restarts an installed sidebar. Agent settings and hook trust stay unchanged.",
+        ),
+        "runtime" => {
+            t("Update the private recorder, stream helper and marketplace on this machine.")
         }
-        "repair" => {
-            "Repair works on the whole machine: it restores the recorder, marketplace and verified missing compatibility files, and restarts an installed sidebar. Agent settings and hook trust stay unchanged."
-        }
-        "runtime" => "Update the private recorder, stream helper and marketplace on this machine.",
-        "codex" if migrate => {
-            "Keep the previous plugin until Codex trusts all replacement hooks. After reviewing /hooks, choose Finish Migration. Existing clients keep their cached plugin."
-        }
-        "pi" => {
-            "Install the native recorder, and add its folder to the packages of Pi. If you turned the recorder off in pi config, this turns it on again. Other packages stay unchanged."
-        }
-        _ if migrate => {
-            "Install the shared plugin in the listed profiles and retire the previous plugin registration. Managed Claude settings hooks will be backed up and removed. Exclude the old Remote Come Troll plugin from any --plugin-dir launcher."
-        }
-        _ => {
-            "Install the native recorder and shared marketplace plugin for the listed profiles. Codex requires a separate hook review."
-        }
+        "codex" if migrate => t(
+            "Keep the previous plugin until Codex trusts all replacement hooks. After reviewing /hooks, choose Finish Migration. Existing clients keep their cached plugin.",
+        ),
+        "pi" => t(
+            "Install the native recorder, and add its folder to the packages of Pi. If you turned the recorder off in pi config, this turns it on again. Other packages stay unchanged.",
+        ),
+        _ if migrate => t(
+            "Install the shared plugin in the listed profiles and retire the previous plugin registration. Managed Claude settings hooks will be backed up and removed. Exclude the old Remote Come Troll plugin from any --plugin-dir launcher.",
+        ),
+        _ => t(
+            "Install the native recorder and shared marketplace plugin for the listed profiles. Codex requires a separate hook review.",
+        ),
     }
 }
 
@@ -1673,7 +1729,7 @@ fn check_actions(c: &Controller) {
     c.present(Details("pi"));
     assert!(w.has_action(|a| matches!(a, Action::Install("pi", false))));
     let root = w.window.contentView().expect("settings content");
-    assert!(shows_text(&root, PI_RELOAD));
+    assert!(shows_text(&root, pi_reload()));
     for page in [Integrations, Diagnostics] {
         w.page.set(page);
         c.draw_settings();
@@ -1693,7 +1749,10 @@ fn check_actions(c: &Controller) {
     let mut quiet = fixture_report();
     quiet["events"] = serde_json::json!({});
     quiet["codex"]["possibleMiss"] = Value::Bool(false);
-    assert_eq!(summary_for_check(&quiet, "claude"), ("No events yet", true));
+    assert_eq!(
+        summary_for_check(&quiet, "claude"),
+        (t("No events yet"), true)
+    );
 }
 
 /// The switch is off until the user turns it on, and only then does the file get its section.
@@ -1705,8 +1764,14 @@ fn check_agent_messages(c: &Controller) {
     w.page.set(Advanced);
     c.draw_settings();
     let root = w.window.contentView().expect("settings content");
-    assert!(shows_text(&root, "Let agents send messages to each other"));
-    assert!(shows_text(&root, "They can ask any session"));
+    assert!(shows_text(
+        &root,
+        t("Let agents send messages to each other")
+    ));
+    assert!(shows_text(
+        &root,
+        t("They can ask any session and read its reply. Saves now.")
+    ));
     assert!(!file().contains("agent_messages"));
     press();
     assert!(file().contains("[agent_messages]\nenabled = true"));
@@ -1750,7 +1815,12 @@ fn check_usage_rows(c: &Controller) {
         assert!(w.has_action(|a| matches!(a, Action::Track(p) if *p == provider)));
     }
     let root = w.window.contentView().expect("settings content");
-    for text in ["Plan usage", "Working", "Not working", "Not installed"] {
+    for text in [
+        t("Plan usage"),
+        t("Working"),
+        t("Not working"),
+        t("Not installed"),
+    ] {
         assert!(shows_text(&root, text), "{text}");
     }
     root.layoutSubtreeIfNeeded();
@@ -1906,16 +1976,29 @@ fn check_live_card(c: &Controller) {
         .scroll
         .documentView()
         .unwrap();
-    assert!(row.stringValue().to_string().ends_with("last seen 2m ago)"));
+    let seen = |seconds: u64| {
+        tf(
+            "{label}, last seen {age} ago",
+            &[
+                ("label", t("Paired, not connected")),
+                ("age", &state::last_seen_text(seconds)),
+            ],
+        )
+    };
+    assert!(row.stringValue().to_string().contains(&seen(90)));
     let unknown = fixture_device(3, "paired", None)["id"]
         .as_str()
         .unwrap()
         .to_owned();
+    let unknown_text = tf(
+        "{label}, last seen unknown",
+        &[("label", t("Paired, not connected"))],
+    );
     assert!(
         w.live.borrow().rows[&unknown]
             .stringValue()
             .to_string()
-            .ends_with("last seen unknown)")
+            .contains(&unknown_text)
     );
     // Only `seen` changes: the same row label shows the new age.
     let mut aged = fixture_phone(devices(90), false);
@@ -1928,7 +2011,7 @@ fn check_live_card(c: &Controller) {
     assert_eq!(w.body_builds.get(), body, "an age tick rebuilt the page");
     assert_eq!(w.live_builds.get(), cards, "an age tick rebuilt the card");
     assert!(Retained::as_ptr(&row) == Retained::as_ptr(&w.live.borrow().rows[&id]));
-    assert!(row.stringValue().to_string().ends_with("last seen 4m ago)"));
+    assert!(row.stringValue().to_string().contains(&seen(210)));
     let same = w
         .chrome
         .borrow()
@@ -1950,12 +2033,12 @@ fn check_live_card(c: &Controller) {
             .unwrap()
             .stringValue()
             .to_string()
-            .contains("Expires in")
+            .contains(':')
     );
     // Progress shows while an action runs and the buttons wait for it.
-    w.pending.replace(Some("Making a pairing code…".into()));
+    w.pending.replace(Some(t("Making a pairing code…").into()));
     c.redraw_live_or_body();
-    assert!(Layout::footer_for_check(c, w).contains("pairing code"));
+    assert!(Layout::footer_for_check(c, w).contains(t("Making a pairing code…")));
     c.server_action_done(false);
     assert!(w.pending.borrow().is_none());
 }
@@ -1967,8 +2050,8 @@ fn check_report(c: &Controller) {
     c.draw_settings();
     click(c, |a| matches!(a, Action::CopyReport));
     let report = w.copied.borrow().clone();
-    assert!(report.contains("Web server:"), "{report}");
-    assert!(report.contains("Machine This Mac"), "{report}");
+    assert!(report.contains(t("Web server")), "{report}");
+    assert!(report.contains(t("This Mac")), "{report}");
     for secret in ["FIXTURE", "remote-come-troll://", &"02".repeat(16)] {
         assert!(!report.contains(secret), "{secret} in {report}");
     }
@@ -2171,12 +2254,21 @@ fn check_fixtures(c: &Controller) {
     w.page.set(Advanced);
     shoot("AdvancedRunning");
     let root = w.window.contentView().unwrap();
-    assert!(shows_text(&root, "The server runs 2.5"));
+    assert!(shows_text(
+        &root,
+        &tf(" The server runs {value}.", &[("value", "2.5")])
+    ));
     w.page.set(Diagnostics);
     shoot("DiagnosticsRunning");
     assert!(shows_text(
         &w.window.contentView().unwrap(),
-        "Saved, not running yet: port, discovery interval"
+        &tf(
+            "Saved, not running yet: {items}.",
+            &[(
+                "items",
+                &format!("{}, {}", t("port"), t("discovery interval")),
+            )],
+        )
     ));
     write_document_image(w, "DiagnosticsRunning-full");
     w.page.set(Phone);
@@ -2187,7 +2279,7 @@ fn check_fixtures(c: &Controller) {
     let mut external = server::Snapshot::new(server::Status::External, "127.0.0.1:8787");
     external.console = Some(format!(
         "The process listening on the server port (pid 4242) is not an rc-troll binary. {}",
-        server::EXTERNAL_GUIDANCE
+        server::external_guidance()
     ));
     c.server_updated(external, Some(Value::Null));
     assert!(!w.has_action(|a| matches!(a, Action::Server(server::Action::Open))));

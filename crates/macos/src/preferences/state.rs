@@ -2,6 +2,7 @@
 //! TOML), runtime (the live listener), observed (the last machine inspection)
 //! and editing (text that is not saved yet). Pure functions only, so the rules
 //! can be tested without AppKit.
+use crate::i18n::{t, tf};
 use crate::server::{Snapshot, Status};
 use std::time::Duration;
 
@@ -73,28 +74,50 @@ pub(super) fn port_message(stage: Stage, view: &PortView<'_>) -> String {
     let saved = view.saved;
     match stage {
         Stage::Unsaved => match view.edited {
-            Some(port) => format!("Not saved. Choose Apply to use port {port}."),
-            None => "Not saved. Enter a port between 1 and 65535.".into(),
+            Some(port) => tf(
+                "Not saved. Choose Apply to use port {port}.",
+                &[("port", &port.to_string())],
+            ),
+            None => t("Not saved. Enter a port between 1 and 65535.").into(),
         },
         Stage::Saved => {
-            "Saved. Another server is running, so this app does not change its port.".into()
+            t("Saved. Another server is running, so this app does not change its port.").into()
         }
-        Stage::Applying => format!("Applying port {saved} to the running server."),
+        Stage::Applying => tf(
+            "Applying port {port} to the running server.",
+            &[("port", &saved.to_string())],
+        ),
         Stage::Applied => match view.runtime {
-            Some(runtime) => format!("The server listens on {}.", runtime.address),
-            None => format!("The server listens on port {saved}."),
+            Some(runtime) => tf(
+                "The server listens on {address}.",
+                &[("address", &runtime.address)],
+            ),
+            None => tf(
+                "The server listens on port {port}.",
+                &[("port", &saved.to_string())],
+            ),
         },
         Stage::ApplyFailed => match view.config_error {
-            Some(error) => format!("Port {saved} was not applied. {error}"),
-            None => format!("Port {saved} was not applied. The server did not confirm it."),
+            Some(error) => tf(
+                "Port {port} was not applied. {error}",
+                &[("port", &saved.to_string()), ("error", error)],
+            ),
+            None => tf(
+                "Port {port} was not applied. The server did not confirm it.",
+                &[("port", &saved.to_string())],
+            ),
         },
         Stage::RestartRequired => match view.runtime {
-            Some(runtime) if runtime.status == Status::Owned => {
-                format!("Saved. Restart the server to use port {saved}.")
-            }
-            _ => format!("Saved. Start the server to use port {saved}."),
+            Some(runtime) if runtime.status == Status::Owned => tf(
+                "Saved. Restart the server to use port {port}.",
+                &[("port", &saved.to_string())],
+            ),
+            _ => tf(
+                "Saved. Start the server to use port {port}.",
+                &[("port", &saved.to_string())],
+            ),
         },
-        Stage::Unknown => "The server state is unknown. Refresh to check again.".into(),
+        Stage::Unknown => t("The server state is unknown. Refresh to check again.").into(),
     }
 }
 
@@ -115,11 +138,15 @@ pub(super) fn report_from_output(
         Some(data) => match data["error"].as_str() {
             Some(error) => Err(error.to_owned()),
             None if success => Ok(data),
-            None => Err(format!("The check exited with {exit} without an error.")),
+            None => Err(tf(
+                "The check exited with {exit} without an error.",
+                &[("exit", exit)],
+            )),
         },
-        None if success => Err("The check returned no report.".into()),
-        None => Err(format!(
-            "The check exited with {exit} and returned no report."
+        None if success => Err(t("The check returned no report.").into()),
+        None => Err(tf(
+            "The check exited with {exit} and returned no report.",
+            &[("exit", exit)],
         )),
     }
 }
@@ -187,17 +214,19 @@ pub(super) fn live_uri(phone: &serde_json::Value, now_secs: u64) -> Option<&str>
 /// The wording matches the web console.
 pub(super) fn pair_message(state: PairState, remaining: Option<u64>, ttl_seconds: u64) -> String {
     match (state, remaining) {
-        (PairState::Live, Some(seconds)) => format!(
-            "Scan this code with the phone. The code works once. Expires in {}:{:02}.",
-            seconds / 60,
-            seconds % 60
+        (PairState::Live, Some(seconds)) => tf(
+            "Scan this code with the phone. The code works once. Expires in {minutes}:{seconds}.",
+            &[
+                ("minutes", &(seconds / 60).to_string()),
+                ("seconds", &format!("{:02}", seconds % 60)),
+            ],
         ),
         (PairState::Expired, _) | (PairState::Live, None) => {
-            "The pairing code expired. Pair New Device makes a new one.".into()
+            t("The pairing code expired. Pair New Device makes a new one.").into()
         }
-        (PairState::None, _) => format!(
-            "No pairing code is live. Pair New Device makes a code that works once and expires after {} minutes.",
-            (ttl_seconds / 60).max(1)
+        (PairState::None, _) => tf(
+            "No pairing code is live. Pair New Device makes a code that works once and expires after {minutes} minutes.",
+            &[("minutes", &(ttl_seconds / 60).max(1).to_string())],
         ),
     }
 }
@@ -205,29 +234,32 @@ pub(super) fn pair_message(state: PairState, remaining: Option<u64>, ttl_seconds
 /// The label for the button that issues a code. A live code is replaced, not paired.
 pub(super) fn pair_button_label(live: bool) -> &'static str {
     if live {
-        "Make a new code"
+        t("Make a new code")
     } else {
-        "Pair New Device"
+        t("Pair New Device")
     }
 }
 
 /// The label for one device state. The wording matches `DEVICE_STATE_LABELS` in the web console.
 pub(super) fn device_label(device: &serde_json::Value) -> &'static str {
     match device["state"].as_str() {
-        Some("connected") => "Connected",
-        Some("paired") => "Paired, not connected",
-        Some("seen") => "Seen, not paired",
-        Some("revoked") => "Revoked",
-        _ => "Unknown",
+        Some("connected") => t("Connected"),
+        Some("paired") => t("Paired, not connected"),
+        Some("seen") => t("Seen, not paired"),
+        Some("revoked") => t("Revoked"),
+        _ => t("Unknown"),
     }
 }
 
 /// The age of the last contact. Seconds below a minute, otherwise whole minutes.
 pub(super) fn last_seen_text(seconds: u64) -> String {
     if seconds < 60 {
-        format!("{seconds}s")
+        tf("{seconds}s", &[("seconds", &seconds.to_string())])
     } else {
-        format!("{}m", (seconds + 30) / 60)
+        tf(
+            "{minutes}m",
+            &[("minutes", &((seconds + 30) / 60).to_string())],
+        )
     }
 }
 
@@ -244,10 +276,11 @@ fn device_state_text(device: &serde_json::Value) -> String {
     }
     // A null age means the server has no record. That is unknown, not "just now".
     match device["seen"].as_u64() {
-        Some(seen) if last_seen_ms(device).is_some() => {
-            format!("{label}, last seen {} ago", last_seen_text(seen))
-        }
-        _ => format!("{label}, last seen unknown"),
+        Some(seen) if last_seen_ms(device).is_some() => tf(
+            "{label}, last seen {age} ago",
+            &[("label", label), ("age", &last_seen_text(seen))],
+        ),
+        _ => tf("{label}, last seen unknown", &[("label", label)]),
     }
 }
 
@@ -271,16 +304,20 @@ pub(super) fn fingerprint(id: &str) -> String {
 pub(super) fn device_row_text(device: &serde_json::Value) -> String {
     let id = device["id"].as_str().unwrap_or_default();
     let key = if id.is_empty() {
-        "unknown".to_owned()
+        t("unknown").to_owned()
     } else {
         fingerprint(id)
     };
     let name = ["label", "name"]
         .iter()
         .find_map(|field| device[*field].as_str().filter(|s| !s.trim().is_empty()));
+    let state = device_state_text(device);
     match name {
-        Some(name) => format!("{name}: {key} ({})", device_state_text(device)),
-        None => format!("{key} ({})", device_state_text(device)),
+        Some(name) => tf(
+            "{name}: {key} ({state})",
+            &[("name", name), ("key", &key), ("state", &state)],
+        ),
+        None => tf("{key} ({state})", &[("key", &key), ("state", &state)]),
     }
 }
 
@@ -351,8 +388,18 @@ pub(super) fn enrolled_count(devices: &[serde_json::Value]) -> usize {
 
 /// The heading above the device list. One device uses the singular noun.
 pub(super) fn count_line(connected: usize, enrolled: usize) -> String {
-    let noun = if enrolled == 1 { "device" } else { "devices" };
-    format!("{connected} connected of {enrolled} {noun}")
+    let template = if enrolled == 1 {
+        "{connected} connected of {enrolled} device"
+    } else {
+        "{connected} connected of {enrolled} devices"
+    };
+    tf(
+        template,
+        &[
+            ("connected", &connected.to_string()),
+            ("enrolled", &enrolled.to_string()),
+        ],
+    )
 }
 
 /// The question asked before an action that removes access or replaces a key.
@@ -368,19 +415,21 @@ pub(super) fn prompt_for(action: &crate::server::Action) -> Option<Prompt> {
     use rc_troll_server::PhoneAction;
     match action {
         S::Revoke(Some(_)) => Some(Prompt {
-            title: "Revoke this device?",
-            body: "It loses access until it pairs again with a new code.",
-            button: "Revoke",
+            title: t("Revoke this device?"),
+            body: t("It loses access until it pairs again with a new code."),
+            button: t("Revoke"),
         }),
         S::Revoke(None) => Some(Prompt {
-            title: "Revoke every device?",
-            body: "All of them lose access until each pairs again with a new code.",
-            button: "Revoke all devices",
+            title: t("Revoke every device?"),
+            body: t("All of them lose access until each pairs again with a new code."),
+            button: t("Revoke all devices"),
         }),
         S::Phone(PhoneAction::Rotate) => Some(Prompt {
-            title: "Rotate the address?",
-            body: "Every client using the old address is disconnected. Paired phones scan a new code from Pair New Device. Their saved pairing stays.",
-            button: "Rotate Address",
+            title: t("Rotate the address?"),
+            body: t(
+                "Every client using the old address is disconnected. Paired phones scan a new code from Pair New Device. Their saved pairing stays.",
+            ),
+            button: t("Rotate Address"),
         }),
         _ => None,
     }
@@ -391,14 +440,14 @@ pub(super) fn progress_for(action: &crate::server::Action) -> Option<&'static st
     use crate::server::Action as S;
     use rc_troll_server::PhoneAction as P;
     Some(match action {
-        S::Start => "Starting the web server…",
-        S::Stop => "Stopping the web server…",
-        S::Open => "Opening the web console…",
-        S::Phone(P::Start) => "Starting phone sharing…",
-        S::Phone(P::Stop) => "Stopping phone sharing…",
-        S::Phone(P::Pair) => "Making a pairing code…",
-        S::Phone(P::Rotate) => "Rotating the address…",
-        S::Revoke(_) => "Revoking access…",
+        S::Start => t("Starting the web server…"),
+        S::Stop => t("Stopping the web server…"),
+        S::Open => t("Opening the web console…"),
+        S::Phone(P::Start) => t("Starting phone sharing…"),
+        S::Phone(P::Stop) => t("Stopping phone sharing…"),
+        S::Phone(P::Pair) => t("Making a pairing code…"),
+        S::Phone(P::Rotate) => t("Rotating the address…"),
+        S::Revoke(_) => t("Revoking access…"),
         _ => return None,
     })
 }
@@ -406,14 +455,20 @@ pub(super) fn progress_for(action: &crate::server::Action) -> Option<&'static st
 /// What file previews may open, as the Advanced page states it.
 pub(super) fn preview_text(safety: &rc_troll_config::SafetyConfig) -> String {
     let roots = if safety.extra_roots.is_empty() {
-        "none".to_owned()
+        t("none").to_owned()
     } else {
         safety.extra_roots.join(", ")
     };
-    format!(
-        "Session folders and the attachment store are always allowed. Extra folders: {roots}. Files up to {} KB, images up to {:.1} MB. Edit [safety] extra_roots in the file.",
-        safety.max_file_bytes / 1024,
-        safety.max_image_bytes as f64 / 1_000_000.
+    tf(
+        "Session folders and the attachment store are always allowed. Extra folders: {roots}. Files up to {kb} KB, images up to {mb} MB. Edit [safety] extra_roots in the file.",
+        &[
+            ("roots", &roots),
+            ("kb", &(safety.max_file_bytes / 1024).to_string()),
+            (
+                "mb",
+                &format!("{:.1}", safety.max_image_bytes as f64 / 1_000_000.),
+            ),
+        ],
     )
 }
 
@@ -422,7 +477,12 @@ pub(super) fn seconds(text: &str, minimum: f64, name: &str) -> Result<f64, Strin
     text.parse::<f64>()
         .ok()
         .filter(|value| value.is_finite() && *value >= minimum)
-        .ok_or_else(|| format!("Enter {name} seconds, at least {minimum}."))
+        .ok_or_else(|| {
+            tf(
+                "Enter {name} seconds, at least {minimum}.",
+                &[("name", name), ("minimum", &minimum.to_string())],
+            )
+        })
 }
 
 #[cfg(test)]

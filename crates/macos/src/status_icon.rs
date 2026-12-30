@@ -1,5 +1,5 @@
 //! Three template-image rows mirror the session panel. All rows are bright during work.
-//! The icon never moves: AppKit redraws it and its copies for each change, all day.
+//! The icon rests between state changes, and sweeps its rows once when work starts or stops.
 use crate::worker::Request;
 use block2::RcBlock;
 use objc2::{
@@ -26,10 +26,22 @@ pub fn cadence(open: bool, awake: bool, busy: bool) -> Duration {
     }
 }
 
-fn image(working: bool) -> Retained<NSImage> {
+const WORK_START: [(u64, Option<usize>); 4] =
+    [(120, Some(0)), (240, Some(1)), (360, Some(2)), (480, None)];
+const WORK_STOP: [(u64, Option<usize>); 3] = [(120, Some(2)), (240, Some(1)), (360, Some(0))];
+
+/// The short sweep after a work change. `None` is the all-bright working image.
+fn motion(working: bool) -> &'static [(u64, Option<usize>)] {
+    if working { &WORK_START } else { &WORK_STOP }
+}
+
+fn image(highlight: Option<usize>) -> Retained<NSImage> {
     let draw = RcBlock::new(move |_: NSRect| {
         for (index, y) in BASELINES.into_iter().enumerate() {
-            let alpha = if working || index == 0 { 1. } else { 0.45 };
+            let alpha = match highlight {
+                Some(row) if row != index => 0.45,
+                _ => 1.,
+            };
             NSColor::blackColor()
                 .colorWithAlphaComponent(alpha)
                 .setFill();
@@ -42,39 +54,74 @@ fn image(working: bool) -> Retained<NSImage> {
     });
     let image = NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(18., 16.), false, &draw);
     image.setTemplate(true);
-    image.setAccessibilityDescription(Some(&NSString::from_str("Remote Come Troll")));
+    image.setAccessibilityDescription(Some(&NSString::from_str(crate::i18n::t(
+        "Remote Come Troll",
+    ))));
     image
 }
 
 pub struct Icon {
-    idle: Retained<NSImage>,
+    rows: [Retained<NSImage>; 3],
     working: Retained<NSImage>,
     shows_work: std::cell::Cell<bool>,
+    motion: std::cell::Cell<u64>,
 }
 
 impl Icon {
     pub fn install(button: &NSStatusBarButton) -> Self {
-        let idle = image(false);
-        button.setImage(Some(&idle));
+        let rows = std::array::from_fn(|row| image(Some(row)));
+        let working = image(None);
+        button.setImage(Some(&rows[0]));
         button.setImagePosition(NSCellImagePosition::ImageLeading);
         button.setTitle(&NSString::from_str(""));
-        button.setToolTip(Some(&NSString::from_str("Remote Come Troll")));
-        button.setAccessibilityLabel(Some(&NSString::from_str("Remote Come Troll")));
+        button.setToolTip(Some(&NSString::from_str(crate::i18n::t(
+            "Remote Come Troll",
+        ))));
+        button.setAccessibilityLabel(Some(&NSString::from_str(crate::i18n::t(
+            "Remote Come Troll",
+        ))));
         // SAFETY: AppKit exports its font weights as immutable framework constants.
         let bold = unsafe { NSFontWeightBold };
         let font = NSFont::monospacedDigitSystemFontOfSize_weight(NSFont::systemFontSize(), bold);
         button.setFont(Some(&font));
         Self {
-            idle,
-            working: image(true),
+            rows,
+            working,
             shows_work: std::cell::Cell::new(false),
+            motion: std::cell::Cell::new(0),
         }
+    }
+
+    fn show(&self, button: &NSStatusBarButton, frame: Option<usize>) {
+        let image = match frame {
+            Some(row) => &self.rows[row],
+            None => &self.working,
+        };
+        button.setImage(Some(image));
     }
 
     pub fn update(&self, button: &NSStatusBarButton, working: bool, attention: usize) {
         if self.shows_work.replace(working) != working {
-            let image = if working { &self.working } else { &self.idle };
-            button.setImage(Some(image));
+            let token = self.motion.get().wrapping_add(1).max(1);
+            self.motion.set(token);
+            self.show(button, if working { None } else { Some(0) });
+            for &(delay, frame) in motion(working) {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(delay));
+                    crate::on_main(move |c| {
+                        let state = c.state();
+                        if state.icon.motion.get() != token {
+                            return;
+                        }
+                        let Some(mtm) = MainThreadMarker::new() else {
+                            return;
+                        };
+                        if let Some(button) = state.item.button(mtm) {
+                            state.icon.show(&button, frame);
+                        }
+                    });
+                });
+            }
         }
         let badge = if attention > 0 {
             format!(" {attention}")
@@ -152,6 +199,15 @@ impl Drop for ScreenNotifications {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_icon_sweeps_once_and_rests_on_the_final_image() {
+        assert_eq!(motion(true).last().unwrap().1, None);
+        assert_eq!(motion(false).last().unwrap().1, Some(0));
+        for working in [true, false] {
+            assert!(motion(working).windows(2).all(|pair| pair[1].0 > pair[0].0));
+        }
+    }
 
     #[test]
     fn only_visible_work_accelerates_the_clock() {

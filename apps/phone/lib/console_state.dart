@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'probe.dart';
+import 'l10n.dart';
 
 /// Where the open console stands. The transport and the browser session fail
 /// separately: a healthy tunnel can carry a page whose session the server
@@ -45,8 +46,12 @@ ConsoleState? refusalState(String? refusal) {
 
 /// The phone-side words for a refusal state.
 String refusalMessage(ConsoleState state) => state == ConsoleState.revoked
-    ? 'The computer removed this phone. Show a new pairing code on the computer and scan it to pair again.'
-    : 'The pairing code was refused or has expired. Show a new pairing code on the computer and scan it.';
+    ? L10n.t(
+        'The computer removed this phone. Show a new pairing code on the computer and scan it to pair again.',
+      )
+    : L10n.t(
+        'The pairing code was refused or has expired. Show a new pairing code on the computer and scan it.',
+      );
 
 /// Renews the browser session with the device token for this computer.
 ///

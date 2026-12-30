@@ -110,17 +110,18 @@ fn reset_time(text: &str, now: i64) -> Option<i64> {
     };
     let (hour, minute) = clock(clock_text)?;
     let (year, this_month, today) = time::local_date(now)?;
-    let (month, day) = match date {
+    let (month, day, explicit_year) = match date {
         Some(date) => month_day(date)?,
-        None => (this_month, today),
+        None => (this_month, today, None),
     };
-    let reset = time::local_epoch(year, month, day, hour, minute)?;
+    let reset_year = explicit_year.unwrap_or(year);
+    let reset = time::local_epoch(reset_year, month, day, hour, minute)?;
     if reset + RESET_GRACE >= now {
         return Some(reset);
     }
     // Past already: a dated reset is next year, a bare time is tomorrow.
     match date {
-        Some(_) => time::local_epoch(year + 1, month, day, hour, minute),
+        Some(_) => time::local_epoch(reset_year + 1, month, day, hour, minute),
         None => time::local_epoch(year, month, day + 1, hour, minute),
     }
 }
@@ -139,13 +140,18 @@ fn clock(text: &str) -> Option<(u32, u32)> {
     Some((hour % 12 + if afternoon { 12 } else { 0 }, minute))
 }
 
-fn month_day(text: &str) -> Option<(u32, u32)> {
+/// `Jan 2` or `Jan 2, 2027`.
+fn month_day(text: &str) -> Option<(u32, u32, Option<i32>)> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let (name, day) = text.split_once(' ')?;
+    let (name, rest) = text.split_once(' ')?;
     let month = MONTHS.iter().position(|m| *m == name)? as u32 + 1;
-    Some((month, day.trim_end_matches(',').parse().ok()?))
+    let (day, year) = match rest.split_once(',') {
+        Some((day, year)) => (day.trim(), Some(year.trim().parse().ok()?)),
+        None => (rest.trim(), None),
+    };
+    Some((month, day.parse().ok()?, year))
 }
 
 #[cfg(test)]
@@ -200,6 +206,22 @@ mod tests {
     fn a_january_reset_seen_in_december_is_next_year() {
         let reset = reset_time("Jan 2 at 9am (Asia/Taipei)", at(12, 30, 8, 0));
         assert_eq!(reset, time::local_epoch(2027, 1, 2, 9, 0));
+    }
+
+    #[test]
+    fn a_reset_with_an_explicit_year_keeps_that_year() {
+        let now = at(12, 30, 8, 0);
+        let text = "Current week (all models): 87% used · resets Jan 2, 2027 at 11am (Asia/Taipei)";
+        let windows = parse(text, now).unwrap();
+        assert_eq!(windows[0].resets_at, Some(at_year(2027, 1, 2, 11, 0)));
+        assert_eq!(
+            reset_time("Jan 2, 2027 at 11am (Asia/Taipei)", now),
+            Some(at_year(2027, 1, 2, 11, 0))
+        );
+    }
+
+    fn at_year(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
+        time::local_epoch(year, month, day, hour, minute).unwrap()
     }
 
     #[test]

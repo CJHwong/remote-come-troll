@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'l10n.dart';
 
 /// How the background stream stands.
 enum Link {
@@ -177,7 +178,9 @@ Future<String?> sendReply(
     if (response.statusCode == 200) return null;
     return _reason(body);
   } on Object catch (_) {
-    return 'The computer did not answer, so the reply may not have arrived.';
+    return L10n.t(
+      'The computer did not answer, so the reply may not have arrived.',
+    );
   } finally {
     client.close(force: true);
   }
@@ -191,5 +194,5 @@ String _reason(String body) {
   } on FormatException {
     // Fall through to the plain sentence.
   }
-  return 'The computer refused the reply.';
+  return L10n.t('The computer refused the reply.');
 }
