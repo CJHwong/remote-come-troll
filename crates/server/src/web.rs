@@ -228,7 +228,7 @@ impl App {
                 .config
                 .starter
                 .iter()
-                .map(|starter| json!({"name":starter.name,"label":starter.label,"runtime":starter.runtime}))
+                .map(|starter| json!({"name":starter.name,"label":starter.label,"runtime":starter.runtime,"hosts":starter.hosts}))
                 .collect(),
         );
         v["serverTime"] = json!(now());

@@ -172,6 +172,8 @@ def check(binary):
     starters = [
         '[[starter]]\nname="claude-extra"\nruntime="claude"\ncommand="claude-extra"\n',
         '[[starter]]\nname="claude-expired"\nruntime="claude"\ncommand="claude-expired"\n',
+        '[[starter]]\nname="claude-office"\nruntime="claude"\ncommand="claude-extra"\n'
+        'hosts=["office"]\n',
     ]
     if has_zsh:
         (home / ".zshrc").write_text(
@@ -389,11 +391,19 @@ def check(binary):
             assert ("Local", session["id"]) in listed, (session, listed)
         assert "Local" in rows["hosts"], rows["hosts"]
         expected = [
-            {"name": "claude-extra", "label": "", "runtime": "claude"},
-            {"name": "claude-expired", "label": "", "runtime": "claude"},
+            {"name": "claude-extra", "label": "", "runtime": "claude", "hosts": []},
+            {"name": "claude-expired", "label": "", "runtime": "claude", "hosts": []},
+            {
+                "name": "claude-office",
+                "label": "",
+                "runtime": "claude",
+                "hosts": ["office"],
+            },
         ]
         if has_zsh:
-            expected.append({"name": "claude-fn", "label": "", "runtime": "claude"})
+            expected.append(
+                {"name": "claude-fn", "label": "", "runtime": "claude", "hosts": []}
+            )
         assert rows["starters"] == expected, rows
 
         status, answer = call(
@@ -406,6 +416,20 @@ def check(binary):
             }
         )
         assert (status, answer.get("code")) == (400, "starter"), (status, answer)
+
+        before_refused = tmux_windows(env)
+        status, answer = call(
+            {
+                "host": "Local",
+                "runtime": "claude",
+                "starter": "claude-office",
+                "cwd": str(project),
+                "trust": True,
+            }
+        )
+        assert (status, answer.get("code")) == (400, "starter"), (status, answer)
+        assert "not available on Local" in answer.get("error", ""), answer
+        assert tmux_windows(env) == before_refused, tmux_windows(env)
 
         status, answer = call(
             {

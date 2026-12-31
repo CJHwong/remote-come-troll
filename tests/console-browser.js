@@ -1721,11 +1721,21 @@ async (page) => {
 
     expect((await tab.locator("#new-session-trust").count()) === 0, "the trust checkbox is still in the dialog");
     expect((await tab.locator(".new-session-trust-note").innerText()).includes("Folder trust is on"), "the dialog does not say that folder trust is on");
+    const runtimeChoices = await tab.locator("#new-session-runtime option").evaluateAll(
+      (options) => options.map((option) => option.value),
+    );
+    expect(
+      runtimeChoices.length === 5 &&
+        runtimeChoices.includes("starter:claude-local") &&
+        runtimeChoices.includes("starter:pi-shared") &&
+        !runtimeChoices.includes("starter:codex-office"),
+      `the machine filter did not keep the Local starters: ${runtimeChoices}`,
+    );
     await tab.locator("#new-session-runtime-trigger").click();
     await tab.locator("#new-session-runtime-menu:popover-open").waitFor();
     expect(
-      (await tab.locator("#new-session-runtime-menu [role=option]").count()) === 3 &&
-        (await tab.locator("#new-session-runtime-menu [role=option] .select-icon svg").count()) === 3,
+      (await tab.locator("#new-session-runtime-menu [role=option]").count()) === 5 &&
+        (await tab.locator("#new-session-runtime-menu [role=option] .select-icon svg").count()) === 5,
       "the agent dropdown is not a styled option list",
     );
     await tab.locator('#new-session-runtime-menu [data-value="codex"]').click();
@@ -1749,6 +1759,10 @@ async (page) => {
     await tab.locator("#new-session-btn").click();
     await tab.locator("#new-session-dialog[open]").waitFor();
     expect((await tab.locator("#new-session-folder").inputValue()).length > 0, "the selected folder was not offered");
+    await tab.locator("#new-session-runtime-trigger").click();
+    await tab.locator("#new-session-runtime-menu:popover-open").waitFor();
+    await tab.locator('#new-session-runtime-menu [data-value="starter:claude-local"]').click();
+    expect((await tab.locator("#new-session-runtime-value").innerText()) === "Claude Code (Local)", "the Local starter was not selectable");
     await tab.evaluate(() => {
       const host = document.querySelector("#new-session-host");
       const option = document.createElement("option");
@@ -1760,6 +1774,17 @@ async (page) => {
     });
     expect((await tab.locator("#new-session-folder").inputValue()) === "", "a machine change kept the old folder");
     expect((await tab.locator("#new-session-host-value").innerText()) === "office", "the machine trigger does not show the new machine");
+    expect((await tab.locator("#new-session-runtime-value").innerText()) === "Claude Code", "a Local-only starter stayed selected on another machine");
+    const officeChoices = await tab.locator("#new-session-runtime option").evaluateAll(
+      (options) => options.map((option) => option.value),
+    );
+    expect(
+      officeChoices.length === 5 &&
+        officeChoices.includes("starter:codex-office") &&
+        officeChoices.includes("starter:pi-shared") &&
+        !officeChoices.includes("starter:claude-local"),
+      `the machine filter did not show the office starters: ${officeChoices}`,
+    );
     await tab.locator("#new-session-cancel").click();
     await tab.locator("#new-session-dialog").waitFor({ state: "hidden" });
     await close();
@@ -1919,7 +1944,7 @@ async (page) => {
         custom: menu.matches(":popover-open"),
       };
     });
-    expect(agentMenu.options === 3 && agentMenu.itemHeight >= 47.9 && agentMenu.inside && agentMenu.custom, `the phone agent menu is not native-like: ${JSON.stringify(agentMenu)}`);
+    expect(agentMenu.options === 5 && agentMenu.itemHeight >= 47.9 && agentMenu.inside && agentMenu.custom, `the phone agent menu is not native-like: ${JSON.stringify(agentMenu)}`);
     await tab.keyboard.press("Escape");
     expect(!(await tab.locator("#new-session-runtime-menu").isVisible()), "Escape did not close the agent menu");
 

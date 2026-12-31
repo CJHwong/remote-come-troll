@@ -746,6 +746,17 @@ async fn run(app: &Arc<App>, context: Context, body: &[u8]) -> Result<Value, Api
             "The machine must be Local or a configured remote.",
         ));
     }
+    if let Some(starter) = starter
+        && !starter.available_on(host_name)
+    {
+        return Err(invalid(
+            "starter",
+            format!(
+                "The starter \"{}\" is not available on {host_name}.",
+                starter.name
+            ),
+        ));
+    }
     let prompt = request.prompt.trim();
     if prompt.contains('\0') {
         return Err(invalid(
