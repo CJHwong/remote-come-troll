@@ -69,6 +69,7 @@ const ui = {
   pendingTimer: null,
   sending: null,
   drafts: new Map(),
+  draftKey: "",
   events: null,
   pollTimer: null,
   polling: false,
@@ -2208,6 +2209,39 @@ function sameSelection(row) {
 function selectionKey() {
   return sessionKey(ui.selectedId, ui.selectedHost);
 }
+// Unsent text belongs to one host and session, and survives a reload or a browser restart.
+const DRAFT_PREFIX = "rct.draft.";
+const draftStorageKey = (key) => `${DRAFT_PREFIX}${encodeURIComponent(key)}`;
+
+function storedDraft(key) {
+  if (!key) return "";
+  if (ui.drafts.has(key)) return ui.drafts.get(key);
+  return storage.get(draftStorageKey(key)) || "";
+}
+
+function saveDraft(key, value) {
+  if (!key) return;
+  if (value) {
+    ui.drafts.set(key, value);
+    storage.set(draftStorageKey(key), value);
+  } else {
+    ui.drafts.delete(key);
+    storage.remove(draftStorageKey(key));
+  }
+}
+
+function loadComposerDraft() {
+  const key = ui.selectedId ? selectionKey() : "";
+  if (ui.draftKey === key) return;
+  ui.draftKey = key;
+  composerEl.value = key ? storedDraft(key) : "";
+  if (key) attachments.restore(key);
+  resizeComposer();
+}
+
+function persistComposerDraft() {
+  if (ui.draftKey && ui.draftKey === selectionKey()) saveDraft(ui.draftKey, composerEl.value);
+}
 // True when the loaded transcript belongs to the selected session on its host.
 function messagesReady(sessionId) {
   return Boolean(sessionId) && ui.messagesSessionId === sessionKey(sessionId, ui.selectedHost);
@@ -2295,6 +2329,7 @@ function apply(data) {
     state.selected = data.selected;
     ui.confirmed = true;
     applyMessages(data.selected);
+    loadComposerDraft();
   } else if (!data.selected && ui.selectedId) {
     const still = state.sessions.find(sameSelection);
     if (!still) {
@@ -2555,14 +2590,11 @@ function setPollState(offline) {
 
 function switchComposer(sessionId, host = "") {
   // Save the draft before the host changes, so it stays with its own session.
-  if (ui.selectedId && composerEl.value) ui.drafts.set(selectionKey(), composerEl.value);
+  persistComposerDraft();
   ui.selectedId = sessionId;
   ui.selectedHost = sessionId ? host || "" : "";
-  const draftKey = sessionId ? selectionKey() : "";
-  composerEl.value = ui.drafts.get(draftKey) || "";
-  ui.drafts.delete(draftKey);
   hideSendError();
-  resizeComposer();
+  loadComposerDraft();
 }
 
 // Only a click clears. The page also selects a session on its own when it loads.
@@ -2660,6 +2692,7 @@ function editUnsent(id) {
   const entry = outbox.take(key, id);
   if (!entry) return;
   composerEl.value = [entry.text, composerEl.value].filter(Boolean).join("\n");
+  saveDraft(key, composerEl.value);
   attachments.putBack(key, entry.attached);
   resizeComposer();
   refreshOutbox();
@@ -2692,6 +2725,7 @@ function hideSendError() {
 
 function draftEdited() {
   hideSendError();
+  persistComposerDraft();
 }
 
 function newRequestId() {
@@ -2773,7 +2807,7 @@ async function sendMessage() {
   const pastes = count - images.length;
   const summary = pastes > 1 ? t("{count} text pastes", { count: pastes }) : pastes ? t("Pasted text") : "";
   composerEl.value = "";
-  ui.drafts.delete(draftKey);
+  saveDraft(draftKey, "");
   resizeComposer();
   await deliverMessage(session, text, { attached, shown: text.trim() || summary, draftKey });
 }
@@ -5014,6 +5048,7 @@ function bind() {
     resizeComposer();
     renderComposer();
   });
+  window.addEventListener("pagehide", persistComposerDraft);
   composerEl.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();

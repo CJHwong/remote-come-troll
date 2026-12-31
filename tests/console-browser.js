@@ -2335,6 +2335,124 @@ async (page) => {
     await close();
   }
 
+  async function checkDrafts() {
+    const { tab, close } = await open(DESKTOP, false);
+    const composer = tab.locator("#composer");
+    await choose(tab, "needle");
+    await tab.waitForFunction(() => {
+      const box = document.querySelector("#composer");
+      return box && !box.disabled;
+    });
+    await composer.fill("first draft\nsecond line");
+    let stored = await tab.evaluate(() => Object.fromEntries(
+      Object.entries(localStorage).filter(([key]) => key.startsWith("rct.draft.")),
+    ));
+    expect(
+      Object.keys(stored).length === 1 && Object.values(stored)[0] === "first draft\nsecond line",
+      `the draft was not stored: ${JSON.stringify(stored)}`,
+    );
+    expect(!Object.keys(stored)[0].includes("\n"), "the draft key kept a raw newline");
+    await tab.reload();
+    await tab.waitForFunction(() => {
+      const box = document.querySelector("#composer");
+      return document.querySelector("#title")?.textContent.includes("needle") && box?.value === "first draft\nsecond line";
+    });
+    await choose(tab, "done-1");
+    await composer.fill("other session draft");
+    await tab.reload();
+    await tab.waitForFunction(() => {
+      const box = document.querySelector("#composer");
+      return document.querySelector("#title")?.textContent.includes("done-1") && box?.value === "other session draft";
+    });
+    await choose(tab, "needle");
+    expect(await composer.inputValue() === "first draft\nsecond line", "the first draft changed on return");
+    const pasteCard = await composer.evaluate((input) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "pasted line\n".repeat(12));
+      return !input.dispatchEvent(new ClipboardEvent("paste", { cancelable: true, bubbles: true, clipboardData: data }));
+    });
+    expect(pasteCard, "the long paste was not attached");
+    await tab.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 40;
+      canvas.height = 30;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#c33";
+      context.fillRect(0, 0, 40, 30);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      const data = new DataTransfer();
+      data.items.add(new File([blob], "Draft.png", { type: "image/png" }));
+      document.querySelector("#composer").dispatchEvent(
+        new ClipboardEvent("paste", { cancelable: true, bubbles: true, clipboardData: data }),
+      );
+    });
+    await tab.locator("#attachments img").waitFor();
+    await tab.waitForFunction(async () => {
+      const database = await new Promise((resolve) => {
+        const request = indexedDB.open("rc-troll-drafts", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      });
+      if (!database) return false;
+      if (!database.objectStoreNames.contains("attachments")) { database.close(); return false; }
+      const records = await new Promise((resolve) => {
+        const request = database.transaction("attachments").objectStore("attachments").getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve([]);
+      });
+      database.close();
+      return records.some((list) => Array.isArray(list)
+        && list.some((item) => item.kind === "paste")
+        && list.some((item) => item.kind === "image" && item.blob instanceof Blob));
+    });
+    await tab.reload();
+    await tab.waitForFunction(() => {
+      const box = document.querySelector("#composer");
+      return document.querySelector("#title")?.textContent.includes("needle")
+        && box?.value === "first draft\nsecond line"
+        && document.querySelectorAll("#attachments .paste-review").length === 1
+        && document.querySelectorAll("#attachments img").length === 1;
+    });
+    const sent = [];
+    await tab.route("**/api/sessions/needle/attachments", async (route) => {
+      sent.push(true);
+      await route.fulfill({ json: { ok: true } });
+    });
+    await tab.locator("#send").click();
+    await tab.waitForFunction(() => {
+      return !document.querySelector("#composer").value && document.querySelector("#attachments").hidden;
+    });
+    expect(sent.length === 1, "the attachment send did not run");
+    expect(await tab.locator("#attachments .paste-review").count() === 0, "sent paste stayed in the tray");
+    stored = await tab.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("rct.draft.")));
+    expect(stored.length === 1, `the sent draft remained stored: ${JSON.stringify(stored)}`);
+    await tab.waitForFunction(async () => {
+      const database = await new Promise((resolve) => {
+        const request = indexedDB.open("rc-troll-drafts", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      });
+      if (!database) return true;
+      if (!database.objectStoreNames.contains("attachments")) { database.close(); return true; }
+      const records = await new Promise((resolve) => {
+        const request = database.transaction("attachments").objectStore("attachments").getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve([]);
+      });
+      database.close();
+      return records.length === 0;
+    });
+    await tab.reload();
+    await tab.waitForFunction(() => document.querySelector("#title")?.textContent.includes("needle"));
+    expect(await composer.inputValue() === "", "a sent draft came back after reload");
+    expect(
+      await tab.locator("#attachments .paste-review").count() === 0
+        && await tab.locator("#attachments img").count() === 0,
+      "sent attachments came back after reload",
+    );
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2342,6 +2460,7 @@ async (page) => {
     await checkPhoneUsageBottom();
     await checkLanguage();
     await checkAnswers();
+    await checkDrafts();
     await Promise.all([
       checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),

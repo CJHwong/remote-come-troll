@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Unsent text, pasted text cards and images in the web console composer stay with their session
+  and host in browser storage until sent. A page refresh, a closed tab or a browser restart
+  restores the draft.
+
 ## [0.17.0] - 2026-12-31
 
 ### Added
