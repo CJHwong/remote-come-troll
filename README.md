@@ -22,6 +22,8 @@ Let one agent [ask another one](docs/guides.md#let-agents-ask-each-other) and ge
 
 <sub>Demo sessions. Select a screenshot to enlarge it.</sub>
 
+See the [design page](docs/design.html) for the web console colours, type and components.
+
 ## Install the macOS app
 
 Install the released app from the Homebrew tap on macOS 14 or later. This adds the menu bar app and the `rc-troll` command.
@@ -48,4 +50,4 @@ Open **Guided Setup** to connect an agent. Already using an older version? Follo
 | Reference | [Status colors, commands and paths](docs/reference.md) · [Server options](crates/server/README.md) · [tmux keys](crates/tmux/docs/reference.md) |
 | Explanation | [How sessions and hooks work](docs/how-it-works.md) · [How the sidebar works](crates/tmux/docs/explanation.md) · [Security model](docs/security.md) |
 
-[Development](CLAUDE.md) · [Design](docs/design.html) · [Changelog](CHANGELOG.md) · [Releases](docs/releasing.md) · [MIT license](LICENSE)
+[Development](CLAUDE.md) · [Changelog](CHANGELOG.md) · [Releases](docs/releasing.md) · [MIT license](LICENSE)
