@@ -2,6 +2,7 @@
 
 This reference describes the macOS panel and shared event storage.
 The [terminal reference](../crates/tmux/docs/reference.md) covers tmux controls, status, and recovery.
+The [design page](design.html) shows the web console colours, type and components.
 
 ## What a row shows
 
