@@ -107,6 +107,11 @@ The x64 Linux job also runs the connect panel probe against the real pipe, and t
     written atomically. A revocation denies before it saves. Corrupt trust data stops
     startup and never becomes an empty list. Do not add a code path that writes
     `trust.json` or `connect-allow.txt` from the pipe.
+14. **Keep the design page current.** When a change adds or changes a web console
+    colour, type, component, state, icon or style, update `docs/design.html` in the
+    same change. The page links the real `crates/server/web/assets/style.css`; it
+    shows static markup copied from `page.html`, `app.js` and `troll.js`. GitHub
+    Pages publishes it at `https://cjhwong.github.io/remote-come-troll/docs/design.html`.
 
 ## Linting
 
@@ -137,7 +142,7 @@ Use isolated event folders and separate writer processes for a stream probe befo
 | `scripts/` | The test gate and the demo event generator. |
 | `crates/server/src/tmux_job.rs` | Starts the first local tmux server through `launchd`, so macOS does not charge the app for the energy of its agents. |
 | `tests/` | The unit tests, and two probes that drive real agents. |
-| `docs/` | The guides, the reference and the reasons, for a person using the panel. `README.md` is the short version and points at them. |
+| `docs/` | The guides, the reference and the reasons, for a person using the panel. `docs/design.html` shows the web console tokens and components. `README.md` is the short version and points at them. |
 
 ## Naming
 
