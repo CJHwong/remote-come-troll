@@ -9,7 +9,8 @@
 <script src="../crates/server/web/assets/theme.js"></script>
 <style>
 /* This page shows the console styles outside the app frame. */
-html, body { height: auto; overflow: visible; }
+html, body { height: auto; overflow: visible; scrollbar-width: auto; }
+html::-webkit-scrollbar, body::-webkit-scrollbar { display: block; width: 12px; height: 12px; }
 body { background: var(--bg); }
 .design-page { display: grid; gap: 46px; max-width: 1180px; margin: 0 auto; padding: 36px 24px 96px; }
 .design-head { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; justify-content: space-between; }
