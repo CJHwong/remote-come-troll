@@ -243,6 +243,7 @@ label = "Codex (Avery)"
 runtime = "codex"
 function = "codex-avery"
 args = ["--yes"]
+hosts = ["Local"]
 
 [[starter]]
 name = "claude-avery"
@@ -250,6 +251,7 @@ label = "Claude Code (Avery)"
 runtime = "claude"
 function = "claude-avery"
 args = ["--yes"]
+hosts = ["Local"]
 ```
 
 `label` is the text in the New Session dialog; empty uses `name`. `runtime` is `claude`, `codex`
@@ -257,9 +259,12 @@ or `pi` and selects the rules, hooks and transcript reader. Set exactly one of `
 `function`. `command` is an executable on PATH, including
 `~/.local/bin`. `function` is a shell function name. The server runs it through the interactive
 shell `shell` (default `zsh`) so the function from `~/.zshrc` is available. `args` go before
-the runtime flags and the first message. The request names a starter in `starter`; the server
-refuses a command that is not in the configuration with 400 `starter`. An invalid starter stops
-configuration load.
+the runtime flags and the first message. `hosts` limits the machines that offer the starter.
+List `Local` or a `[[remote]]` name. Empty or omitted offers the starter on every machine. A
+name with no matching machine is ignored. The request names a starter in `starter`; the server
+refuses a command that is not in the configuration with 400 `starter`. It also refuses a starter
+on a machine outside its `hosts` list with 400 `starter`. An invalid starter stops configuration
+load.
 
 If the command exits before the agent starts, the server returns 502 `agent_start` and puts the
 last pane lines in `detail`. The New Session dialog shows that text. A wrapper that waits for
