@@ -241,7 +241,15 @@ def check(binary, root):
 
     port = shared.free_port()
     config = root / "config.toml"
-    config.write_text(f"version=1\n[server]\nport={port}\n[usage]\nproviders=[]\n")
+    config.write_text(
+        f"version=1\n[server]\nport={port}\n[usage]\nproviders=[]\n"
+        '[[starter]]\nname="claude-local"\nlabel="Claude Code (Local)"\n'
+        'runtime="claude"\nfunction="wrapped-claude"\nhosts=["Local"]\n'
+        '[[starter]]\nname="codex-office"\nlabel="Codex (Office)"\n'
+        'runtime="codex"\nfunction="codex-office"\nhosts=["office"]\n'
+        '[[starter]]\nname="pi-shared"\nlabel="Pi Shared"\n'
+        'runtime="pi"\ncommand="pi"\n'
+    )
     server = None
     try:
         host = os.uname().nodename.removesuffix(".local")

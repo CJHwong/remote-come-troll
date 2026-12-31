@@ -3099,24 +3099,18 @@ function canStartSession() {
   return state.role === "owner" || state.role === "device";
 }
 
-function openNewSession() {
-  if (!canStartSession()) return;
-  ui.newSessionRequest += 1;
-  const selected = state.selected;
-  const hosts = newSessionHosts();
-  newSessionHost.replaceChildren(...hosts.map((host) => {
-    const option = el("option", "", host === "Local" ? t("Local") : host);
-    option.value = host;
-    return option;
-  }));
-  newSessionHost.value = selected?.host && hosts.includes(selected.host) ? selected.host : "Local";
-  syncHostSelect();
+function starterAvailable(starter, host) {
+  const hosts = Array.isArray(starter.hosts) ? starter.hosts.filter((name) => typeof name === "string" && name) : [];
+  return hosts.length === 0 || hosts.includes(host);
+}
+
+function fillNewSessionRuntime(host, preferred) {
   const choices = [
     { value: "claude", runtime: "claude", label: t("Claude Code") },
     { value: "codex", runtime: "codex", label: t("Codex") },
     { value: "pi", runtime: "pi", label: t("Pi") },
     ...state.starters
-      .filter((starter) => starter && typeof starter.name === "string" && Object.hasOwn(AGENT_SYMBOLS, starter.runtime))
+      .filter((starter) => starter && typeof starter.name === "string" && Object.hasOwn(AGENT_SYMBOLS, starter.runtime) && starterAvailable(starter, host))
       .map((starter) => ({
         value: `starter:${starter.name}`,
         runtime: starter.runtime,
@@ -3129,8 +3123,24 @@ function openNewSession() {
     option.dataset.runtime = choice.runtime;
     return option;
   }));
-  newSessionRuntime.value = ["claude", "codex", "pi"].includes(selected?.runtime) ? selected.runtime : "claude";
+  const keep = choices.some((choice) => choice.value === preferred);
+  newSessionRuntime.value = keep ? preferred : (["claude", "codex", "pi"].includes(preferred) ? preferred : "claude");
   syncAgentIcon();
+}
+
+function openNewSession() {
+  if (!canStartSession()) return;
+  ui.newSessionRequest += 1;
+  const selected = state.selected;
+  const hosts = newSessionHosts();
+  newSessionHost.replaceChildren(...hosts.map((host) => {
+    const option = el("option", "", host === "Local" ? t("Local") : host);
+    option.value = host;
+    return option;
+  }));
+  newSessionHost.value = selected?.host && hosts.includes(selected.host) ? selected.host : "Local";
+  syncHostSelect();
+  fillNewSessionRuntime(newSessionHost.value, selected?.runtime || "claude");
   newSessionFolder.value = selected?.host === newSessionHost.value && selected?.cwd ? selected.cwd : "";
   syncFolderField();
   newSessionPrompt.value = "";
@@ -5293,6 +5303,7 @@ function bind() {
   });
   newSessionHost.addEventListener("change", () => {
     syncHostSelect();
+    fillNewSessionRuntime(newSessionHost.value, newSessionRuntime.value);
     closeFolderPicker();
     newSessionFolder.value = "";
     syncFolderField();

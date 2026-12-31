@@ -206,8 +206,9 @@ cookie; EventSource sends it on the same origin.
 
 The desktop owner and an enrolled phone can start a new session through `POST /api/sessions`.
 The agent token opens only `/api/a2a/`. The request names a machine, one of the three
-agents or a configured starter, and an existing absolute folder. The server starts no arbitrary
-command. It starts the configured agent binary or starter in a new window of the busiest tmux
+agents or a configured starter for that machine, and an existing absolute folder. The server
+starts no arbitrary command. It refuses a starter whose `hosts` list names other machines. It
+starts the configured agent binary or starter in a new window of the busiest tmux
 session, or in a new detached tmux session when no tmux session holds an agent. The agent then
 runs with the rights and the default profile of the account that owns the server. The optional
 first message is passed as the first user message; Codex requires one before it creates a

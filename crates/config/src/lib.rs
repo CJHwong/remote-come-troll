@@ -198,6 +198,9 @@ pub struct StarterConfig {
     pub function: String,
     pub shell: String,
     pub args: Vec<String>,
+    /// Machine names where the dialog offers this starter. Empty means every
+    /// machine. A name with no matching machine is ignored.
+    pub hosts: Vec<String>,
 }
 impl Default for StarterConfig {
     fn default() -> Self {
@@ -209,7 +212,13 @@ impl Default for StarterConfig {
             function: String::new(),
             shell: "zsh".into(),
             args: Vec::new(),
+            hosts: Vec::new(),
         }
+    }
+}
+impl StarterConfig {
+    pub fn available_on(&self, host: &str) -> bool {
+        self.hosts.is_empty() || self.hosts.iter().any(|name| name == host)
     }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -445,6 +454,13 @@ impl Config {
             starter.command = starter.command.trim().to_owned();
             starter.function = starter.function.trim().to_owned();
             starter.shell = starter.shell.trim().to_owned();
+            starter.hosts = starter
+                .hosts
+                .iter()
+                .map(|host| host.trim().to_owned())
+                .collect();
+            let mut seen_hosts = HashSet::new();
+            starter.hosts.retain(|host| seen_hosts.insert(host.clone()));
             if starter.shell.is_empty() && !starter.function.is_empty() {
                 starter.shell = "zsh".into();
             }
@@ -466,6 +482,7 @@ impl Config {
                 || [&starter.command, &starter.function, &starter.shell]
                     .iter()
                     .any(|text| text.contains(['\0', '\n', '\r']))
+                || starter.hosts.iter().any(|host| !valid_host(host))
             {
                 return Err("invalid starter preset".into());
             }
@@ -567,6 +584,24 @@ mod tests {
     }
 
     #[test]
+    fn starter_hosts_are_trimmed_and_unique() {
+        let config = Config {
+            starter: vec![StarterConfig {
+                hosts: vec![" Local ".into(), "Local".into(), "office".into()],
+                ..preset("codex-avery", "codex")
+            }],
+            ..Config::default()
+        };
+        let resolved = config.resolve(None, &[]).unwrap();
+        let starter = &resolved.starter[0];
+        assert_eq!(starter.hosts, ["Local", "office"]);
+        assert!(starter.available_on("Local"));
+        assert!(starter.available_on("office"));
+        assert!(!starter.available_on("other"));
+        assert!(preset("all", "codex").available_on("other"));
+    }
+
+    #[test]
     fn starter_presets_refuse_ambiguous_or_reserved_entries() {
         let invalid = [
             preset("claude", "claude"),
@@ -583,6 +618,14 @@ mod tests {
                 name: "empty".into(),
                 runtime: "codex".into(),
                 ..StarterConfig::default()
+            },
+            StarterConfig {
+                hosts: vec!["bad/host".into()],
+                ..preset("bad-host", "codex")
+            },
+            StarterConfig {
+                hosts: vec![" ".into()],
+                ..preset("blank-host", "codex")
             },
         ];
         for starter in invalid {
