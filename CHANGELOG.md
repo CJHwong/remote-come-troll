@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The last message jumper uses a lighter tint of your message colour, with the
+  same text colour.
+
 ## [0.19.0] - 2026-12-31
 
 ### Changed
