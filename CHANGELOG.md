@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A session click in the menu bar panel tries the terminal first. When no terminal
+  matches, the panel opens that session in the web console.
+
 ## [0.18.0] - 2026-12-31
 
 ### Added
