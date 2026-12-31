@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Focusing the message box clears an unread reply, except permission prompts and
+  running task notices.
+
 ## [0.19.0] - 2026-12-31
 
 ### Changed
