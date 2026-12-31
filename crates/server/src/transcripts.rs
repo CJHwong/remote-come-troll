@@ -214,8 +214,8 @@ impl Tailer {
         self.older_keys.clear();
         self.offset = 0;
     }
-    async fn poll(&mut self, busy: bool, quiet: Duration) {
-        if self.next_poll.is_some_and(|t| t > Instant::now()) && (!busy || self.busy) {
+    async fn poll(&mut self, busy: bool, quiet: Duration, force: bool) {
+        if !force && self.next_poll.is_some_and(|t| t > Instant::now()) && (!busy || self.busy) {
             return;
         }
         let before = self.offset;
@@ -492,6 +492,7 @@ impl Store {
         since: i64,
         busy: bool,
         quiet: Duration,
+        force: bool,
     ) -> Option<Value> {
         let (entry, usage) = self.tailer(s)?;
         let mut tailer = entry.lock().await;
@@ -501,7 +502,7 @@ impl Store {
         // Let discovery handle SSH retries. An offline selection can still
         // read the cached timeline without waiting on a new SSH connection.
         if s.connection != "offline" {
-            tailer.poll(busy, quiet).await;
+            tailer.poll(busy, quiet, force).await;
         }
         self.account(s, &usage, tailer.timeline.bytes());
         Some(tailer.timeline.snapshot(after, since))
@@ -841,20 +842,53 @@ mod tests {
         writeln!(file, "{record}").unwrap();
         let store = Store::default();
         let first = store
-            .snapshot(&session, 0, 0, false, Duration::ZERO)
+            .snapshot(&session, 0, 0, false, Duration::ZERO, false)
             .await
             .unwrap();
         assert_eq!(first["nextSeq"], 1);
         writeln!(file, "{record}").unwrap();
         session.connection = "offline".into();
         let cached = store
-            .snapshot(&session, 0, 0, true, Duration::ZERO)
+            .snapshot(&session, 0, 0, true, Duration::ZERO, false)
             .await
             .unwrap();
         assert_eq!(cached["nextSeq"], 1);
         session.connection = "connected".into();
         let fresh = store
-            .snapshot(&session, 0, 0, true, Duration::ZERO)
+            .snapshot(&session, 0, 0, true, Duration::ZERO, false)
+            .await
+            .unwrap();
+        assert_eq!(fresh["nextSeq"], 2);
+    }
+
+    #[tokio::test]
+    async fn a_new_stream_refreshes_a_cached_transcript_at_once() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let session = Session {
+            session_id: "saved".into(),
+            runtime: "claude".into(),
+            host: "Local".into(),
+            transcript_path: file.path().to_str().unwrap().into(),
+            ..Session::default()
+        };
+        let record =
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"saved"}]}});
+        writeln!(file, "{record}").unwrap();
+        let store = Store::default();
+        let quiet = Duration::from_secs(30);
+        let first = store
+            .snapshot(&session, 0, 0, false, quiet, false)
+            .await
+            .unwrap();
+        assert_eq!(first["nextSeq"], 1);
+        writeln!(file, "{record}").unwrap();
+        let cached = store
+            .snapshot(&session, 0, 0, false, quiet, false)
+            .await
+            .unwrap();
+        assert_eq!(cached["nextSeq"], 1);
+        let fresh = store
+            .snapshot(&session, 0, 0, false, quiet, true)
             .await
             .unwrap();
         assert_eq!(fresh["nextSeq"], 2);
@@ -942,13 +976,13 @@ mod tests {
         };
         let store = Store::default();
         let first = store
-            .snapshot(&session, 0, 0, false, Duration::ZERO)
+            .snapshot(&session, 0, 0, false, Duration::ZERO, false)
             .await
             .unwrap();
         assert_eq!(first["nextSeq"], 0);
         writeln!(file).unwrap();
         let latest = store
-            .snapshot(&session, 0, 0, true, Duration::ZERO)
+            .snapshot(&session, 0, 0, true, Duration::ZERO, false)
             .await
             .unwrap();
         assert_eq!(latest["earliestSeq"], 3);
@@ -1046,7 +1080,7 @@ mod tests {
             std::fs::write(&path, &body).unwrap();
             let session = session_for(&path, &format!("s{index}"));
             store
-                .snapshot(&session, 0, 0, false, Duration::ZERO)
+                .snapshot(&session, 0, 0, false, Duration::ZERO, false)
                 .await
                 .unwrap();
             sessions.push(session);
@@ -1068,7 +1102,7 @@ mod tests {
         assert!(count < 6 && !first, "{count} {first}");
         // The evicted session rebuilds on its next selection and still pages.
         let again = store
-            .snapshot(&sessions[0], 0, 0, false, Duration::ZERO)
+            .snapshot(&sessions[0], 0, 0, false, Duration::ZERO, false)
             .await
             .unwrap();
         assert_eq!(again["nextSeq"], 48);
@@ -1087,7 +1121,7 @@ mod tests {
         let session = session_for(&path, "long");
         let store = Store::default();
         let first = store
-            .snapshot(&session, 0, 0, false, Duration::ZERO)
+            .snapshot(&session, 0, 0, false, Duration::ZERO, false)
             .await
             .unwrap();
         assert_eq!(first["nextSeq"], 100);
@@ -1123,7 +1157,7 @@ mod tests {
         let session = session_for(&path, "paged");
         let store = Store::default();
         let first = store
-            .snapshot(&session, 0, 0, false, Duration::ZERO)
+            .snapshot(&session, 0, 0, false, Duration::ZERO, false)
             .await
             .unwrap();
         // "oldest" is seq 1, the oversized record has none, m0 is seq 2.

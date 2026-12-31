@@ -2453,6 +2453,43 @@ async (page) => {
     await close();
   }
 
+  async function checkRefreshIndicator() {
+    const { tab, close } = await open(DESKTOP, false);
+    await tab.evaluate(() => {
+      const Real = window.EventSource;
+      window.EventSource = class extends Real {
+        constructor(url) {
+          super(url);
+          this.addEventListener("state", (event) => {
+            if (!event.isTrusted) return;
+            window.lastState = JSON.parse(event.data);
+            if (window.lastState.selected?.id === "done-1") window.doneOne = structuredClone(window.lastState.selected);
+          });
+        }
+      };
+    });
+    await choose(tab, "done-1");
+    await tab.waitForFunction(() => Boolean(window.doneOne));
+    await choose(tab, "done-2");
+    await tab.evaluate(() => {
+      window.EventSource = class extends EventTarget {
+        constructor() { super(); window.pendingSource = this; }
+        close() {}
+      };
+    });
+    await row(tab, "done-1").click();
+    await tab.locator(".main.is-refreshing").waitFor();
+    expect((await tab.locator("#chat-inner").innerText()).includes("Split the table"), "cached messages hid during refresh");
+    await tab.evaluate(() => {
+      window.pendingSource.dispatchEvent(new MessageEvent("state", { data: JSON.stringify({
+        ...window.lastState,
+        selected: { ...window.doneOne, reset: false, messages: [], toolUpdates: [] },
+      }) }));
+    });
+    await tab.waitForFunction(() => !document.querySelector(".main").classList.contains("is-refreshing"));
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2461,6 +2498,7 @@ async (page) => {
     await checkLanguage();
     await checkAnswers();
     await checkDrafts();
+    await checkRefreshIndicator();
     await Promise.all([
       checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),

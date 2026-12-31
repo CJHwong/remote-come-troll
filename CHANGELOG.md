@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Opening a cached session refreshes its transcript at once, and the web console
+  moves its topbar loading line while the fresh state is on its way.
+
 ## [0.18.0] - 2026-12-31
 
 ### Added
