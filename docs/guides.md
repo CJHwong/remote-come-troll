@@ -56,7 +56,8 @@ See [Start it at login](#start-it-at-login).
 
 ## Go to a session
 
-Click a row and the panel takes you back to that session's terminal tab.
+Click a row and the panel takes you back to that session's terminal tab. When no
+terminal matches, the panel opens the same session in the web console.
 
 | Case | What happens |
 |---|---|
@@ -65,10 +66,10 @@ Click a row and the panel takes you back to that session's terminal tab.
 | the session's name is on one tab in its folder | Selects that tab. |
 | one Ghostty tab in that folder | Selects that tab. |
 | several tabs in that folder | Lists them by name and you pick. |
-| no tab in that folder | Raises Ghostty and says so. |
+| no tab in that folder | Raises Ghostty, then opens the session in the web console. |
 | another machine, with a route | Selects the pane there over ssh, then brings the matching tab forward. |
-| another machine, its stream not connected | Says so, and moves nothing. |
-| another machine, no route | Says so, and moves nothing. |
+| another machine, its stream not connected | Says so, then opens the session in the web console. |
+| another machine, no route | Says so, then opens the session in the web console. |
 
 The tty is the exact handle. Ghostty 1.4.0 and later report the pty of every surface,
 and the hook records the one the agent runs on at session start. A tty names one surface,

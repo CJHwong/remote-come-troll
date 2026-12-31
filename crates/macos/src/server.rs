@@ -123,6 +123,30 @@ pub(super) fn verify_listener(processes: &[ListenerProcess], uid: u32) -> Result
     Ok(())
 }
 
+fn fragment_value(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+fn console_url(authority: &str, code: &str, target: Option<(String, String)>) -> String {
+    let mut fragment = format!("token={}", fragment_value(code));
+    if let Some((session, host)) = target {
+        fragment.push_str(&format!(
+            "&session={}&host={}",
+            fragment_value(&session),
+            fragment_value(&host)
+        ));
+    }
+    format!("http://{authority}/#{fragment}")
+}
+
 /// Read the answer of `POST /api/auth/launch`. Only a 200 with a code opens the console.
 pub(super) fn launch_outcome(status: u16, body: &[u8]) -> Result<String, String> {
     match status {
@@ -474,7 +498,7 @@ impl Server {
         Ok(())
     }
 
-    pub(super) fn open(&mut self) -> Result<(), String> {
+    pub(super) fn open(&mut self, target: Option<(String, String)>) -> Result<(), String> {
         let status = self.status()?;
         if !matches!(status, Status::Owned | Status::External) || self.probe() != Status::External {
             return Err("The web server is unavailable.".into());
@@ -484,8 +508,9 @@ impl Server {
         } else {
             self.external_launch_code()?
         };
+        let url = console_url(&self.authority(), &code, target);
         let opened = Command::new("/usr/bin/open")
-            .arg(format!("http://{}/#token={code}", self.authority()))
+            .arg(url)
             .status()
             .map_err(|e| e.to_string())?;
         if opened.success() {
@@ -680,6 +705,10 @@ pub(super) enum Action {
     Start,
     Stop,
     Open,
+    OpenSession {
+        session: String,
+        host: String,
+    },
 }
 
 pub(super) struct Control {
@@ -704,6 +733,7 @@ impl Control {
                             | Action::Start
                             | Action::Stop
                             | Action::Open
+                            | Action::OpenSession { .. }
                     );
                     let refresh = matches!(
                         action,
@@ -749,7 +779,8 @@ impl Control {
                         Action::Restore => server.restore(),
                         Action::Start => server.start_and_remember(),
                         Action::Stop => server.stop_and_remember(),
-                        Action::Open => server.open(),
+                        Action::Open => server.open(None),
+                        Action::OpenSession { session, host } => server.open(Some((session, host))),
                     };
                     if refresh && let Ok(state) = server.status() {
                         let snapshot = server.snapshot(state);
@@ -840,6 +871,22 @@ mod tests {
         };
         assert!(verify_listener(&[unknown], 501).is_err());
         assert!(verify_listener(&[], 501).is_err());
+    }
+
+    #[test]
+    fn a_console_url_keeps_the_session_selection_in_the_fragment() {
+        assert_eq!(
+            console_url("127.0.0.1:8787", "abc", None),
+            "http://127.0.0.1:8787/#token=abc"
+        );
+        assert_eq!(
+            console_url(
+                "127.0.0.1:8787",
+                "abc",
+                Some(("id/one two".into(), "Local".into()))
+            ),
+            "http://127.0.0.1:8787/#token=abc&session=id%2Fone%20two&host=Local"
+        );
     }
 
     #[test]

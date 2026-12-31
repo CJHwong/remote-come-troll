@@ -395,11 +395,26 @@ impl Controller {
                 s.status.replace(status);
                 s.picker.replace(None);
             }
+            Outcome::Failed(message) => {
+                s.status.replace(Some(message));
+                s.picker.replace(None);
+            }
             Outcome::Picker { label, choices } => {
                 s.picker.replace(Some((label, choices)));
             }
         }
         self.draw();
+    }
+    /// A terminal jump found no target. Open the same session in the web console.
+    fn jump_failed(&self, row: Row, message: String) {
+        let s = self.state();
+        s.status.replace(Some(message));
+        s.picker.replace(None);
+        self.draw();
+        self.server_action(server::Action::OpenSession {
+            session: row.id,
+            host: row.web_host,
+        });
     }
     fn config_error(&self, error: Option<String>) {
         let s = self.state();

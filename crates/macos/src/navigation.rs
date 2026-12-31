@@ -42,6 +42,7 @@ enum Action {
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Status(Option<String>),
+    Failed(String),
     Picker {
         label: String,
         choices: Vec<(String, Choice)>,
@@ -87,7 +88,7 @@ fn done() -> Outcome {
     Outcome::Status(None)
 }
 fn outcome(result: Result) -> Outcome {
-    result.unwrap_or_else(|err| Outcome::Status(Some(err)))
+    result.unwrap_or_else(Outcome::Failed)
 }
 
 pub fn jump(target: &Target) -> Outcome {
@@ -556,6 +557,6 @@ mod tests {
             refusal: Some("stale remote".into()),
             ..Target::default()
         };
-        assert!(matches!(jump(&target), Outcome::Status(Some(s)) if s == "stale remote"));
+        assert!(matches!(jump(&target), Outcome::Failed(s) if s == "stale remote"));
     }
 }
