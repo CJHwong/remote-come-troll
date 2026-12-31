@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remote Come Troll design</title>
+<link rel="icon" href="../crates/server/web/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../crates/server/web/assets/style.css">
+<script src="../crates/server/web/assets/theme.js"></script>
+<style>
+/* This page shows the console styles outside the app frame. */
+html, body { height: auto; overflow: auto; }
+body { background: var(--bg); }
+.design-page { display: grid; gap: 46px; max-width: 1180px; margin: 0 auto; padding: 36px 24px 96px; }
+.design-head { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; justify-content: space-between; }
+.design-head > div:first-child { flex: 1 1 420px; min-width: 0; }
+.design-kicker { margin: 0 0 8px; color: var(--muted); font: 600 12.5px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.design-head h1 { margin: 0 0 12px; font-family: var(--font-display); font-size: 38px; line-height: 1.08; letter-spacing: -0.03em; }
+.design-lede { max-width: 64ch; margin: 0; color: var(--muted); font-size: 16px; line-height: 1.55; }
+.design-lede code { font: 14px var(--font-mono); color: var(--ink); }
+.design-theme { flex: none; width: 210px; }
+.design-theme button { font-size: 14.5px; }
+.design-section { display: grid; gap: 16px; min-width: 0; }
+.design-section > header { display: grid; gap: 4px; }
+.design-section h2 { margin: 0; font-family: var(--font-display); font-size: 25px; line-height: 1.15; letter-spacing: -0.02em; }
+.design-section > header p { max-width: 72ch; margin: 0; color: var(--muted); font-size: 15px; line-height: 1.5; }
+.design-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; align-items: start; }
+.design-grid.wide { grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); }
+.design-card, .design-frame { min-width: 0; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); padding: 18px; }
+.design-frame { background: var(--bg); }
+.design-card > h3 { margin: 0 0 14px; color: var(--muted); font: 600 12.5px var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; }
+.design-swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 13px; }
+.design-swatch { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.design-swatch i { flex: none; width: 38px; height: 38px; border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: inset 0 0 0 1px var(--gleam); }
+.design-swatch div { display: grid; gap: 1px; min-width: 0; }
+.design-swatch code { color: var(--ink); font: 12.5px var(--font-mono); }
+.design-swatch span { color: var(--muted); font-size: 12.5px; line-height: 1.35; }
+.design-type { display: grid; gap: 7px; }
+.design-type .display { font-family: var(--font-display); font-size: 30px; font-weight: 700; line-height: 1.15; letter-spacing: -0.02em; }
+.design-type .body { font-family: var(--font-body); font-size: 17px; line-height: 1.6; }
+.design-type .mono { font-family: var(--font-mono); font-size: 15px; }
+.design-type .terminal { margin: 0; padding: 12px; overflow: auto; border-radius: 10px; background: var(--screen); color: var(--screen-ink); font-family: var(--font-terminal); font-size: 13.5px; line-height: 1.4; white-space: pre; }
+.design-type small { color: var(--muted); font: 12.5px var(--font-mono); }
+.design-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.design-marks { display: flex; flex-wrap: wrap; gap: 16px 22px; }
+.design-mark { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13.5px; }
+.design-mark .mark { position: relative; }
+.design-mark .dot { position: absolute; right: -5px; bottom: -4px; display: grid; place-items: center; width: 13px; height: 13px; margin: 0; border: 1.5px solid var(--outline); }
+.design-mark .dot.working { inset: -5px; width: auto; height: auto; border: 2px solid color-mix(in srgb, var(--session-working) 26%, transparent); border-top-color: var(--session-working); background: none; animation: none; }
+.design-sidebar-frame { width: min(100%, 340px); height: 660px; }
+.design-sidebar-frame .sidebar { height: 100%; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; }
+.design-sidebar-frame .threads { overflow-y: auto; }
+.design-sidebar-frame .thread[aria-current="true"] { background: var(--side-current); }
+.design-sidebar-frame .usage-row { cursor: default; }
+.design-chat-frame .chat-inner { margin: 0; }
+.design-chat-frame .prose { font-size: 16px; }
+.design-chat-frame .code-block { margin-top: 14px; }
+.design-question-frame .question { max-width: none; margin: 0; }
+.design-question-frame .question .peek { display: none; }
+.design-question-frame .choices { max-width: 44rem; }
+.design-composer { max-width: none; margin: 0; }
+.design-composer textarea { min-height: 30px; }
+.design-keys { display: flex; flex-wrap: wrap; gap: 8px; }
+.design-keys .key-group { display: flex; gap: 6px; }
+.design-keys .key-group .key { min-height: 42px; }
+.design-select { max-width: 280px; }
+.design-foot { display: flex; flex-wrap: wrap; gap: 8px 18px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+.design-foot a { color: var(--accent); font-weight: 600; }
+@media (max-width: 599px) {
+  .design-page { padding: 24px 14px 70px; }
+  .design-head h1 { font-size: 30px; }
+  .design-card, .design-frame { padding: 14px; }
+  .design-sidebar-frame { height: 620px; }
+}
+</style>
+</head>
+<body>
+  <svg class="icon-defs" aria-hidden="true">
+      <defs>
+        <symbol id="i-claude" viewBox="0 0 24 24">
+          <path fill="currentColor" stroke="none" d="M11.376 24L10.776 23.544L10.44 22.8L10.776 21.312L11.16 19.392L11.472 17.856L11.76 15.96L11.928 15.336L11.904 15.288L11.784 15.312L10.344 17.28L8.16 20.232L6.432 22.056L6.024 22.224L5.304 21.864L5.376 21.192L5.784 20.616L8.16 17.568L9.6 15.672L10.536 14.592L10.512 14.448H10.464L4.128 18.576L3 18.72L2.496 18.264L2.568 17.52L2.808 17.28L4.704 15.96L9.432 13.32L9.504 13.08L9.432 12.96H9.192L8.4 12.912L5.712 12.84L3.384 12.744L1.104 12.624L0.528 12.504L0 11.784L0.048 11.424L0.528 11.112L1.224 11.16L2.736 11.28L5.016 11.424L6.672 11.52L9.12 11.784H9.504L9.552 11.616L9.432 11.52L9.336 11.424L6.96 9.84L4.416 8.16L3.072 7.176L2.352 6.672L1.992 6.216L1.848 5.208L2.496 4.488L3.384 4.56L3.6 4.608L4.488 5.304L6.384 6.768L8.88 8.616L9.24 8.904L9.408 8.808V8.736L9.24 8.472L7.896 6.024L6.456 3.528L5.808 2.496L5.64 1.872C5.576 1.656 5.544 1.416 5.544 1.152L6.288 0.144001L6.696 0L7.704 0.144001L8.112 0.504001L8.736 1.92L9.72 4.152L11.28 7.176L11.736 8.088L11.976 8.904L12.072 9.168H12.24V9.024L12.36 7.296L12.6 5.208L12.84 2.52L12.912 1.752L13.296 0.840001L14.04 0.360001L14.616 0.624001L15.096 1.32L15.024 1.752L14.76 3.6L14.184 6.504L13.824 8.472H14.04L14.28 8.208L15.264 6.912L16.92 4.848L17.64 4.032L18.504 3.12L19.056 2.688H20.088L20.832 3.816L20.496 4.992L19.44 6.336L18.552 7.464L17.28 9.168L16.512 10.536L16.584 10.632H16.752L19.608 10.008L21.168 9.744L22.992 9.432L23.832 9.816L23.928 10.2L23.592 11.016L21.624 11.496L19.32 11.952L15.888 12.768L15.84 12.792L15.888 12.864L17.424 13.008L18.096 13.056H19.728L22.752 13.272L23.544 13.8L24 14.424L23.928 14.928L22.704 15.528L21.072 15.144L17.232 14.232L15.936 13.92H15.744V14.016L16.848 15.096L18.84 16.896L21.36 19.224L21.48 19.8L21.168 20.28L20.832 20.232L18.624 18.552L17.76 17.808L15.84 16.2H15.72V16.368L16.152 17.016L18.504 20.544L18.624 21.624L18.456 21.96L17.832 22.176L17.184 22.056L15.792 20.136L14.376 17.952L13.224 16.008L13.104 16.104L12.408 23.352L12.096 23.712L11.376 24Z"/>
+        </symbol>
+        <symbol id="i-ollama" viewBox="0 0 24 24">
+          <path fill="currentColor" stroke="none" d="M16.361 10.26a.894.894 0 0 0-.558.47l-.072.148.001.207c0 .193.004.217.059.353.076.193.152.312.291.448.24.238.51.3.872.205a.86.86 0 0 0 .517-.436.752.752 0 0 0 .08-.498c-.064-.453-.33-.782-.724-.897a1.06 1.06 0 0 0-.466 0zm-9.203.005c-.305.096-.533.32-.65.639a1.187 1.187 0 0 0-.06.52c.057.309.31.59.598.667.362.095.632.033.872-.205.14-.136.215-.255.291-.448.055-.136.059-.16.059-.353l.001-.207-.072-.148a.894.894 0 0 0-.565-.472 1.02 1.02 0 0 0-.474.007Zm4.184 2c-.131.071-.223.25-.195.383.031.143.157.288.353.407.105.063.112.072.117.136.004.038-.01.146-.029.243-.02.094-.036.194-.036.222.002.074.07.195.143.253.064.052.076.054.255.059.164.005.198.001.264-.03.169-.082.212-.234.15-.525-.052-.243-.042-.28.087-.355.137-.08.281-.219.324-.314a.365.365 0 0 0-.175-.48.394.394 0 0 0-.181-.033c-.126 0-.207.03-.355.124l-.085.053-.053-.032c-.219-.13-.259-.145-.391-.143a.396.396 0 0 0-.193.032zm.39-2.195c-.373.036-.475.05-.654.086-.291.06-.68.195-.951.328-.94.46-1.589 1.226-1.787 2.114-.04.176-.045.234-.045.53 0 .294.005.357.043.524.264 1.16 1.332 2.017 2.714 2.173.3.033 1.596.033 1.896 0 1.11-.125 2.064-.727 2.493-1.571.114-.226.169-.372.22-.602.039-.167.044-.23.044-.523 0-.297-.005-.355-.045-.531-.288-1.29-1.539-2.304-3.072-2.497a6.873 6.873 0 0 0-.855-.031zm.645.937a3.283 3.283 0 0 1 1.44.514c.223.148.537.458.671.662.166.251.26.508.303.82.02.143.01.251-.043.482-.08.345-.332.705-.672.957a3.115 3.115 0 0 1-.689.348c-.382.122-.632.144-1.525.138-.582-.006-.686-.01-.853-.042-.57-.107-1.022-.334-1.35-.68-.264-.28-.385-.535-.45-.946-.03-.192.025-.509.137-.776.136-.326.488-.73.836-.963.403-.269.934-.46 1.422-.512.187-.02.586-.02.773-.002zm-5.503-11a1.653 1.653 0 0 0-.683.298C5.617.74 5.173 1.666 4.985 2.819c-.07.436-.119 1.04-.119 1.503 0 .544.064 1.24.155 1.721.02.107.031.202.023.208a8.12 8.12 0 0 1-.187.152 5.324 5.324 0 0 0-.949 1.02 5.49 5.49 0 0 0-.94 2.339 6.625 6.625 0 0 0-.023 1.357c.091.78.325 1.438.727 2.04l.13.195-.037.064c-.269.452-.498 1.105-.605 1.732-.084.496-.095.629-.095 1.294 0 .67.009.803.088 1.266.095.555.288 1.143.503 1.534.071.128.243.393.264.407.007.003-.014.067-.046.141a7.405 7.405 0 0 0-.548 1.873c-.062.417-.071.552-.071.991 0 .56.031.832.148 1.279L3.42 24h1.478l-.05-.091c-.297-.552-.325-1.575-.068-2.597.117-.472.25-.819.498-1.296l.148-.29v-.177c0-.165-.003-.184-.057-.293a.915.915 0 0 0-.194-.25 1.74 1.74 0 0 1-.385-.543c-.424-.92-.506-2.286-.208-3.451.124-.486.329-.918.544-1.154a.787.787 0 0 0 .223-.531c0-.195-.07-.355-.224-.522a3.136 3.136 0 0 1-.817-1.729c-.14-.96.114-2.005.69-2.834.563-.814 1.353-1.336 2.237-1.475.199-.033.57-.028.776.01.226.04.367.028.512-.041.179-.085.268-.19.374-.431.093-.215.165-.333.36-.576.234-.29.46-.489.822-.729.413-.27.884-.467 1.352-.561.17-.035.25-.04.569-.04.319 0 .398.005.569.04a4.07 4.07 0 0 1 1.914.997c.117.109.398.457.488.602.034.057.095.177.132.267.105.241.195.346.374.43.14.068.286.082.503.045.343-.058.607-.053.943.016 1.144.23 2.14 1.173 2.581 2.437.385 1.108.276 2.267-.296 3.153-.097.15-.193.27-.333.419-.301.322-.301.722-.001 1.053.493.539.801 1.866.708 3.036-.062.772-.26 1.463-.533 1.854a2.096 2.096 0 0 1-.224.258.916.916 0 0 0-.194.25c-.054.109-.057.128-.057.293v.178l.148.29c.248.476.38.823.498 1.295.253 1.008.231 2.01-.059 2.581a.845.845 0 0 0-.044.098c0 .006.329.009.732.009h.73l.02-.074.036-.134c.019-.076.057-.3.088-.516.029-.217.029-1.016 0-1.258-.11-.875-.295-1.57-.597-2.226-.032-.074-.053-.138-.046-.141.008-.005.057-.074.108-.152.376-.569.607-1.284.724-2.228.031-.26.031-1.378 0-1.628-.083-.645-.182-1.082-.348-1.525a6.083 6.083 0 0 0-.329-.7l-.038-.064.131-.194c.402-.604.636-1.262.727-2.04a6.625 6.625 0 0 0-.024-1.358 5.512 5.512 0 0 0-.939-2.339 5.325 5.325 0 0 0-.95-1.02 8.097 8.097 0 0 1-.186-.152.692.692 0 0 1 .023-.208c.208-1.087.201-2.443-.017-3.503-.19-.924-.535-1.658-.98-2.082-.354-.338-.716-.482-1.15-.455-.996.059-1.8 1.205-2.116 3.01a6.805 6.805 0 0 0-.097.726c0 .036-.007.066-.015.066a.96.96 0 0 1-.149-.078A4.857 4.857 0 0 0 12 3.03c-.832 0-1.687.243-2.456.698a.958.958 0 0 1-.148.078c-.008 0-.015-.03-.015-.066a6.71 6.71 0 0 0-.097-.725C8.997 1.392 8.337.319 7.46.048a2.096 2.096 0 0 0-.585-.041Zm.293 1.402c.248.197.523.759.682 1.388.03.113.06.244.069.292.007.047.026.152.041.233.067.365.098.76.102 1.24l.002.475-.12.175-.118.178h-.278c-.324 0-.646.041-.954.124l-.238.06c-.033.007-.038-.003-.057-.144a8.438 8.438 0 0 1 .016-2.323c.124-.788.413-1.501.696-1.711.067-.05.079-.049.157.013zm9.825-.012c.17.126.358.46.498.888.28.854.36 2.028.212 3.145-.019.14-.024.151-.057.144l-.238-.06a3.693 3.693 0 0 0-.954-.124h-.278l-.119-.178-.119-.175.002-.474c.004-.669.066-1.19.214-1.772.157-.623.434-1.185.68-1.382.078-.062.09-.063.159-.012z"/>
+        </symbol>
+        <symbol id="i-openai" viewBox="118.557 119.958 484.139 479.818">
+          <path fill="currentColor" stroke="none" d="M304.246 294.611V249.028C304.246 245.189 305.687 242.309 309.044 240.392L400.692 187.612C413.167 180.415 428.042 177.058 443.394 177.058C500.971 177.058 537.44 221.682 537.44 269.182C537.44 272.54 537.44 276.379 536.959 280.218L441.954 224.558C436.197 221.201 430.437 221.201 424.68 224.558L304.246 294.611ZM518.245 472.145V363.224C518.245 356.505 515.364 351.707 509.608 348.349L389.174 278.296L428.519 255.743C431.877 253.826 434.757 253.826 438.115 255.743L529.762 308.523C556.154 323.879 573.905 356.505 573.905 388.171C573.905 424.636 552.315 458.225 518.245 472.141V472.145ZM275.937 376.182L236.592 353.152C233.235 351.235 231.794 348.354 231.794 344.515V238.956C231.794 187.617 271.139 148.749 324.4 148.749C344.555 148.749 363.264 155.468 379.102 167.463L284.578 222.164C278.822 225.521 275.942 230.319 275.942 237.039V376.186L275.937 376.182ZM360.626 425.122L304.246 393.455V326.283L360.626 294.616L417.002 326.283V393.455L360.626 425.122ZM396.852 570.989C376.698 570.989 357.989 564.27 342.151 552.276L436.674 497.574C442.431 494.217 445.311 489.419 445.311 482.699V343.552L485.138 366.582C488.495 368.499 489.936 371.379 489.936 375.219V480.778C489.936 532.117 450.109 570.985 396.852 570.985V570.989ZM283.134 463.99L191.486 411.211C165.094 395.854 147.343 363.229 147.343 331.562C147.343 294.616 169.415 261.509 203.48 247.593V356.991C203.48 363.71 206.361 368.508 212.117 371.866L332.074 441.437L292.729 463.99C289.372 465.907 286.491 465.907 283.134 463.99ZM277.859 542.68C223.639 542.68 183.813 501.895 183.813 451.514C183.813 447.675 184.294 443.836 184.771 439.997L279.295 494.698C285.051 498.056 290.812 498.056 296.568 494.698L417.002 425.127V470.71C417.002 474.549 415.562 477.429 412.204 479.346L320.557 532.126C308.081 539.323 293.206 542.68 277.854 542.68H277.859ZM396.852 599.776C454.911 599.776 503.37 558.513 514.41 503.812C568.149 489.896 602.696 439.515 602.696 388.176C602.696 354.587 588.303 321.962 562.392 298.45C564.791 288.373 566.231 278.296 566.231 268.224C566.231 199.611 510.571 148.267 446.274 148.267C433.322 148.267 420.846 150.184 408.37 154.505C386.775 133.392 357.026 119.958 324.4 119.958C266.342 119.958 217.883 161.22 206.843 215.921C153.104 229.837 118.557 280.218 118.557 331.557C118.557 365.146 132.95 397.771 158.861 421.283C156.462 431.36 155.022 441.437 155.022 451.51C155.022 520.123 210.682 571.466 274.978 571.466C287.931 571.466 300.407 569.549 312.883 565.228C334.473 586.341 364.222 599.776 396.852 599.776Z"/>
+        </symbol>
+        <symbol id="i-pi" viewBox="1.5 1.6 21 21">
+          <path fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" d="M3.6 8.8C4.5 7 5.8 6.1 7.9 6.1H20.4M9.3 6.3C9.2 11 8.4 14.7 6.4 18.1M15.6 6.3V14.6C15.6 17.1 16.9 18.4 19.4 17.9"/>
+        </symbol>
+        <symbol id="i-settings" viewBox="0 0 20 20">
+          <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M3 6h7M14 6h3M3 14h3M10 14h7"/>
+          <circle fill="none" stroke="currentColor" stroke-width="1.6" cx="12" cy="6" r="2"/>
+          <circle fill="none" stroke="currentColor" stroke-width="1.6" cx="8" cy="14" r="2"/>
+        </symbol>
+        <symbol id="i-machine" viewBox="0 0 20 20">
+          <rect fill="none" stroke="currentColor" stroke-width="1.6" x="2.5" y="3.5" width="15" height="10" rx="2"/>
+          <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M7 16.5h6M10 13.5v3"/>
+        </symbol>
+      </defs>
+    </svg>
+  <main class="design-page">
+    <header class="design-head">
+      <div>
+        <p class="design-kicker">Remote Come Troll</p>
+        <h1>Design system</h1>
+        <p class="design-lede">Tokens and components from the web console. This page loads <code>crates/server/web/assets/style.css</code> directly, so the styles below are the styles the app uses. Use the switch to check light and dark.</p>
+      </div>
+      <div class="segments design-theme" role="group" aria-label="Theme">
+        <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+        <button type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+      </div>
+    </header>
+
+    <section class="design-section" aria-labelledby="colours-title">
+      <header>
+        <h2 id="colours-title">Colours</h2>
+        <p>The console reads these custom properties from <code>style.css</code>. Light values are the default, and dark values swap in through the system setting or <code>data-theme</code>.</p>
+      </header>
+      <div class="design-card">
+        <div class="design-swatches">
+          <div class="design-swatch"><i style="background: var(--bg)"></i><div><code>--bg</code><span>Page ground</span></div></div>
+          <div class="design-swatch"><i style="background: var(--side)"></i><div><code>--side</code><span>Sidebar</span></div></div>
+          <div class="design-swatch"><i style="background: var(--side-current)"></i><div><code>--side-current</code><span>Open session row</span></div></div>
+          <div class="design-swatch"><i style="background: var(--surface)"></i><div><code>--surface</code><span>Cards and fields</span></div></div>
+          <div class="design-swatch"><i style="background: var(--surface-2)"></i><div><code>--surface-2</code><span>Quiet fill</span></div></div>
+          <div class="design-swatch"><i style="background: var(--surface-3)"></i><div><code>--surface-3</code><span>Bar track</span></div></div>
+          <div class="design-swatch"><i style="background: var(--ink)"></i><div><code>--ink</code><span>Primary text</span></div></div>
+          <div class="design-swatch"><i style="background: var(--muted)"></i><div><code>--muted</code><span>Secondary text</span></div></div>
+          <div class="design-swatch"><i style="background: var(--faint)"></i><div><code>--faint</code><span>Quiet text</span></div></div>
+          <div class="design-swatch"><i style="background: var(--line)"></i><div><code>--line</code><span>Hairline border</span></div></div>
+          <div class="design-swatch"><i style="background: var(--line-strong)"></i><div><code>--line-strong</code><span>Strong border</span></div></div>
+          <div class="design-swatch"><i style="background: var(--accent)"></i><div><code>--accent</code><span>Action and focus</span></div></div>
+          <div class="design-swatch"><i style="background: var(--accent-soft)"></i><div><code>--accent-soft</code><span>Selected fill</span></div></div>
+          <div class="design-swatch"><i style="background: var(--accent-line)"></i><div><code>--accent-line</code><span>Outline</span></div></div>
+          <div class="design-swatch"><i style="background: var(--band)"></i><div><code>--band</code><span>Brand strip</span></div></div>
+          <div class="design-swatch"><i style="background: var(--user-bg)"></i><div><code>--user-bg</code><span>Your message</span></div></div>
+          <div class="design-swatch"><i style="background: var(--mimosa)"></i><div><code>--mimosa</code><span>Needs you</span></div></div>
+          <div class="design-swatch"><i style="background: var(--warn)"></i><div><code>--warn</code><span>Warning and failed</span></div></div>
+          <div class="design-swatch"><i style="background: var(--danger)"></i><div><code>--danger</code><span>Attention and full</span></div></div>
+          <div class="design-swatch"><i style="background: var(--session-working)"></i><div><code>--session-working</code><span>Working</span></div></div>
+          <div class="design-swatch"><i style="background: var(--session-ready)"></i><div><code>--session-ready</code><span>Ready</span></div></div>
+          <div class="design-swatch"><i style="background: var(--session-interrupted)"></i><div><code>--session-interrupted</code><span>Interrupted</span></div></div>
+          <div class="design-swatch"><i style="background: var(--claude)"></i><div><code>--claude</code><span>Claude mark</span></div></div>
+          <div class="design-swatch"><i style="background: var(--codex)"></i><div><code>--codex</code><span>Codex mark</span></div></div>
+          <div class="design-swatch"><i style="background: var(--pi)"></i><div><code>--pi</code><span>Pi mark</span></div></div>
+          <div class="design-swatch"><i style="background: var(--screen)"></i><div><code>--screen</code><span>Terminal ground</span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="design-section" aria-labelledby="type-title">
+      <header>
+        <h2 id="type-title">Type</h2>
+        <p>Bricolage Grotesque carries titles. Atkinson Hyperlegible Next carries body text. Atkinson Hyperlegible Mono carries code, and JetBrains Mono with Terminal Symbols carries terminal output.</p>
+      </header>
+      <div class="design-grid">
+        <div class="design-card">
+          <div class="design-type">
+            <small>Display (Bricolage Grotesque 700)</small>
+            <div class="display">Remote Come Troll</div>
+            <small>Body (Atkinson Hyperlegible Next 17 / 1.6)</small>
+            <div class="body">Start with API refactor. Claude is waiting for your answer.</div>
+            <small>Mono (Atkinson Hyperlegible Mono)</small>
+            <div class="mono">crates/server/web/assets/style.css</div>
+          </div>
+        </div>
+        <div class="design-card">
+          <div class="design-type">
+            <small>Terminal (JetBrains Mono 13.5 / 1.4)</small>
+            <pre class="terminal">$ cargo test --locked --quiet -p rc-troll-session
+running 25 tests
+test result: ok. 25 passed; 0 failed</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="design-section" aria-labelledby="marks-title">
+      <header>
+        <h2 id="marks-title">Marks and status</h2>
+        <p>Each agent has a coloured mark. The status dot sits on it. A shape or a sign carries the same meaning as the colour.</p>
+      </header>
+      <div class="design-grid">
+        <div class="design-card">
+          <h3>Agents and dots</h3>
+          <div class="design-marks">
+            <div class="design-mark"><span class="mark claude"><svg><use href="#i-claude"/></svg><span class="dot attention"></span></span>Unread reply</div>
+            <div class="design-mark"><span class="mark codex"><svg><use href="#i-openai"/></svg><span class="dot working"></span></span>Working</div>
+            <div class="design-mark"><span class="mark pi"><svg><use href="#i-pi"/></svg><span class="dot ready"></span></span>Ready</div>
+            <div class="design-mark"><span class="mark other">A</span>Unknown agent</div>
+            <div class="design-mark"><span class="mark claude"><svg><use href="#i-claude"/></svg><span class="dot failed"></span></span>Failed</div>
+            <div class="design-mark"><span class="mark claude"><svg><use href="#i-claude"/></svg><span class="dot interrupted"></span></span>Interrupted</div>
+            <div class="design-mark"><span class="mark claude"><svg><use href="#i-claude"/></svg><span class="dot closed"></span></span>Closed</div>
+          </div>
+          <h3 style="margin-top:18px">Status pill</h3>
+          <div class="design-row">
+            <span class="status-pill visible attention">Unread reply</span>
+            <span class="status-pill visible failed">Failed</span>
+            <span class="status-pill visible interrupted">Interrupted</span>
+            <span class="status-pill visible unknown">Unknown</span>
+          </div>
+        </div>
+        <div class="design-card">
+          <h3>Icon buttons</h3>
+          <div class="design-row">
+            <button class="icon-btn" type="button" aria-label="New session" title="New session"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+            <button class="icon-btn" type="button" aria-label="Connect" title="Connect"><svg viewBox="0 0 20 20"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h2v2h-2zM15 15h2v2h-2z"/></svg></button>
+            <button class="icon-btn settings-btn" type="button" aria-label="Settings" title="Settings"><svg><use href="#i-settings"/></svg></button>
+            <button class="icon-btn" type="button" aria-label="Tasks" title="Tasks"><svg viewBox="0 0 20 20"><path d="M6.5 5h10M6.5 10h10M6.5 15h10"/><circle cx="3.2" cy="5" r=".8"/><circle cx="3.2" cy="10" r=".8"/><circle cx="3.2" cy="15" r=".8"/></svg></button>
+            <button class="icon-btn" type="button" aria-label="Files" title="Files"><svg viewBox="0 0 20 20"><path d="M5 3h7l3 3v11H5zM12 3v4h3M8 10.5h4M8 13.5h4"/></svg></button>
+            <button class="icon-btn" type="button" aria-label="Terminal" title="Terminal"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3zM6 8l2.5 2L6 12M11 12h3"/></svg></button>
+          </div>
+          <h3 style="margin-top:18px">Buttons</h3>
+          <div class="design-row">
+            <button class="btn" type="button">Cancel</button>
+            <button class="btn btn-primary" type="button">Save changes</button>
+            <button class="btn btn-danger" type="button">Remove</button>
+            <button class="btn" type="button" disabled>Disabled</button>
+          </div>
+          <h3 style="margin-top:18px">Segmented switch</h3>
+          <div class="segments" role="group" aria-label="Theme">
+            <button type="button" aria-pressed="false">System</button>
+            <button type="button" aria-pressed="true">Light</button>
+            <button type="button" aria-pressed="false">Dark</button>
+          </div>
+          <h3 style="margin-top:18px">Select</h3>
+          <div class="design-select">
+            <button class="select-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+              <span class="select-icon" aria-hidden="true"><svg><use href="#i-machine"/></svg></span>
+              <span class="select-value">Local</span>
+              <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.5l5 5 5-5"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="design-section" aria-labelledby="list-title">
+      <header>
+        <h2 id="list-title">Session list and plan usage</h2>
+        <p>The sidebar shows every session grouped by machine. Plan usage sits under the list and expands in place.</p>
+      </header>
+      <div class="design-grid">
+        <div class="design-frame design-sidebar-frame">
+          <aside class="sidebar" aria-label="Session list">
+            <div class="sidebar-inner">
+              <header class="brand">
+                <img class="brand-icon" src="../crates/server/web/assets/app-icon.svg" alt="" width="30" height="30">
+                <span class="brand-name">Remote Come Troll</span>
+                <div class="brand-actions">
+                  <button class="icon-btn" type="button" aria-label="New session" title="New session"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+                  <button class="icon-btn" type="button" aria-label="Connect" title="Connect"><svg viewBox="0 0 20 20"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h2v2h-2zM15 15h2v2h-2z"/></svg></button>
+                  <button class="icon-btn settings-btn" type="button" aria-label="Settings" title="Settings"><svg><use href="#i-settings"/></svg></button>
+                </div>
+              </header>
+              <div class="threads-wrap">
+                <div class="threads">
+                  <nav id="threads" aria-label="Sessions">
+                    <div class="group-label">Local</div>
+                    <button class="thread asks" type="button" data-session="api" aria-current="false" aria-label="API refactor. Claude. Needs you. input needed.">
+                      <span class="mark claude" aria-hidden="true"><svg><use href="#i-claude"/></svg><span class="dot attention" title="Open the question or terminal"></span></span>
+                      <span class="thread-main"><span class="thread-title">API refactor</span><span class="thread-meta">Needs you in gateway</span></span>
+                      <span class="thread-time">11m</span>
+                    </button>
+                    <button class="thread" type="button" data-session="docs" aria-current="false" aria-label="Docs cleanup. Claude. Unread reply.">
+                      <span class="mark claude" aria-hidden="true"><svg><use href="#i-claude"/></svg><span class="dot attention" title="Clear the unread status"></span></span>
+                      <span class="thread-main"><span class="thread-title">Docs cleanup</span><span class="thread-meta">Unread reply in handbook</span></span>
+                      <span class="thread-time">2m</span>
+                    </button>
+                    <button class="thread" type="button" data-session="menu" aria-current="false" aria-label="Build the menu app. Codex. Working.">
+                      <span class="mark codex" aria-hidden="true"><svg><use href="#i-openai"/></svg><span class="dot working"></span></span>
+                      <span class="thread-main"><span class="thread-title">Build the menu app</span><span class="thread-meta">Working in remote-come-troll</span></span>
+                      <span class="thread-time">28s</span>
+                    </button>
+                    <button class="thread" type="button" data-session="review" aria-current="true" aria-label="Review session status. Claude. Ready.">
+                      <span class="mark claude" aria-hidden="true"><svg><use href="#i-claude"/></svg><span class="dot ready"></span></span>
+                      <span class="thread-main"><span class="thread-title">Review session status</span><span class="thread-meta">remote-come-troll</span></span>
+                      <span class="thread-time">5s</span>
+                    </button>
+                    <button class="thread" type="button" data-session="search" aria-current="false" aria-label="Improve sidebar search. Claude. Ready.">
+                      <span class="mark claude" aria-hidden="true"><svg><use href="#i-claude"/></svg><span class="dot ready"></span></span>
+                      <span class="thread-main"><span class="thread-title">Improve sidebar search</span><span class="thread-meta">terminal</span></span>
+                      <span class="thread-time">13m</span>
+                    </button>
+                  </nav>
+                </div>
+              </div>
+              <section class="usage" aria-label="Plan usage">
+                <button class="usage-row" type="button" aria-expanded="true">
+                  <svg aria-hidden="true"><use href="#i-openai"/></svg>
+                  <span class="usage-name">Codex</span>
+                  <span class="meter"><span>5h <b>12%</b></span><span class="bar"><i style="width: 12%"></i></span></span>
+                  <span class="meter warn"><span>7d <b>83%</b></span><span class="bar"><i style="width: 83%"></i></span></span>
+                </button>
+                <div class="usage-detail">
+                  <div class="line"><span>5 hours</span><span class="bar"><i style="width: 12%"></i></span><b>12%</b></div>
+                  <div class="reset">Resets in 3h 0m, Dec 30 21:54</div>
+                  <div class="line warn"><span>7 days</span><span class="bar"><i style="width: 83%"></i></span><b>83%</b></div>
+                  <div class="reset">Resets in 2d 0h, Jan 1 18:54</div>
+                  <div class="read">Read at 18:54</div>
+                </div>
+                <button class="usage-row" type="button" aria-expanded="false">
+                  <svg aria-hidden="true"><use href="#i-claude"/></svg>
+                  <span class="usage-name">Claude</span>
+                  <span class="meter"><span>5h <b>22%</b></span><span class="bar"><i style="width: 22%"></i></span></span>
+                  <span class="meter"><span>7d <b>41%</b></span><span class="bar"><i style="width: 41%"></i></span></span>
+                </button>
+              </section>
+              <footer class="side-foot">
+                <span id="side-state" class="sse" role="status"><i></i>Server connected</span>
+              </footer>
+            </div>
+          </aside>
+        </div>
+        <div class="design-card">
+          <h3>Plan usage detail</h3>
+          <p style="margin:0;color:var(--muted);font-size:15px;line-height:1.55">One row per tracked tool. A plan with one window draws one wide bar. A number turns amber at 80% and red at 95%. A tap expands the row in place to show reset times and the read time.</p>
+          <h3 style="margin-top:18px">Brand and footer</h3>
+          <div class="design-row">
+            <span class="sse" role="status"><i></i>Server connected</span>
+            <span class="host-chip">office offline</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="design-section" aria-labelledby="chat-title">
+      <header>
+        <h2 id="chat-title">Conversation</h2>
+        <p>Your message sits on the right. The agent reply carries markdown blocks, tools and code. The message box stays at the bottom of the session.</p>
+      </header>
+      <div class="design-grid wide">
+        <div class="design-frame design-chat-frame">
+          <div class="chat-inner">
+            <article class="turn user">
+              <div class="bubble"><div class="user-text">Which session should I open first?</div></div>
+            </article>
+            <article class="turn assistant" data-runtime="claude">
+              <div class="assistant-body">
+                <div class="who"><span class="sr-only">Claude</span><time>18:54</time></div>
+                <details class="tools">
+                  <summary><svg class="chev" viewBox="0 0 20 20"><path d="M7 5l6 5-6 5"/></svg>1 file read</summary>
+                  <div class="tool-list">
+                    <div class="tool-row"><span class="tool-name">Read</span><span class="tool-sum">crates/server/web/assets/app.js</span></div>
+                  </div>
+                </details>
+                <div class="message-text">
+                  <div class="prose">
+                    <p>Start with <strong>API refactor</strong>. Claude is waiting for your answer. <strong>Docs cleanup</strong> has an unread reply from two minutes ago.</p>
+                    <div class="md-h md-h2">Still running</div>
+                    <ul>
+                      <li><strong>Build the menu app</strong> is running locally.</li>
+                      <li><strong>Release checks</strong> is running on office.</li>
+                    </ul>
+                    <p>You can leave both builds running while you reply.</p>
+                  </div>
+                  <div class="code-block" data-lang="sql">
+                    <div class="code-head"><span class="code-lang">sql</span><button class="code-copy" type="button">Copy</button></div>
+                    <pre><code>CREATE VIEW accounts_v1 AS
+  SELECT a.*, l.limit FROM accounts a
+  JOIN account_limits l USING (id);</code></pre>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+          <div style="margin-top:22px">
+            <div class="composer design-composer">
+              <button type="button" class="attach-image" aria-label="Attach images" title="Attach images"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg></button>
+              <textarea rows="1" placeholder="Tell Claude what to do" aria-label="Message the agent"></textarea>
+              <button class="send" type="button" aria-label="Send message"><svg viewBox="0 0 20 20"><path d="M10 16V4M5 9l5-5 5 5"/></svg></button>
+            </div>
+            <div class="composer-hint"><span>Enter to send. Shift+Enter for a new line.</span></div>
+          </div>
+        </div>
+        <div class="design-card">
+          <h3>Notes</h3>
+          <div class="notice"><svg viewBox="0 0 20 20"><path d="M10 3l7.5 13h-15zM10 8v4M10 14.5v.5"/></svg><span>The session is offline. Live actions are disabled.</span></div>
+          <p style="margin:0;color:var(--muted);font-size:15px;line-height:1.55">A user message is a rounded bubble in <code>--user-bg</code>. A reply is plain prose with a tool disclosure above it. Code blocks show their language and a Copy button. A warning uses the <code>.notice</code> strip and <code>--warn</code>.</p>
+          <h3 style="margin-top:18px">Terminal block</h3>
+          <pre class="screen" tabindex="0">$ git log --oneline -4
+c84803c feat: add Traditional Chinese UI and console polish (#105)
+53c1e12 test(macos): repair the panel check and cover the sidebar clear (#104)
+fc34c64 feat: show a running task and the same status everywhere (#103)
+6e1cb50 feat(web): show a background task that outlives the turn (#102)</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="design-section" aria-labelledby="question-title">
+      <header>
+        <h2 id="question-title">Question panel</h2>
+        <p>A yellow panel takes the place of the message box while an agent waits for you. It shows the question, its choices and the keys that answer it. The panel folds to one line on a small screen.</p>
+      </header>
+      <div class="design-grid wide">
+        <div class="design-frame design-question-frame">
+          <div class="question">
+            <section class="dock" aria-label="Claude needs you">
+              <button class="dock-head" type="button" aria-expanded="true">
+                <span>Can I run the database migration on your test copy?</span>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.5l5 5 5-5"/></svg>
+              </button>
+              <div class="dock-body">
+                <div class="choices" role="group" aria-label="Can I run the database migration on your test copy?">
+                  <button class="choice" type="button" aria-pressed="true">
+                    <i><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10.5l3.6 3.6 7.4-8"/></svg></i>
+                    <strong>Yes, run it</strong>
+                    <span>On the test copy only</span>
+                    <kbd aria-hidden="true">1</kbd>
+                  </button>
+                  <button class="choice" type="button" aria-pressed="false">
+                    <i><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10.5l3.6 3.6 7.4-8"/></svg></i>
+                    <strong>Yes, and allow migrations here</strong>
+                    <span>Future migrations run without a question</span>
+                    <kbd aria-hidden="true">2</kbd>
+                  </button>
+                  <button class="choice" type="button" aria-pressed="false">
+                    <i><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10.5l3.6 3.6 7.4-8"/></svg></i>
+                    <strong>No</strong>
+                    <span>Stop this turn</span>
+                    <kbd aria-hidden="true">3</kbd>
+                  </button>
+                </div>
+              </div>
+              <div class="dock-foot dock-steps">
+                <button class="plain" type="button">Terminal keys</button>
+                <span></span>
+                <button class="done" type="button">Send answer</button>
+              </div>
+            </section>
+          </div>
+        </div>
+        <div class="design-card">
+          <h3>Terminal keys</h3>
+          <div class="design-keys">
+            <div class="key-group answers"><button class="key" type="button">1</button><button class="key" type="button">2</button><button class="key" type="button">3</button></div>
+            <div class="key-group controls"><button class="key" type="button">Esc</button><button class="key" type="button">Tab</button></div>
+            <div class="key-group arrows"><button class="key" type="button">←</button><button class="key" type="button">↑</button><button class="key" type="button">↓</button><button class="key" type="button">→</button></div>
+            <div class="key-group enter"><button class="key" type="button">Enter</button></div>
+          </div>
+          <h3 style="margin-top:18px">Folded panel</h3>
+          <div class="question">
+            <section class="dock folded" aria-label="Claude needs you">
+              <button class="dock-head" type="button" aria-expanded="false">
+                <span>Can I run the database migration on your test copy?</span>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.5l5 5 5-5"/></svg>
+              </button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="design-foot">
+      <span>Styles: <a href="../crates/server/web/assets/style.css">crates/server/web/assets/style.css</a></span>
+      <span>Markup: <a href="../crates/server/web/page.html">crates/server/web/page.html</a></span>
+      <span>Back to <a href="../README.md">README</a></span>
+    </footer>
+  </main>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const buttons = [...document.querySelectorAll("[data-theme-choice]")];
+      const stored = () => { try { return localStorage.getItem("rct-theme"); } catch { return null; } };
+      const paint = (choice) => {
+        root.dataset.theme = choice;
+        for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.themeChoice === choice));
+      };
+      const initial = stored() === "dark" || stored() === "light"
+        ? stored()
+        : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      paint(initial);
+      for (const button of buttons) {
+        button.addEventListener("click", () => {
+          const choice = button.dataset.themeChoice;
+          paint(choice);
+          try { localStorage.setItem("rct-theme", choice); } catch { /* private mode */ }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
