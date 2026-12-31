@@ -510,11 +510,19 @@ test result: ok. 25 passed; 0 failed</pre>
     <section class="design-section" aria-labelledby="chat-title">
       <header>
         <h2 id="chat-title">Conversation</h2>
-        <p>Your message sits on the right with its read status and time to the left. The agent reply starts with the agent, time and response duration above markdown blocks, tools and code. The message box stays at the bottom of the session.</p>
+        <p>Your message sits on the right with its time to the left. Only the latest message the agent replied to shows Peeked above the time. The agent reply starts with the agent, start time and response duration above markdown blocks, tools and code. The message box stays at the bottom of the session.</p>
       </header>
       <div class="design-grid wide">
         <div class="design-frame design-chat-frame">
           <div class="chat-inner">
+            <article class="turn user">
+              <div class="user-line">
+                <div class="user-meta"><time>18:50</time></div>
+                <div class="user-content">
+                  <div class="bubble"><div class="user-text">Open the repo and check the tests.</div></div>
+                </div>
+              </div>
+            </article>
             <article class="turn user">
               <div class="user-line">
                 <div class="user-meta"><span class="read">Peeked</span><time>18:54</time></div>
@@ -570,7 +578,7 @@ test result: ok. 25 passed; 0 failed</pre>
         <div class="design-card">
           <h3>Notes</h3>
           <div class="notice"><svg viewBox="0 0 20 20"><path d="M10 3l7.5 13h-15zM10 8v4M10 14.5v.5"/></svg><span>The session is offline. Live actions are disabled.</span></div>
-          <p style="margin:0;color:var(--muted);font-size:15px;line-height:1.55">A user message is a rounded bubble in <code>--user-bg</code> with its read status above the time in <code>.user-meta</code>. A reply starts with <code>.response-meta</code> naming the agent, time and response duration, then plain prose with a tool disclosure above it. Code blocks show their language and a Copy button. A warning uses the <code>.notice</code> strip and <code>--warn</code>.</p>
+          <p style="margin:0;color:var(--muted);font-size:15px;line-height:1.55">A user message is a rounded bubble in <code>--user-bg</code> with its time in <code>.user-meta</code>. Only the latest message the agent replied to shows <code>.read</code> above the time, and that time is when the reply started; other messages show only their send time. A pending message shows its send time without <code>.read</code>, and a delivery note only for Sending, Queued, late delivery, uncertainty or failure. A reply starts with <code>.response-meta</code> naming the agent, start time and response duration to its latest item, then plain prose with a tool disclosure above it. Code blocks show their language and a Copy button. A warning uses the <code>.notice</code> strip and <code>--warn</code>.</p>
           <h3 style="margin-top:18px">Last message jumper</h3>
           <div style="position:relative;height:var(--bar-two);overflow:hidden;border-radius:10px">
             <button class="jump-user" type="button">

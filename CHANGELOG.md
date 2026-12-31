@@ -6,6 +6,19 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The response duration counts to the latest item of the agent reply and updates
+  while the reply grows.
+- Only the latest message that the agent replied to shows Peeked, and its time is
+  the reply start time. Other messages show only their send time.
+- A pending message shows its send time, and a successful send no longer shows a
+  Sent note. Sending, queued, late, unconfirmed and failure notes remain.
+
+### Fixed
+
+- The zh-TW response duration reads 出洞花了 N 秒, 出洞花了 N 分 or 出洞花了 N 小時.
+
 ## [0.20.0] - 2026-12-31
 
 ### Added

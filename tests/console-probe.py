@@ -67,10 +67,10 @@ QUESTIONS = [
 ]
 
 
-def message(role, *content):
+def message(role, *content, at="2099-01-01T10:00:00.000Z"):
     return {
         "type": role,
-        "timestamp": "2099-01-01T10:00:00.000Z",
+        "timestamp": at,
         "message": {"role": role, "content": list(content)},
     }
 
@@ -82,20 +82,48 @@ def tool(name, call, given):
 def transcript(name):
     records = [
         message(
-            "user", {"type": "text", "text": "Split the table, and keep old clients."}
+            "user",
+            {"type": "text", "text": "Split the table, and keep old clients."},
+            at="2099-01-01T10:00:00.000Z",
         ),
-        message("assistant", tool("Bash", "run-1", {"command": "pytest accounts"})),
         message(
-            "user", {"type": "tool_result", "tool_use_id": "run-1", "content": "ok"}
+            "assistant",
+            tool("Bash", "run-1", {"command": "pytest accounts"}),
+            at="2099-01-01T10:02:00.000Z",
         ),
-        message("assistant", {"type": "text", "text": REPLY}),
+        message(
+            "user",
+            {"type": "tool_result", "tool_use_id": "run-1", "content": "ok"},
+            at="2099-01-01T10:02:30.000Z",
+        ),
+        message(
+            "assistant",
+            {"type": "text", "text": REPLY},
+            at="2099-01-01T10:05:00.000Z",
+        ),
     ]
     if name == "asks":
         records.append(
             message(
                 "assistant",
                 tool("AskUserQuestion", "ask-1", {"questions": QUESTIONS}),
+                at="2099-01-01T10:06:00.000Z",
             )
+        )
+    if name == "done-1":
+        records.extend(
+            [
+                message(
+                    "user",
+                    {"type": "text", "text": "And check the tests."},
+                    at="2099-01-01T11:00:00.000Z",
+                ),
+                message(
+                    "assistant",
+                    {"type": "text", "text": "Tests are green."},
+                    at="2099-01-01T11:04:00.000Z",
+                ),
+            ]
         )
     return "".join(json.dumps(record) + "\n" for record in records)
 
