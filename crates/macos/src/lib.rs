@@ -278,6 +278,11 @@ impl Controller {
         app.activate();
         console.window.makeKeyAndOrderFront(None);
     }
+    fn console_closed(&self) {
+        if let Some(console) = self.state().console.get() {
+            console.unload();
+        }
+    }
     fn menu(&self) {
         self.close();
         self.server_action(server::Action::Status);

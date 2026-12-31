@@ -193,6 +193,16 @@ impl Window {
         // SAFETY: The web view lives on the main thread and these getters read its state.
         unsafe { !self.webview.isLoading() && self.webview.URL().is_some() }
     }
+
+    /// Drop the loaded page and its live stream while the window stays closed.
+    pub(super) fn unload(&self) {
+        let Some(url) = NSURL::URLWithString(&NSString::from_str("about:blank")) else {
+            return;
+        };
+        let request = NSURLRequest::requestWithURL(&url);
+        // SAFETY: The web view lives on the main thread and loadRequest starts a load.
+        let _ = unsafe { self.webview.loadRequest(&request) };
+    }
 }
 
 /// Closing the console returns the app to accessory mode, unless Settings is still open.
@@ -206,6 +216,7 @@ fn observe(window: &NSWindow) {
             };
             NSApplication::sharedApplication(mtm).setActivationPolicy(policy);
         }
+        on_main(|c| c.console_closed());
     });
     // SAFETY: NSWindowWillCloseNotification is an AppKit constant and this observer runs on main.
     let _observer = unsafe {
