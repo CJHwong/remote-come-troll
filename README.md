@@ -8,14 +8,15 @@ Let one agent [ask another one](docs/guides.md#let-agents-ask-each-other) and ge
 
 <table>
   <tr>
-    <td width="65%" rowspan="2"><a href="docs/assets/web-console.png"><img src="docs/assets/web-console.png" alt="Web console showing local and remote sessions beside a Codex conversation, with plan usage under the session list"></a></td>
-    <td><a href="docs/assets/macos-panel.png"><img src="docs/assets/macos-panel.png" alt="macOS menu bar showing two sessions that need attention"></a></td>
+    <td width="55%" rowspan="2"><a href="docs/assets/web-console.png"><img src="docs/assets/web-console.png" alt="Web console showing local and remote sessions beside a Claude conversation, with plan usage under the session list"></a></td>
+    <td width="27%"><a href="docs/assets/macos-panel.png"><img src="docs/assets/macos-panel.png" alt="macOS menu bar panel with five sessions, two that need attention"></a></td>
+    <td width="18%" rowspan="2"><a href="docs/assets/web-console-phone.png"><img src="docs/assets/web-console-phone.png" alt="Phone view of the web console showing a conversation and the message box"></a></td>
   </tr>
   <tr>
-    <td><a href="docs/assets/tmux-sidebar.png"><img src="docs/assets/tmux-sidebar.png" alt="tmux sidebar beside terminal output"></a></td>
+    <td><a href="docs/assets/tmux-sidebar.png"><img src="docs/assets/tmux-sidebar.png" alt="tmux sidebar showing session status beside terminal output"></a></td>
   </tr>
   <tr>
-    <td colspan="2"><a href="docs/assets/usage-widgets.webp"><img src="docs/assets/usage-widgets.webp" alt="Plan Usage Dashboard widgets with one dial per tool, and the Plan Usage widget with bars"></a></td>
+    <td colspan="3"><a href="docs/assets/usage-widgets.webp"><img src="docs/assets/usage-widgets.webp" alt="Plan Usage Dashboard widgets with one dial per tool, and the Plan Usage widget with bars"></a></td>
   </tr>
 </table>
 
@@ -47,4 +48,4 @@ Open **Guided Setup** to connect an agent. Already using an older version? Follo
 | Reference | [Status colors, commands and paths](docs/reference.md) · [Server options](crates/server/README.md) · [tmux keys](crates/tmux/docs/reference.md) |
 | Explanation | [How sessions and hooks work](docs/how-it-works.md) · [How the sidebar works](crates/tmux/docs/explanation.md) · [Security model](docs/security.md) |
 
-[Development](CLAUDE.md) · [Changelog](CHANGELOG.md) · [Releases](docs/releasing.md) · [MIT license](LICENSE)
+[Development](CLAUDE.md) · [Design](docs/design.html) · [Changelog](CHANGELOG.md) · [Releases](docs/releasing.md) · [MIT license](LICENSE)
