@@ -11,6 +11,11 @@ All notable changes to this project are recorded here. The format follows
 - The macOS app opens the web console in an in-app window. Each menu click reuses
   that window, and links that ask for a new window open in the default browser.
 
+### Changed
+
+- The last message jumper uses a lighter tint of your message colour, with the
+  same text colour.
+
 ## [0.19.0] - 2026-12-31
 
 ### Changed
