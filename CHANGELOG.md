@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.20.1] - 2027-01-01
+
 ### Changed
 
 - The response duration counts to the latest item of the agent reply and updates
