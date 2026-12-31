@@ -57,7 +57,7 @@ See [Start it at login](#start-it-at-login).
 ## Go to a session
 
 Click a row and the panel takes you back to that session's terminal tab. When no
-terminal matches, the panel opens the same session in the web console.
+terminal matches, the panel opens the same session in the app console window.
 
 | Case | What happens |
 |---|---|
@@ -150,7 +150,7 @@ SSH navigation selects the pane on the remote machine. If tmux has a custom inst
 ## Use the web console
 
 1. Start Claude Code, Codex or Pi in a tmux pane. The web console and phone show verified tmux sessions. The Mac menu also includes standalone terminal tabs.
-2. Right-click the menu bar icon and choose **Start Server**, then **Open Web Console**. The app passes a one-time owner code; the page exchanges it for a private session. Opening <http://127.0.0.1:8787> by hand does not authenticate, so use the menu item or `rc-troll serve --open`.
+2. Right-click the menu bar icon and choose **Start Server**, then **Open Web Console**. The console opens in its own app window, and each open reuses that window. The app passes a one-time owner code; the page exchanges it for a private session. Opening <http://127.0.0.1:8787> by hand does not authenticate, so use the menu item or `rc-troll serve --open`.
 3. Select a session. Use the composer to send a message, [review a long paste](#paste-text) or [attach an image](#paste-images). When an agent waits for you, a yellow panel takes the place of the composer. See [Answer a question](#answer-a-question).
 
 To start a session, select the **+** button in the session list. In the phone app or a narrow layout, use the **+** button in the footer of the session list. Choose a machine, an agent, a folder and an optional first message. On a desktop, type an absolute path or press **Browse**. On a phone, tap the folder field to choose a folder from the list. The picker opens at the selected session folder, or at the home folder when the field is empty or invalid. Codex needs a first message before it creates a session. The server starts the agent in a new window of the tmux session that holds the most agent sessions. If no tmux session holds an agent, it starts a new detached tmux session. It selects the session when its first hook event appears. The desktop owner and an enrolled phone can use this action. The agent token cannot use it.

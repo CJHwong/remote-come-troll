@@ -672,11 +672,15 @@ fn observe(window: Option<&NSWindow>, notice: Notice) {
     };
     let block = RcBlock::new(move |_: NonNull<NSNotification>| match notice {
         Notice::Closed => {
-            // Closing Settings returns the app to accessory mode at once: no Dock icon
-            // and no Cmd+Tab entry.
+            // Closing Settings returns the app to accessory mode at once, unless the
+            // console window is still open.
             if let Some(mtm) = MainThreadMarker::new() {
-                NSApplication::sharedApplication(mtm)
-                    .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+                let policy = if crate::console_window_visible() {
+                    NSApplicationActivationPolicy::Regular
+                } else {
+                    NSApplicationActivationPolicy::Accessory
+                };
+                NSApplication::sharedApplication(mtm).setActivationPolicy(policy);
             }
             on_main(|c| c.settings_closed());
         }
