@@ -8,6 +8,62 @@ const maxImages = 4;
 const maxPastes = 4;
 const cardChars = 1000;
 const cardLines = 10;
+const DB_NAME = "rc-troll-drafts";
+const STORE = "attachments";
+
+let databasePromise = null;
+
+function draftsDatabase() {
+  if (!databasePromise) {
+    databasePromise = new Promise((resolve) => {
+      if (typeof indexedDB === "undefined") { resolve(null); return; }
+      let request;
+      try {
+        request = indexedDB.open(DB_NAME, 1);
+      } catch {
+        resolve(null);
+        return;
+      }
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    });
+  }
+  return databasePromise;
+}
+
+function readAttachments(id) {
+  return draftsDatabase().then((database) => new Promise((resolve) => {
+    if (!database) { resolve([]); return; }
+    try {
+      const request = database.transaction(STORE, "readonly").objectStore(STORE).get(id);
+      request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
+      request.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  }));
+}
+
+function writeAttachments(id, records) {
+  return draftsDatabase().then((database) => new Promise((resolve) => {
+    if (!database) { resolve(); return; }
+    try {
+      const transaction = database.transaction(STORE, "readwrite");
+      const store = transaction.objectStore(STORE);
+      if (records.length) store.put(records, id);
+      else store.delete(id);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => resolve();
+      transaction.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  }));
+}
 
 function textCard(value) {
   if (!value || value.length < cardLines || !value.trim()) return null;
@@ -67,6 +123,8 @@ export async function compactImage(file) {
 
 export function attachmentDrafts({ input, session, update, edited, error, formatBytes }) {
   const drafts = new Map();
+  const loaded = new Set();
+  const loading = new Map();
   const add = document.querySelector("#attach-image");
   const picker = document.querySelector("#image-picker");
   const tray = document.querySelector("#attachments");
@@ -78,7 +136,58 @@ export function attachmentDrafts({ input, session, update, edited, error, format
   const imageCount = () => items().filter(item => item.kind === "image").length;
   const busy = () => items().some(item => item.kind === "image" && !item.blob);
   let queue = Promise.resolve();
+  let writes = Promise.resolve();
   let reviewing = null;
+
+  function storedRecords(id) {
+    return (drafts.get(id) || [])
+      .filter((item) => item.kind === "paste" || (item.kind === "image" && item.blob))
+      .map((item) => item.kind === "paste"
+        ? { kind: "paste", text: item.text }
+        : { kind: "image", blob: item.blob, name: item.name || "", width: item.width || 0, height: item.height || 0 });
+  }
+
+  function persist(id) {
+    if (!id) return;
+    loaded.add(id);
+    writes = writes.then(() => writeAttachments(id, storedRecords(id))).catch(() => {});
+  }
+
+  function restore(id) {
+    if (!id || loaded.has(id) || loading.has(id)) return loading.get(id) || Promise.resolve();
+    if (drafts.has(id)) {
+      loaded.add(id);
+      return Promise.resolve();
+    }
+    const task = readAttachments(id).then((records) => {
+      loading.delete(id);
+      loaded.add(id);
+      if (!Array.isArray(records) || !records.length) return;
+      const before = drafts.get(id) || [];
+      const restored = [];
+      for (const record of records) {
+        if (record?.kind === "paste" && typeof record.text === "string") {
+          const item = pasteItem(record.text);
+          place(id, item, pasteLabel(record.text));
+          item.tile.prepend(item.review);
+          restored.push(item);
+        } else if (record?.kind === "image" && record.blob instanceof Blob) {
+          const item = { kind: "image", blob: record.blob, name: typeof record.name === "string" ? record.name : t("Attached image"), width: record.width || 0, height: record.height || 0 };
+          place(id, item, item.name || t("image"));
+          item.tile.prepend(imageReview(item, item.name, item.width, item.height));
+          restored.push(item);
+        }
+      }
+      if (!restored.length) return;
+      if (before.length) drafts.set(id, [...restored, ...before]);
+      if (session() === id) update();
+    }).catch(() => {
+      loading.delete(id);
+      loaded.add(id);
+    });
+    loading.set(id, task);
+    return task;
+  }
 
   function render() {
     const list = items();
@@ -102,21 +211,24 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     list.splice(list.indexOf(item), 1);
     if (!list.length) drafts.delete(id);
     if (item.url) releasePreview(item.url);
+    persist(id);
   }
   /** Moves the items out of the draft, for a message on its way. */
   function take(id) {
     const list = drafts.get(id) || [];
     drafts.delete(id);
+    persist(id);
     return list;
   }
   function putBack(id, list) {
-    if (list.length) drafts.set(id, [...list, ...(drafts.get(id) || [])]);
+    if (!list.length) return;
+    drafts.set(id, [...list, ...(drafts.get(id) || [])]);
+    persist(id);
   }
   function release(list) {
     for (const item of list) if (item.url) releasePreview(item.url);
   }
-  function append(item, label) {
-    const id = session();
+  function place(id, item, label) {
     const tile = document.createElement("div");
     tile.className = "attachment attachment-" + item.kind;
     const remove = document.createElement("button");
@@ -127,19 +239,27 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     remove.onclick = () => { discard(id, item); edited(); update(); input.focus(); };
     tile.append(remove);
     Object.assign(item, { tile, remove });
-    const list = items();
+    const list = drafts.get(id) || [];
     list.push(item);
     drafts.set(id, list);
+    return item;
+  }
+  function append(item, label) {
+    const id = session();
+    place(id, item, label);
     edited();
     update();
     tray.scrollLeft = tray.scrollWidth;
+    persist(id);
   }
 
-  function attachPaste({ text, lines, chars }) {
-    if (items().length - imageCount() >= maxPastes) {
-      error(t("You can attach four text pastes. Remove one or move it into the text field first."));
-      return false;
-    }
+  function pasteLabel(text) {
+    const excerpt = text.trim().slice(0, 160).replace(/\s+/g, " ");
+    return t("pasted text {excerpt}", { excerpt: excerpt.slice(0, 40) });
+  }
+  function pasteItem(text) {
+    const lines = 1 + (text.match(/\n/g)?.length || 0);
+    const chars = Array.from(text).length;
     const info = (lines === 1 ? t("{count} line", { count: lines.toLocaleString() }) : t("{count} lines", { count: lines.toLocaleString() }))
       + " · " + t("{count} characters", { count: chars.toLocaleString() });
     const review = document.querySelector("#paste-card").content.firstElementChild.cloneNode(true);
@@ -154,8 +274,34 @@ export function attachmentDrafts({ input, session, update, edited, error, format
       dialog.showModal();
       content.scrollTop = 0;
     };
-    append(item, t("pasted text {excerpt}", { excerpt: excerpt.slice(0, 40) }));
-    item.tile.prepend(review);
+    return item;
+  }
+  function imageReview(item, name, width, height) {
+    item.url = URL.createObjectURL(item.blob);
+    const preview = new Image();
+    preview.alt = name || t("Attached image");
+    preview.src = item.url;
+    const review = document.createElement("button");
+    review.type = "button";
+    review.className = "image-preview";
+    review.setAttribute("aria-haspopup", "dialog");
+    const label = document.createElement("span");
+    label.textContent = formatBytes(item.blob.size);
+    preview.dataset.size = label.textContent;
+    review.title = width + " × " + height + " · " + label.textContent;
+    review.setAttribute("aria-label", t("Preview {name}, {details}", { name: preview.alt, details: review.title }));
+    review.append(preview, label);
+    return review;
+  }
+
+  function attachPaste({ text }) {
+    if (items().length - imageCount() >= maxPastes) {
+      error(t("You can attach four text pastes. Remove one or move it into the text field first."));
+      return false;
+    }
+    const item = pasteItem(text);
+    append(item, pasteLabel(text));
+    item.tile.prepend(item.review);
     return true;
   }
 
@@ -189,7 +335,8 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     if (!id || input.disabled || input.readOnly) return;
     for (const file of files) {
       if (imageCount() >= maxImages) { error(t("You can attach up to four images per message.")); break; }
-      const item = { kind: "image" };
+      const name = file.name || t("Attached image");
+      const item = { kind: "image", name };
       append(item, file.name || t("image"));
       const list = items();
       const label = document.createElement("span");
@@ -203,20 +350,11 @@ export function attachmentDrafts({ input, session, update, edited, error, format
           const result = await compactImage(file);
           if (!list.includes(item)) return;
           item.blob = result.blob;
-          item.url = URL.createObjectURL(item.blob);
-          const preview = new Image();
-          preview.alt = file.name || t("Attached image");
-          preview.src = item.url;
-          const review = document.createElement("button");
-          review.type = "button";
-          review.className = "image-preview";
-          review.setAttribute("aria-haspopup", "dialog");
-          label.textContent = formatBytes(item.blob.size);
-          preview.dataset.size = label.textContent;
-          review.title = result.width + " × " + result.height + " · " + label.textContent;
-          review.setAttribute("aria-label", t("Preview {name}, {details}", { name: preview.alt, details: review.title }));
-          review.append(preview, label);
-          tile.prepend(review);
+          item.width = result.width;
+          item.height = result.height;
+          tile.prepend(imageReview(item, name, result.width, result.height));
+          label.remove();
+          persist(id);
         } catch (reason) {
           if (list.includes(item) && id === session()) error(reason.message);
           discard(id, item);
@@ -310,5 +448,5 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     }
     return data;
   }
-  return { render, busy, take, putBack, release, body, count: () => items().length };
+  return { render, restore, busy, take, putBack, release, body, count: () => items().length };
 }

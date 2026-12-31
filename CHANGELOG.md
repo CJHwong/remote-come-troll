@@ -8,8 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- Unsent text in the web console composer stays with its session and host in browser storage.
-  A page refresh, a closed tab or a browser restart restores the draft.
+- Unsent text, pasted text cards and images in the web console composer stay with their session
+  and host in browser storage until sent. A page refresh, a closed tab or a browser restart
+  restores the draft.
 
 ## [0.17.0] - 2026-12-31
 

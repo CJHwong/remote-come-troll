@@ -2235,6 +2235,7 @@ function loadComposerDraft() {
   if (ui.draftKey === key) return;
   ui.draftKey = key;
   composerEl.value = key ? storedDraft(key) : "";
+  if (key) attachments.restore(key);
   resizeComposer();
 }
 

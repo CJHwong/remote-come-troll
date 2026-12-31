@@ -2366,20 +2366,90 @@ async (page) => {
     });
     await choose(tab, "needle");
     expect(await composer.inputValue() === "first draft\nsecond line", "the first draft changed on return");
+    const pasteCard = await composer.evaluate((input) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "pasted line\n".repeat(12));
+      return !input.dispatchEvent(new ClipboardEvent("paste", { cancelable: true, bubbles: true, clipboardData: data }));
+    });
+    expect(pasteCard, "the long paste was not attached");
+    await tab.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 40;
+      canvas.height = 30;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#c33";
+      context.fillRect(0, 0, 40, 30);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      const data = new DataTransfer();
+      data.items.add(new File([blob], "Draft.png", { type: "image/png" }));
+      document.querySelector("#composer").dispatchEvent(
+        new ClipboardEvent("paste", { cancelable: true, bubbles: true, clipboardData: data }),
+      );
+    });
+    await tab.locator("#attachments img").waitFor();
+    await tab.waitForFunction(async () => {
+      const database = await new Promise((resolve) => {
+        const request = indexedDB.open("rc-troll-drafts", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      });
+      if (!database) return false;
+      if (!database.objectStoreNames.contains("attachments")) { database.close(); return false; }
+      const records = await new Promise((resolve) => {
+        const request = database.transaction("attachments").objectStore("attachments").getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve([]);
+      });
+      database.close();
+      return records.some((list) => Array.isArray(list)
+        && list.some((item) => item.kind === "paste")
+        && list.some((item) => item.kind === "image" && item.blob instanceof Blob));
+    });
+    await tab.reload();
+    await tab.waitForFunction(() => {
+      const box = document.querySelector("#composer");
+      return document.querySelector("#title")?.textContent.includes("needle")
+        && box?.value === "first draft\nsecond line"
+        && document.querySelectorAll("#attachments .paste-review").length === 1
+        && document.querySelectorAll("#attachments img").length === 1;
+    });
     const sent = [];
-    await tab.route("**/api/sessions/needle/messages", async (route) => {
-      const payload = route.request().postDataJSON();
-      sent.push(payload);
-      await route.fulfill({ json: { ok: true, requestId: payload.requestId } });
+    await tab.route("**/api/sessions/needle/attachments", async (route) => {
+      sent.push(true);
+      await route.fulfill({ json: { ok: true } });
     });
     await tab.locator("#send").click();
-    await tab.waitForFunction(() => !document.querySelector("#composer").value);
-    expect(sent.length === 1 && sent[0].text === "first draft\nsecond line", JSON.stringify(sent));
+    await tab.waitForFunction(() => {
+      return !document.querySelector("#composer").value && document.querySelector("#attachments").hidden;
+    });
+    expect(sent.length === 1, "the attachment send did not run");
+    expect(await tab.locator("#attachments .paste-review").count() === 0, "sent paste stayed in the tray");
     stored = await tab.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("rct.draft.")));
     expect(stored.length === 1, `the sent draft remained stored: ${JSON.stringify(stored)}`);
+    await tab.waitForFunction(async () => {
+      const database = await new Promise((resolve) => {
+        const request = indexedDB.open("rc-troll-drafts", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      });
+      if (!database) return true;
+      if (!database.objectStoreNames.contains("attachments")) { database.close(); return true; }
+      const records = await new Promise((resolve) => {
+        const request = database.transaction("attachments").objectStore("attachments").getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve([]);
+      });
+      database.close();
+      return records.length === 0;
+    });
     await tab.reload();
     await tab.waitForFunction(() => document.querySelector("#title")?.textContent.includes("needle"));
     expect(await composer.inputValue() === "", "a sent draft came back after reload");
+    expect(
+      await tab.locator("#attachments .paste-review").count() === 0
+        && await tab.locator("#attachments img").count() === 0,
+      "sent attachments came back after reload",
+    );
     await close();
   }
 
