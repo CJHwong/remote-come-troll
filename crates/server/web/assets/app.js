@@ -848,7 +848,11 @@ function userBubbleHtml(message) {
   const bubble = view || sender
     ? `<div class="bubble${long ? " long" : ""}${expanded ? " expanded" : ""}" data-key="${escapeHtml(key)}" data-seq="${message.seq}">${sender}<div class="user-text">${userTextHtml(view, images.length)}</div>${more}</div>`
     : "";
-  return `<article class="turn user${sender ? " letter" : ""}" data-seq="${message.seq}">${userImagesHtml(images)}${bubble}</article>`;
+  const content = `${userImagesHtml(images)}${bubble}`;
+  if (sender) return `<article class="turn user letter" data-seq="${message.seq}">${content}</article>`;
+  const time = clock(message.ts);
+  const meta = `<div class="user-meta"><span class="read">${escapeHtml(t("Peeked"))}</span>${time ? `<time>${escapeHtml(time)}</time>` : ""}</div>`;
+  return `<article class="turn user" data-seq="${message.seq}"><div class="user-line">${meta}<div class="user-content">${content}</div></div></article>`;
 }
 
 function itemsHtml(messages) {
@@ -871,8 +875,29 @@ function itemsHtml(messages) {
   return parts.join("");
 }
 
-function assistantArticleHtml(runtime, firstSeq, time, body) {
-  return `<article class="turn assistant" data-runtime="${agentKind(runtime)}" data-seq="${firstSeq}"><div class="assistant-body"><div class="who"><span class="sr-only">${escapeHtml(agentName(runtime))}</span><time>${time}</time></div>${body}</div></article>`;
+const CLOCK_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8v3.5l2.2 1.3"/></svg>';
+
+function responseDuration(from, to) {
+  if (!from || !to) return "";
+  const start = new Date(from).getTime();
+  const end = new Date(to).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "";
+  const seconds = Math.max(1, Math.round((end - start) / 1000));
+  if (seconds < 60) return t("Out of the cave in {seconds}s", { seconds });
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return t("Out of the cave in {minutes}m", { minutes });
+  return t("Out of the cave in {hours}h", { hours: Math.round(minutes / 60) });
+}
+
+function durationPillHtml(duration) {
+  return duration
+    ? `<span class="response-duration">${CLOCK_ICON}${escapeHtml(duration)}</span>`
+    : "";
+}
+
+function assistantArticleHtml(runtime, firstSeq, time, body, duration = "") {
+  const name = agentName(runtime);
+  return `<article class="turn assistant" data-runtime="${agentKind(runtime)}" data-seq="${firstSeq}"><div class="response-meta">${agentMark(runtime)}<span class="agent-name" aria-hidden="true">${escapeHtml(name)}</span><span class="sr-only">${escapeHtml(name)}</span>${time ? `<time>${escapeHtml(time)}</time>` : ""}${durationPillHtml(duration)}</div><div class="assistant-body">${body}</div></article>`;
 }
 
 function renderTurn(turn, runtime) {
@@ -880,9 +905,11 @@ function renderTurn(turn, runtime) {
   const teammates = renderTeammates(turn.teammates || []);
   const body = itemsHtml((turn.items || []).map((item) => item.message));
   if (!body && !teammates) return user;
-  const time = turn.time ? clock(turn.time) : "";
+  const responseTs = turn.items?.[0]?.message?.ts || turn.time || "";
+  const time = responseTs ? clock(responseTs) : "";
+  const duration = responseDuration(turn.user?.ts, responseTs);
   const firstSeq = turn.items?.[0]?.message?.seq ?? "";
-  const assistant = body ? assistantArticleHtml(runtime, firstSeq, time, body) : "";
+  const assistant = body ? assistantArticleHtml(runtime, firstSeq, time, body, duration) : "";
   return `${user}${teammates}${assistant}`;
 }
 
@@ -1055,11 +1082,13 @@ function appendItemsToBody(body, messages) {
   flush();
 }
 
-function appendChatItems(messages, runtime, turnCount, session, snapshot) {
+function appendChatItems(messages, runtime, turnCount, session, snapshot, userTs = "") {
   if (messages.some((message) => message.role === "user" && message.kind !== "tool")) return false;
   if (messages.some((message) => /<teammate-message\b/i.test(String(message.text || "")))) return false;
   const marker = findTurnMarker(turnCount - 1);
   if (!marker) return false;
+  const responseTs = messages.find((message) => message.role === "assistant" && message.ts)?.ts || "";
+  const duration = responseDuration(userTs, responseTs);
   let assistant = null;
   for (let node = marker.nextSibling; node; node = node.nextSibling) {
     if (node.nodeType === 1 && node.classList.contains("assistant")) assistant = node;
@@ -1067,19 +1096,18 @@ function appendChatItems(messages, runtime, turnCount, session, snapshot) {
   if (assistant) {
     const body = assistant.querySelector(".assistant-body");
     if (!body) return false;
-    const firstText = messages.find(
-      (message) => message.role === "assistant" && message.kind !== "tool" && message.ts,
-    );
-    if (firstText) {
-      const time = assistant.querySelector(".who time");
-      if (time && !time.textContent) time.textContent = clock(firstText.ts);
+    const meta = assistant.querySelector(".response-meta");
+    if (meta && responseTs) {
+      const time = meta.querySelector("time");
+      if (!time) meta.insertAdjacentHTML("beforeend", `<time>${escapeHtml(clock(responseTs))}</time>`);
+      else if (!time.textContent) time.textContent = clock(responseTs);
+      if (duration && !meta.querySelector(".response-duration")) meta.insertAdjacentHTML("beforeend", durationPillHtml(duration));
     }
     appendItemsToBody(body, messages);
   } else {
-    const firstText = messages.find((message) => message.role === "assistant" && message.kind !== "tool");
     const firstSeq = messages[0]?.seq ?? "";
-    const time = firstText?.ts ? clock(firstText.ts) : "";
-    const html = assistantArticleHtml(runtime, firstSeq, time, itemsHtml(messages));
+    const time = responseTs ? clock(responseTs) : "";
+    const html = assistantArticleHtml(runtime, firstSeq, time, itemsHtml(messages), duration);
     const pending = chatInner.querySelector(".turn.user.pending");
     if (pending) pending.insertAdjacentHTML("beforebegin", html);
     else chatInner.insertAdjacentHTML("beforeend", html);
@@ -1196,7 +1224,7 @@ function renderChat() {
     const first = fresh[0];
     const teammateFirst = !first.from && /<teammate-message\b/i.test(String(first.text || ""));
     const userFirst = first.role === "user" && first.kind !== "tool" && !teammateFirst;
-    if (!userFirst && !teammateFirst && appendChatItems(fresh, runtime, turns.length, session, snapshot)) {
+    if (!userFirst && !teammateFirst && appendChatItems(fresh, runtime, turns.length, session, snapshot, turns[turns.length - 1]?.user?.ts || "")) {
       return;
     }
     if (

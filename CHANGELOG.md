@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Web console messages show the read status and time to the left of your bubble, and a
+  header above each agent reply with the agent, time and response duration.
 - The macOS app opens the web console in an in-app window. Each menu click reuses
   that window, and links that ask for a new window open in the default browser.
 - Focusing the message box clears an unread reply, except permission prompts and
