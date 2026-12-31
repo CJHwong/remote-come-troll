@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Web console messages show the read status and time to the left of your bubble, and a
+  header above each agent reply with the agent, time and response duration.
+
 ## [0.19.0] - 2026-12-31
 
 ### Changed

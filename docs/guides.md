@@ -161,6 +161,8 @@ Each row shows the agent's logo with its state on the corner. **?** in yellow me
 
 A blue dot marks an unread reply. Open the session to clear it, or press the dot to clear it and stay where you are. The session the page opens by itself stays unread until you click it. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel and the tmux sidebar.
 
+Your messages show a read status and time to the left of the bubble. Each agent reply starts with the agent, time and response duration above the reply.
+
 #### Answer a question
 
 The panel shows the question that Claude Code or Codex asks, with its choices. Pick one, or type your own answer in **Something else**. With several questions, the panel shows them one at a time and lists every answer before **Send answers**. Nothing is sent before that. Your picks stay with the session while you look at another one.

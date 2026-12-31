@@ -849,7 +849,7 @@ async (page) => {
     const before = await block.boundingBox();
     await block.locator("code").evaluate((node) => { node.textContent += `\n${"wide ".repeat(40)}`; });
     const after = await block.boundingBox();
-    expect(after.x === before.x && after.width > 860 && after.width <= 896, `a wide code block is ${after.width} px`);
+    expect(after.x === before.x && after.width > 820 && after.width <= 860, `a wide code block is ${after.width} px`);
     await tab.locator("#files-list .file-row").first().click();
     await tab.locator("#file-preview").waitFor();
     expect(await tab.locator("#files-list").isVisible(), "the open file hides the list");
@@ -2237,6 +2237,9 @@ async (page) => {
       expect((await tab.locator("html").getAttribute("lang")) === "zh-TW", "the page does not name its language");
       expect((await tab.locator(".brand-name").textContent()).trim() === "遠端來戳", "the brand is not 遠端來戳");
       expect((await row(tab, "asks").innerText()).includes("需要你"), "a waiting row did not use the Chinese state");
+      await tab.locator(".turn.user:not(.pending) .user-meta .read").first().waitFor();
+      expect((await tab.locator(".turn.user:not(.pending) .user-meta .read").first().innerText()) === "偷瞄過", "the read status is not translated");
+      expect((await tab.locator(".turn.assistant .response-duration").first().innerText()).includes("出洞"), "the response duration is not translated");
       expect((await tab.locator(".brand-actions .settings-btn").getAttribute("title")) === "設定", "the settings button is not translated");
       await tab.locator(".brand-actions .settings-btn").click();
       await tab.locator("#settings-dialog[open]").waitFor();
@@ -2508,6 +2511,28 @@ async (page) => {
     await context.close();
   }
 
+  async function checkMessageMeta() {
+    const { tab, close } = await open(DESKTOP, false);
+    await choose(tab, "done-1");
+    const read = tab.locator(".turn.user:not(.pending) .user-meta .read").first();
+    await read.waitFor();
+    expect((await read.innerText()) === "Peeked", `the user read status is ${await read.innerText()}`);
+    const order = await tab.locator(".turn.user:not(.pending) .user-meta").first().evaluate((node) => ({
+      first: node.children[0]?.className || "",
+      readTop: node.querySelector(".read").getBoundingClientRect().top,
+      timeTop: node.querySelector("time").getBoundingClientRect().top,
+    }));
+    expect(order.first === "read" && order.readTop < order.timeTop, `the read status is not above the time: ${JSON.stringify(order)}`);
+    expect((await tab.locator(".turn.user:not(.pending) .user-meta time").first().innerText()).length > 0, "the user message has no time");
+    const meta = tab.locator(".turn.assistant .response-meta").first();
+    await meta.waitFor();
+    expect((await meta.locator(".agent-name").innerText()) === "Claude", "the response meta does not name the agent");
+    expect((await meta.locator("time").innerText()).length > 0, "the response meta has no time");
+    const duration = await meta.locator(".response-duration").innerText();
+    expect(duration.includes("Out of the cave in"), `the response duration reads ${duration}`);
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2518,6 +2543,7 @@ async (page) => {
     await checkDrafts();
     await checkRefreshIndicator();
     await checkLaunchSelection();
+    await checkMessageMeta();
     await Promise.all([
       checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),

@@ -2061,6 +2061,54 @@ body::-webkit-scrollbar,
   gap: 8px;
 }
 
+.user-line {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 11px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.user-content {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 78%;
+}
+
+.user-content .bubble {
+  max-width: 100%;
+}
+
+.user-content .user-images {
+  width: min(100%, 698px);
+  max-width: 100%;
+}
+
+/* The read status sits above the time, bottom-aligned left of your bubble. */
+.user-meta {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  padding-bottom: 3px;
+  color: var(--faint);
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.user-meta .read {
+  color: var(--muted);
+  font-weight: 600;
+}
+
 .shell-command {
   max-width: min(88%, 52rem);
   overflow: hidden;
@@ -2120,11 +2168,13 @@ body::-webkit-scrollbar,
   overflow-wrap: anywhere;
 }
 
-.turn.user > :is(.bubble, .user-images:only-child) {
+.turn.user > :is(.bubble, .user-images:only-child),
+.turn.user .user-content > :is(.bubble, .user-images:only-child) {
   position: relative;
 }
 
-.turn.user.jump-flash > :is(.bubble, .user-images:only-child)::after {
+.turn.user.jump-flash > :is(.bubble, .user-images:only-child)::after,
+.turn.user.jump-flash .user-content > :is(.bubble, .user-images:only-child)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -2384,15 +2434,55 @@ body::-webkit-scrollbar,
 
 .assistant-body {
   min-width: 0;
+  padding-left: 32px;
 }
 
-/* The time stands at the end of the first line. The page header names the agent. */
-.who {
-  float: right;
-  margin-left: 12px;
-  color: var(--faint);
+/* Each reply names its agent and time above the text, with the response time in a pill. */
+.response-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  margin-bottom: 11px;
+  color: var(--muted);
   font-size: 13.5px;
-  line-height: 28px;
+  line-height: 1.2;
+}
+
+.response-meta .mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+}
+
+.response-meta .agent-name {
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 650;
+}
+
+.response-meta time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.response-duration {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.response-duration svg {
+  width: 12px;
+  height: 12px;
 }
 
 .sr-only {
@@ -4015,6 +4105,14 @@ a:active {
 
   .bubble {
     max-width: 88%;
+  }
+
+  .user-content {
+    max-width: 88%;
+  }
+
+  .turn.assistant .assistant-body {
+    padding-left: 28px;
   }
 
   .composer-wrap {
