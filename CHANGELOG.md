@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-31
+
 ### Changed
 
 - Opening a cached session refreshes its transcript at once, and the web console
