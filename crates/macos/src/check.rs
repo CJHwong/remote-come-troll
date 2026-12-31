@@ -107,6 +107,78 @@ fn wait_server(observer: &mut server::Server, wanted: server::Status) -> Result<
     }
     Ok(())
 }
+fn main_call<T: Send + 'static>(f: impl FnOnce(&Controller) -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    on_main(move |c| {
+        let _ = tx.send(f(c));
+    });
+    rx.recv_timeout(Duration::from_secs(2)).ok()
+}
+
+fn console_window() -> Option<(usize, u64, bool)> {
+    main_call(|c| {
+        c.state().console.get().map(|w| {
+            (
+                Retained::as_ptr(&w.window) as usize,
+                w.loads(),
+                w.page_loaded(),
+            )
+        })
+    })
+    .flatten()
+}
+
+/// Open the console twice and verify that WebKit loads one reused window.
+fn check_console_window() -> Result<(), String> {
+    on_main(|c| c.server_action(server::Action::Open));
+    until(
+        || console_window().is_some_and(|(_, loads, _)| loads >= 1),
+        "console window to open",
+    )?;
+    let (first, _, _) = console_window().ok_or("console window did not open")?;
+    until(
+        || console_window().is_some_and(|(_, _, loaded)| loaded),
+        "console page to load",
+    )?;
+    on_main(|c| {
+        c.server_action(server::Action::OpenSession {
+            session: "panel-check".into(),
+            host: "Local".into(),
+        })
+    });
+    until(
+        || console_window().is_some_and(|(_, loads, _)| loads >= 2),
+        "console window to reuse",
+    )?;
+    let (second, _, _) = console_window().ok_or("console window vanished")?;
+    assert_eq!(first, second, "the console opened a second window");
+    main_call(|c| {
+        if let Some(w) = c.state().console.get() {
+            w.window.close();
+        }
+    });
+    until(
+        || {
+            main_call(|c| {
+                !c.state()
+                    .console
+                    .get()
+                    .is_some_and(|w| w.window.isVisible())
+            })
+            .unwrap_or(false)
+        },
+        "console window to close",
+    )?;
+    let policy = main_call(|c| NSApplication::sharedApplication(c.mtm()).activationPolicy());
+    assert_eq!(
+        policy,
+        Some(NSApplicationActivationPolicy::Accessory),
+        "closing the console left the Dock icon"
+    );
+    println!("Verified the console window loads and reuses the same window.");
+    Ok(())
+}
+
 fn check_server_ownership(options: MenuOptions) -> Result<(), String> {
     use crate::server::{Server, Status};
     let mut owner = Server::new(options.clone())?;
@@ -140,6 +212,7 @@ fn check_server_ownership(options: MenuOptions) -> Result<(), String> {
     assert_eq!(observer.status()?, Status::Off);
     click_menu(Status::Off, crate::i18n::t("Start Server"));
     wait_server(&mut observer, Status::External)?;
+    check_console_window()?;
     click_menu(Status::Owned, crate::i18n::t("Stop Server"));
     wait_server(&mut observer, Status::Off)?;
     on_main(|c| {

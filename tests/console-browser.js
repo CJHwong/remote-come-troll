@@ -2573,6 +2573,45 @@ async (page) => {
     await close();
   }
 
+  async function checkJumpPalette() {
+    for (const scheme of ["light", "dark"]) {
+      const { tab, close } = await open(DESKTOP, false, scheme);
+      const server = await withAgents(tab);
+      await server.hold("needle", [NAME, PORT]);
+      await choose(tab, "needle");
+      await tab.locator("#jump-user").waitFor();
+      const colors = await tab.evaluate(() => {
+        const paint = document.createElement("canvas").getContext("2d");
+        const rgb = (color) => {
+          paint.clearRect(0, 0, 1, 1);
+          paint.fillStyle = color;
+          paint.fillRect(0, 0, 1, 1);
+          return [...paint.getImageData(0, 0, 1, 1).data];
+        };
+        const light = (color) => {
+          const [red, green, blue] = rgb(color).map((part) => {
+            const value = part / 255;
+            return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        };
+        const jump = getComputedStyle(document.querySelector("#jump-user"));
+        const label = getComputedStyle(document.querySelector(".jump-user-label"));
+        const bubble = getComputedStyle(document.querySelector(".turn.user .bubble"));
+        return {
+          jumpBg: jump.backgroundColor, jumpColor: jump.color, labelColor: label.color,
+          bubbleBg: bubble.backgroundColor, bubbleColor: bubble.color,
+          jumpLight: light(jump.backgroundColor), bubbleLight: light(bubble.backgroundColor),
+        };
+      });
+      const at = `${scheme}:`;
+      expect(colors.jumpColor === colors.bubbleColor, `${at} the jumper text is ${colors.jumpColor}, not ${colors.bubbleColor}`);
+      expect(colors.labelColor === colors.bubbleColor, `${at} the jumper label is ${colors.labelColor}, not ${colors.bubbleColor}`);
+      expect(colors.jumpBg !== colors.bubbleBg && colors.jumpLight > colors.bubbleLight, `${at} the jumper background is not a lighter tint: ${colors.jumpBg} vs ${colors.bubbleBg}`);
+      await close();
+    }
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2584,6 +2623,7 @@ async (page) => {
     await checkRefreshIndicator();
     await checkLaunchSelection();
     await checkFocusClear();
+    await checkJumpPalette();
     await Promise.all([
       checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),
