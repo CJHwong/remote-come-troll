@@ -835,6 +835,13 @@ function shellMessageHtml(message) {
   return `<article class="turn user shell" data-seq="${message.seq}"><div class="shell-command"><div class="shell-command-line"><span class="shell-prompt" aria-hidden="true">!</span><code>${escapeHtml(message.text || "")}</code></div>${output}</div></article>`;
 }
 
+function userMetaHtml(message, peeked = false, peekTs = "") {
+  const time = clock(peeked ? peekTs : message.ts);
+  const read = peeked ? `<span class="read">${escapeHtml(t("Peeked"))}</span>` : "";
+  if (!read && !time) return "";
+  return `<div class="user-meta">${read}${time ? `<time>${escapeHtml(time)}</time>` : ""}</div>`;
+}
+
 function userBubbleHtml(message) {
   if (message.kind === "shell") return shellMessageHtml(message);
   const key = `user-${ui.selectedId}-${message.seq}`;
@@ -850,9 +857,62 @@ function userBubbleHtml(message) {
     : "";
   const content = `${userImagesHtml(images)}${bubble}`;
   if (sender) return `<article class="turn user letter" data-seq="${message.seq}">${content}</article>`;
-  const time = clock(message.ts);
-  const meta = `<div class="user-meta"><span class="read">${escapeHtml(t("Peeked"))}</span>${time ? `<time>${escapeHtml(time)}</time>` : ""}</div>`;
+  const meta = userMetaHtml(message);
   return `<article class="turn user" data-seq="${message.seq}"><div class="user-line">${meta}<div class="user-content">${content}</div></div></article>`;
+}
+
+function isOwnChatUser(turn) {
+  return Boolean(turn?.user && !turn.user.from && turn.user.kind !== "shell");
+}
+
+function replyStartTs(turn) {
+  const item = (turn?.items || []).find((item) => item.message?.role === "assistant" && item.message.ts);
+  return item?.message.ts || turn?.time || "";
+}
+
+function replyLatestTs(turn) {
+  const items = turn?.items || [];
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const ts = items[index]?.message?.ts;
+    if (ts) return ts;
+  }
+  return turn?.time || "";
+}
+
+function lastPeeked(turns) {
+  let index = -1;
+  let time = "";
+  turns.forEach((turn, at) => {
+    if (!isOwnChatUser(turn)) return;
+    const ts = replyStartTs(turn);
+    if (ts) {
+      index = at;
+      time = ts;
+    }
+  });
+  return { index, time };
+}
+
+function syncPeekedMeta(turns) {
+  const peek = lastPeeked(turns);
+  const nodes = new Map();
+  for (const node of chatInner.querySelectorAll(".turn.user:not(.letter):not(.pending)")) {
+    nodes.set(node.dataset.seq, node);
+  }
+  turns.forEach((turn, index) => {
+    if (!isOwnChatUser(turn)) return;
+    const line = nodes.get(String(turn.user.seq))?.querySelector(".user-line");
+    if (!line) return;
+    const html = userMetaHtml(turn.user, index === peek.index, peek.time);
+    const current = line.querySelector(".user-meta");
+    if (!html) {
+      if (current) current.remove();
+    } else if (!current) {
+      line.insertAdjacentHTML("afterbegin", html);
+    } else if (current.outerHTML !== html) {
+      current.outerHTML = html;
+    }
+  });
 }
 
 function itemsHtml(messages) {
@@ -905,9 +965,9 @@ function renderTurn(turn, runtime) {
   const teammates = renderTeammates(turn.teammates || []);
   const body = itemsHtml((turn.items || []).map((item) => item.message));
   if (!body && !teammates) return user;
-  const responseTs = turn.items?.[0]?.message?.ts || turn.time || "";
+  const responseTs = replyStartTs(turn);
   const time = responseTs ? clock(responseTs) : "";
-  const duration = responseDuration(turn.user?.ts, responseTs);
+  const duration = responseDuration(turn.user?.ts, replyLatestTs(turn));
   const firstSeq = turn.items?.[0]?.message?.seq ?? "";
   const assistant = body ? assistantArticleHtml(runtime, firstSeq, time, body, duration) : "";
   return `${user}${teammates}${assistant}`;
@@ -973,7 +1033,11 @@ function turnMarker(index) {
 function waitingTurnHtml(entry) {
   const bubble = entry.shown ? `<div class="bubble">${escapeHtml(entry.shown)}</div>` : "";
   const edit = ["failed", "unsure"].includes(entry.state) ? `<button class="plain" type="button" data-edit>${escapeHtml(t("Edit"))}</button>` : "";
-  return `<article class="turn user pending ${entry.state}" data-seq="pending" data-id="${entry.id}">${userImagesHtml(entry.images)}${bubble}<p class="delivery" role="status">${escapeHtml(outbox.noteOf(entry))}${edit}</p></article>`;
+  const note = outbox.noteOf(entry);
+  const delivery = note ? `<p class="delivery" role="status">${escapeHtml(note)}${edit}</p>` : "";
+  const content = `${userImagesHtml(entry.images)}${bubble}`;
+  const meta = userMetaHtml(entry);
+  return `<article class="turn user pending ${entry.state}" data-seq="pending" data-id="${entry.id}"><div class="user-line">${meta}<div class="user-content">${content}</div></div>${delivery}</article>`;
 }
 
 const waitingTurnsHtml = () => outbox.waiting(selectionKey()).map(waitingTurnHtml).join("");
@@ -1027,6 +1091,7 @@ function replaceChatTail(startTurn, turns, runtime, openKeys, session, snapshot)
     .map((turn, offset) => turnMarker(startTurn + offset) + renderTurn(turn, runtime))
     .join("");
   chatInner.insertAdjacentHTML("beforeend", html + waitingTurnsHtml());
+  syncPeekedMeta(turns);
   highlightCodeBlocks();
   for (const details of chatInner.querySelectorAll("details[data-key]")) {
     if (openKeys.has(details.dataset.key)) details.open = true;
@@ -1082,13 +1147,15 @@ function appendItemsToBody(body, messages) {
   flush();
 }
 
-function appendChatItems(messages, runtime, turnCount, session, snapshot, userTs = "") {
+function appendChatItems(messages, runtime, turnCount, session, snapshot, turns = []) {
   if (messages.some((message) => message.role === "user" && message.kind !== "tool")) return false;
   if (messages.some((message) => /<teammate-message\b/i.test(String(message.text || "")))) return false;
   const marker = findTurnMarker(turnCount - 1);
   if (!marker) return false;
   const responseTs = messages.find((message) => message.role === "assistant" && message.ts)?.ts || "";
-  const duration = responseDuration(userTs, responseTs);
+  const latestTs = [...messages].reverse().find((message) => message.role === "assistant" && message.ts)?.ts || responseTs;
+  const userTs = turns[turns.length - 1]?.user?.ts || "";
+  const duration = responseDuration(userTs, latestTs);
   let assistant = null;
   for (let node = marker.nextSibling; node; node = node.nextSibling) {
     if (node.nodeType === 1 && node.classList.contains("assistant")) assistant = node;
@@ -1101,7 +1168,11 @@ function appendChatItems(messages, runtime, turnCount, session, snapshot, userTs
       const time = meta.querySelector("time");
       if (!time) meta.insertAdjacentHTML("beforeend", `<time>${escapeHtml(clock(responseTs))}</time>`);
       else if (!time.textContent) time.textContent = clock(responseTs);
-      if (duration && !meta.querySelector(".response-duration")) meta.insertAdjacentHTML("beforeend", durationPillHtml(duration));
+    }
+    if (meta && duration) {
+      const pill = meta.querySelector(".response-duration");
+      if (pill) pill.outerHTML = durationPillHtml(duration);
+      else meta.insertAdjacentHTML("beforeend", durationPillHtml(duration));
     }
     appendItemsToBody(body, messages);
   } else {
@@ -1112,6 +1183,7 @@ function appendChatItems(messages, runtime, turnCount, session, snapshot, userTs
     if (pending) pending.insertAdjacentHTML("beforebegin", html);
     else chatInner.insertAdjacentHTML("beforeend", html);
   }
+  syncPeekedMeta(turns);
   highlightCodeBlocks();
   finishChatUpdate(session, snapshot, turnCount);
   return true;
@@ -1124,6 +1196,7 @@ function appendNewTurns(startTurn, turns, runtime, session, snapshot) {
     .join("");
   removeWaitingTurns();
   chatInner.insertAdjacentHTML("beforeend", html + waitingTurnsHtml());
+  syncPeekedMeta(turns);
   highlightCodeBlocks();
   finishChatUpdate(session, snapshot, turns.length);
   return true;
@@ -1224,7 +1297,7 @@ function renderChat() {
     const first = fresh[0];
     const teammateFirst = !first.from && /<teammate-message\b/i.test(String(first.text || ""));
     const userFirst = first.role === "user" && first.kind !== "tool" && !teammateFirst;
-    if (!userFirst && !teammateFirst && appendChatItems(fresh, runtime, turns.length, session, snapshot, turns[turns.length - 1]?.user?.ts || "")) {
+    if (!userFirst && !teammateFirst && appendChatItems(fresh, runtime, turns.length, session, snapshot, turns)) {
       return;
     }
     if (
@@ -1245,6 +1318,7 @@ function renderChat() {
     html = `<div class="welcome"><h2>${escapeHtml(t("{host} is offline", { host: session.host }))}</h2><p>${escapeHtml(t("No messages are cached for this session. They’ll load when the machine reconnects."))}</p></div>`;
   }
   chatInner.innerHTML = html || `<div class="welcome"><h2>${escapeHtml(t("No messages yet"))}</h2><p>${escapeHtml(t("Write to the agent below. Its reply will appear here."))}</p></div>`;
+  syncPeekedMeta(turns);
   chatInner.querySelector(".welcome")?.prepend(face(hostOffline(session) ? "stuck" : "awake"));
   highlightCodeBlocks();
   syncMessageRail();

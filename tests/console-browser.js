@@ -320,7 +320,7 @@ async (page) => {
     await tab.locator("#title-field").press("Enter");
     await tab.locator("#composer").fill("a\tb");
     await tab.locator("#send").click();
-    await tab.locator(".turn.user.pending").getByText("Sent").waitFor();
+    await tab.locator(".turn.user.pending.sent").waitFor();
     expect(sent.join() === "/name New name,a\tb", `the wrong text was sent: ${sent}`);
     await server.say("a    b");
     const pending = tab.locator(".turn.user.pending");
@@ -330,7 +330,7 @@ async (page) => {
     await tab.locator("#attachments .attachment-image img").waitFor();
     await tab.locator("#composer").fill("What is it?");
     await tab.locator("#send").click();
-    await pending.getByText("Sent").waitFor();
+    await tab.locator(".turn.user.pending.sent").waitFor();
     await server.say("What is it?");
     await tab.waitForTimeout(200);
     expect(await pending.count(), "a sent picture leaves without its mark");
@@ -567,7 +567,9 @@ async (page) => {
       return tab.locator(".turn.user.pending").last();
     };
     const sent = await send("First message", 200, { ok: true });
-    expect((await sent.locator(".delivery").innerText()) === "Sent", "a sent message does not say so");
+    expect((await sent.getAttribute("class")).includes("sent"), "a sent message did not reach the sent state");
+    expect((await sent.locator(".delivery").count()) === 0, "a sent message still shows a Sent note");
+    expect((await sent.locator(".user-meta time").count()) === 1, "a pending message has no send time");
     const failed = await send("Second message", 409, { error: "The agent is busy." });
     expect((await failed.locator(".delivery").innerText()).startsWith("Not sent. The agent is busy."), "a failed message hides the reason");
     await failed.locator("[data-edit]").click();
@@ -1156,6 +1158,12 @@ async (page) => {
       window.lastSaid = seq;
       window.tell({ ...selected, messages: [{ seq, role: "user", ...shown }], toolUpdates: [], reset: false, nextSeq: seq });
     }, { text, kind });
+    server.append = (message) => tab.evaluate((shown) => {
+      const { selected } = window.lastState;
+      const seq = Math.max(selected.nextSeq, window.lastSaid || 0) + 1;
+      window.lastSaid = seq;
+      window.tell({ ...selected, messages: [{ seq, ...shown }], toolUpdates: [], reset: false, nextSeq: seq });
+    }, message);
     server.hold = (id, list) => {
       lists[id] = list;
       const held = list.map(({ task, receiverMode }) => ({ task, receiverMode }));
@@ -1212,7 +1220,7 @@ async (page) => {
     const send = async (text, part) => {
       await tab.locator("#composer").fill(text);
       await tab.locator("#send").click();
-      await pending(part).getByText("Sent", { exact: true }).waitFor();
+      await tab.locator(".turn.user.pending.sent").filter({ hasText: part }).waitFor();
     };
     await send("Look at\t\u202aC:\\report\u202c.txt", "report");
     await server.say("Look at C:\\report.csv");
@@ -2239,7 +2247,7 @@ async (page) => {
       expect((await row(tab, "asks").innerText()).includes("需要你"), "a waiting row did not use the Chinese state");
       await tab.locator(".turn.user:not(.pending) .user-meta .read").first().waitFor();
       expect((await tab.locator(".turn.user:not(.pending) .user-meta .read").first().innerText()) === "偷瞄過", "the read status is not translated");
-      expect((await tab.locator(".turn.assistant .response-duration").first().innerText()).includes("出洞"), "the response duration is not translated");
+      expect((await tab.locator(".turn.assistant .response-duration").first().innerText()).includes("出洞花了"), "the response duration is not translated");
       expect((await tab.locator(".brand-actions .settings-btn").getAttribute("title")) === "設定", "the settings button is not translated");
       await tab.locator(".brand-actions .settings-btn").click();
       await tab.locator("#settings-dialog[open]").waitFor();
@@ -2513,23 +2521,36 @@ async (page) => {
 
   async function checkMessageMeta() {
     const { tab, close } = await open(DESKTOP, false);
+    const server = await withAgents(tab);
     await choose(tab, "done-1");
-    const read = tab.locator(".turn.user:not(.pending) .user-meta .read").first();
-    await read.waitFor();
-    expect((await read.innerText()) === "Peeked", `the user read status is ${await read.innerText()}`);
-    const order = await tab.locator(".turn.user:not(.pending) .user-meta").first().evaluate((node) => ({
+    const clockOf = (iso) => tab.evaluate((stamp) => new Date(stamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), iso);
+    const users = tab.locator(".turn.user:not(.pending):not(.letter)");
+    const reads = tab.locator(".turn.user:not(.pending) .user-meta .read");
+    await reads.first().waitFor();
+    expect((await reads.count()) === 1, `Peeked shows on ${await reads.count()} messages`);
+    expect((await reads.first().innerText()) === "Peeked", `the user read status is ${await reads.first().innerText()}`);
+    expect((await users.count()) === 2, `the session shows ${await users.count()} user messages`);
+    expect((await users.first().locator(".user-meta .read").count()) === 0, "an earlier message shows Peeked");
+    expect((await users.first().locator(".user-meta time").innerText()) === (await clockOf("2099-01-01T10:00:00.000Z")), "the earlier message does not show its send time");
+    const lastMeta = users.last().locator(".user-meta");
+    const order = await lastMeta.evaluate((node) => ({
       first: node.children[0]?.className || "",
       readTop: node.querySelector(".read").getBoundingClientRect().top,
       timeTop: node.querySelector("time").getBoundingClientRect().top,
     }));
     expect(order.first === "read" && order.readTop < order.timeTop, `the read status is not above the time: ${JSON.stringify(order)}`);
-    expect((await tab.locator(".turn.user:not(.pending) .user-meta time").first().innerText()).length > 0, "the user message has no time");
-    const meta = tab.locator(".turn.assistant .response-meta").first();
-    await meta.waitFor();
-    expect((await meta.locator(".agent-name").innerText()) === "Claude", "the response meta does not name the agent");
-    expect((await meta.locator("time").innerText()).length > 0, "the response meta has no time");
-    const duration = await meta.locator(".response-duration").innerText();
-    expect(duration.includes("Out of the cave in"), `the response duration reads ${duration}`);
+    const replies = tab.locator(".turn.assistant .response-meta");
+    await replies.first().waitFor();
+    expect((await replies.count()) === 2, `the session shows ${await replies.count()} replies`);
+    expect((await replies.first().locator(".agent-name").innerText()) === "Claude", "the response meta does not name the agent");
+    expect((await lastMeta.locator("time").innerText()) === (await replies.last().locator("time").innerText()), "the peeked time is not the reply start time");
+    const firstDuration = await replies.first().locator(".response-duration").innerText();
+    expect(firstDuration.includes("Out of the cave in 5m"), `the first reply duration reads ${firstDuration}`);
+    const duration = (await replies.last().locator(".response-duration").innerText());
+    expect(duration.includes("Out of the cave in 4m"), `the last reply duration reads ${duration}`);
+    await server.append({ role: "assistant", kind: "text", text: "One more check.", ts: "2099-01-01T11:06:00.000Z" });
+    await until(tab, async () => (await replies.last().locator(".response-duration").innerText()).includes("Out of the cave in 6m"), "the response duration did not accumulate");
+    expect((await reads.count()) === 1 && (await lastMeta.locator("time").innerText()) === (await replies.last().locator("time").innerText()), "appending a reply moved the Peeked mark or its time");
     await close();
   }
 

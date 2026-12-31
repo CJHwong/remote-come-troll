@@ -8,7 +8,6 @@ const consumed = new Map();
 
 const NOTES = {
   sending: "Sending",
-  sent: "Sent",
   queued: "Queued",
   late: "Sent, but not in the conversation yet",
   unsure: "This may already be sent. Check the terminal before you send it again.",
@@ -17,12 +16,14 @@ const NOTES = {
 export const waiting = (key) => lists.get(key) || [];
 
 export function noteOf(message) {
-  return message.state === "failed" ? t("Not sent. {reason}", { reason: message.reason }) : t(NOTES[message.state]);
+  if (message.state === "failed") return t("Not sent. {reason}", { reason: message.reason });
+  const note = NOTES[message.state];
+  return note ? t(note) : "";
 }
 
 /** `message` holds the text, what the bubble shows, the images and the attached items. */
 export function post(key, message) {
-  const entry = { ...message, id: `out-${crypto.getRandomValues(new Uint32Array(1))[0]}`, state: "sending", reason: "" };
+  const entry = { ...message, id: `out-${crypto.getRandomValues(new Uint32Array(1))[0]}`, state: "sending", reason: "", ts: new Date().toISOString() };
   lists.set(key, [...waiting(key), entry]);
   return entry;
 }

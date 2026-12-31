@@ -161,7 +161,7 @@ Each row shows the agent's logo with its state on the corner. **?** in yellow me
 
 A blue dot marks an unread reply. Open the session to clear it. Press the dot to clear it and stay where you are. Focusing the message box also clears it. A permission prompt and a running task notice stay unread. The session the page opens by itself stays unread until you click it or focus the box. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel and the tmux sidebar.
 
-Your messages show a read status and time to the left of the bubble. Each agent reply starts with the agent, time and response duration above the reply.
+Your messages show their send time to the left of the bubble. Only the latest message the agent replied to shows Peeked above the time, and that time is when the reply started. Each agent reply starts with the agent, start time and response duration up to its latest item. A pending message shows its send time, and the page shows a delivery note only for sending, queued, late, unconfirmed or failed delivery.
 
 #### Answer a question
 
