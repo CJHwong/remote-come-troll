@@ -206,10 +206,12 @@ cookie; EventSource sends it on the same origin.
 
 The desktop owner and an enrolled phone can start a new session through `POST /api/sessions`.
 The agent token opens only `/api/a2a/`. The request names a machine, one of the three
-agents and an existing absolute folder. The server starts no arbitrary command. It starts the
-configured agent binary in a new detached tmux session. The agent then runs with the rights and
-the default profile of the account that owns the server. The optional first message is passed
-as the first user message; Codex requires one before it creates a session.
+agents or a configured starter, and an existing absolute folder. The server starts no arbitrary
+command. It starts the configured agent binary or starter in a new window of the busiest tmux
+session, or in a new detached tmux session when no tmux session holds an agent. The agent then
+runs with the rights and the default profile of the account that owns the server. The optional
+first message is passed as the first user message; Codex requires one before it creates a
+session.
 
 The web console sends `trust: true` when the person starts a session and shows that folder
 trust is on. Claude Code then accepts its folder prompt, and Codex starts with
@@ -220,9 +222,10 @@ owner trusts.
 
 A direct request to `POST /api/sessions` still defaults `trust` to false. If Claude Code shows
 its folder trust prompt or Codex shows its hook review prompt with that default, the server
-stops the new tmux session and returns `needs_trust`. A second request with `trust: true`
-records an explicit owner or phone choice. The audit log records each start, its role and
-device key, machine, agent, folder and trust value.
+stops the new window or tmux session and returns `needs_trust`. A second request with
+`trust: true` records an explicit owner or phone choice. The audit log records each start, its role and
+device key, machine, agent, starter name, session id, folder and trust value. It does not record
+session ends or why an agent stopped.
 
 An enrolled phone has the same start and trust rights as the owner. Pair only a device that the
 owner trusts.

@@ -1,8 +1,9 @@
-//! Start a new agent session in a new detached tmux session. The desktop owner and an
+//! Start a new agent session in a new window of the busiest tmux session, or in a new
+//! detached tmux session when no tmux session has an agent. The desktop owner and an
 //! enrolled phone may use it, and a folder that needs trust needs an explicit choice.
 use crate::{
     auth::Context,
-    config::Config,
+    config::{Config, StarterConfig},
     discovery::{Discovery, Session},
     error::ApiError,
     tmux_job,
@@ -18,6 +19,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, HashMap},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -39,6 +41,8 @@ struct Request {
     trust: bool,
     #[serde(default)]
     prompt: String,
+    #[serde(default)]
+    starter: String,
 }
 
 #[derive(Debug)]
@@ -49,10 +53,22 @@ struct Target {
     tmux: String,
     runtime: &'static str,
     binary: String,
+    /// A shell function loaded by an interactive shell. Empty for a binary.
+    function: String,
+    shell: String,
+    args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CreatedKind {
+    Session,
+    Window,
 }
 
 struct Created {
-    session_id: String,
+    kind: CreatedKind,
+    id: String,
+    window_id: String,
     pane_id: String,
 }
 
@@ -79,15 +95,25 @@ fn command_word(binary: &str) -> String {
 /// The command that tmux runs inside the new pane. The path is the only user-owned
 /// word, and `quote` keeps it one word. The optional Codex flag applies only to this
 /// invocation; it does not save hook trust in the profile.
-fn launch_command(runtime: &str, binary: &str, trust: bool, prompt: &str) -> String {
+fn launch_command(target: &Target, trust: bool, prompt: &str) -> String {
     let mut words = vec![
         "env".to_owned(),
         "PATH=\"$PATH:$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin\""
             .into(),
         "LANG=\"${LANG:-en_US.UTF-8}\"".into(),
-        command_word(binary),
     ];
-    if runtime == rc_troll_agents::CODEX.runtime() && trust {
+    if target.function.is_empty() {
+        words.push(command_word(&target.binary));
+    } else {
+        words.push(command_word(&target.shell));
+        words.push("-ic".into());
+        words.push(quote(&format!("{} \"$@\"", target.function)));
+        words.push(quote("rc-troll-start"));
+    }
+    for arg in &target.args {
+        words.push(quote(arg));
+    }
+    if target.runtime == rc_troll_agents::CODEX.runtime() && trust {
         words.push("--dangerously-bypass-hook-trust".into());
     }
     if !prompt.is_empty() {
@@ -119,24 +145,44 @@ fn trust_prompt(runtime: &str, screen: &str) -> Option<Prompt> {
     }
 }
 
-fn target(config: &Config, host_name: &str, runtime: &str) -> Result<Target, ApiError> {
+fn target(
+    config: &Config,
+    host_name: &str,
+    runtime: &str,
+    starter: Option<&StarterConfig>,
+) -> Result<Target, ApiError> {
+    let agent = rc_troll_agents::find(runtime)
+        .expect("caller checked the runtime")
+        .runtime();
+    let (function, shell, args) = match starter {
+        Some(starter) => (
+            starter.function.clone(),
+            starter.shell.clone(),
+            starter.args.clone(),
+        ),
+        None => (String::new(), String::new(), Vec::new()),
+    };
     if host_name == "Local" {
-        let binary = match runtime {
-            "claude" => config.agents.claude_bin.trim(),
-            _ => runtime,
+        let binary = match starter {
+            Some(starter) if !starter.command.is_empty() => starter.command.clone(),
+            _ => match runtime {
+                "claude" => config.agents.claude_bin.trim().into(),
+                _ => runtime.into(),
+            },
         };
         return Ok(Target {
             host_name: "Local".into(),
             host: Host::local(),
             tmux: "tmux".into(),
-            runtime: rc_troll_agents::find(runtime)
-                .expect("caller checked the runtime")
-                .runtime(),
+            runtime: agent,
             binary: if binary.is_empty() {
                 runtime.into()
             } else {
-                binary.into()
+                binary
             },
+            function,
+            shell,
+            args,
         });
     }
     let remote = config
@@ -144,10 +190,13 @@ fn target(config: &Config, host_name: &str, runtime: &str) -> Result<Target, Api
         .iter()
         .find(|remote| remote.name == host_name)
         .ok_or_else(|| invalid("host", format!("Unknown machine: {host_name}.")))?;
-    let binary = match runtime {
-        "claude" => remote.claude_bin.trim(),
-        "codex" => remote.codex_bin.trim(),
-        _ => "pi",
+    let binary = match starter {
+        Some(starter) if !starter.command.is_empty() => starter.command.clone(),
+        _ => match runtime {
+            "claude" => remote.claude_bin.trim().into(),
+            "codex" => remote.codex_bin.trim().into(),
+            _ => "pi".into(),
+        },
     };
     Ok(Target {
         host_name: remote.name.clone(),
@@ -157,14 +206,15 @@ fn target(config: &Config, host_name: &str, runtime: &str) -> Result<Target, Api
         } else {
             remote.tmux_bin.clone()
         },
-        runtime: rc_troll_agents::find(runtime)
-            .expect("caller checked the runtime")
-            .runtime(),
+        runtime: agent,
         binary: if binary.is_empty() {
             runtime.into()
         } else {
-            binary.into()
+            binary
         },
+        function,
+        shell,
+        args,
     })
 }
 
@@ -232,13 +282,96 @@ fn valid_target(value: &str, prefix: char) -> bool {
     !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-async fn create(
+fn parse_created(created: &str, kind: CreatedKind) -> Result<Created, ApiError> {
+    let created = created.trim_end_matches(['\n', '\r']);
+    let fields: Vec<&str> = created.split('\t').collect();
+    let (id, window_id, pane_id) = match (kind, fields.as_slice()) {
+        (CreatedKind::Session, [session, window, pane]) => (*session, *window, *pane),
+        (CreatedKind::Window, [window, pane]) => (*window, *window, *pane),
+        _ => {
+            return Err(ApiError::new(
+                502,
+                "tmux",
+                "tmux returned an unexpected session identity.",
+            ));
+        }
+    };
+    let prefix = match kind {
+        CreatedKind::Session => '$',
+        CreatedKind::Window => '@',
+    };
+    if !valid_target(id, prefix) || !valid_target(window_id, '@') || !valid_target(pane_id, '%') {
+        return Err(ApiError::new(
+            502,
+            "tmux",
+            "tmux returned an unexpected session identity.",
+        ));
+    }
+    Ok(Created {
+        kind,
+        id: id.into(),
+        window_id: window_id.into(),
+        pane_id: pane_id.into(),
+    })
+}
+
+/// Start with a placeholder so the server can set `remain-on-exit` before
+/// the wrapper runs. A failed start then keeps its output for the error.
+const PLACEHOLDER: &str = "sleep 30";
+
+async fn prepare_pane(
+    target: &Target,
+    created: &Created,
+    cwd: &str,
+    command: &str,
+) -> Result<(), ApiError> {
+    let kept = tmux_run(
+        &target.host,
+        &target.tmux,
+        &[
+            "set-option",
+            "-w",
+            "-t",
+            &created.window_id,
+            "remain-on-exit",
+            "on",
+        ],
+        TMUX_TIMEOUT,
+    )
+    .await;
+    if let Err(error) = kept {
+        return Err(ApiError::new(
+            502,
+            "tmux",
+            format!("Could not prepare the tmux pane: {error}"),
+        ));
+    }
+    tmux_run(
+        &target.host,
+        &target.tmux,
+        &[
+            "respawn-pane",
+            "-k",
+            "-t",
+            &created.pane_id,
+            "-c",
+            cwd,
+            command,
+        ],
+        TMUX_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| ApiError::new(502, "tmux", format!("Could not start the agent: {error}")))
+}
+
+async fn create_session(
     target: &Target,
     session_name: &str,
     cwd: &str,
     command: &str,
 ) -> Result<Created, ApiError> {
-    let format = "#{session_id}\t#{pane_id}";
+    let format = "#{session_id}\t#{window_id}\t#{pane_id}";
     let args = [
         "new-session",
         "-d",
@@ -255,7 +388,7 @@ async fn create(
         PANE_WIDTH,
         "-y",
         PANE_HEIGHT,
-        command,
+        PLACEHOLDER,
     ];
     let created = if tmux_job::applies(&target.host, &target.tmux).await {
         tmux_job::run(&target.tmux, &args, TMUX_TIMEOUT).await
@@ -264,32 +397,210 @@ async fn create(
     };
     let created = created
         .map_err(|error| ApiError::new(502, "tmux", format!("Could not start tmux: {error}")))?;
-    let created = created.trim_end_matches(['\n', '\r']);
-    let Some((session_id, pane_id)) = created.split_once('\t') else {
-        return Err(ApiError::new(
-            502,
-            "tmux",
-            "tmux returned an unexpected session identity.",
-        ));
-    };
-    if !valid_target(session_id, '$') || !valid_target(pane_id, '%') {
-        return Err(ApiError::new(
-            502,
-            "tmux",
-            "tmux returned an unexpected session identity.",
-        ));
+    let created = parse_created(&created, CreatedKind::Session)?;
+    if let Err(error) = prepare_pane(target, &created, cwd, command).await {
+        kill(target, &created).await;
+        return Err(error);
     }
-    Ok(Created {
-        session_id: session_id.into(),
-        pane_id: pane_id.into(),
-    })
+    Ok(created)
 }
 
-async fn kill(target: &Target, session_id: &str) {
+async fn create_window(
+    target: &Target,
+    session_name: &str,
+    cwd: &str,
+    command: &str,
+) -> Result<Created, ApiError> {
+    let format = "#{window_id}\t#{pane_id}";
+    let destination = format!("{session_name}:");
+    let args = [
+        "new-window",
+        "-d",
+        "-P",
+        "-F",
+        format,
+        "-t",
+        &destination,
+        "-n",
+        target.runtime,
+        "-c",
+        cwd,
+        PLACEHOLDER,
+    ];
+    let created = tmux_run(&target.host, &target.tmux, &args, TMUX_TIMEOUT)
+        .await
+        .map_err(|error| ApiError::new(502, "tmux", format!("Could not start tmux: {error}")))?;
+    let created = parse_created(&created, CreatedKind::Window)?;
+    if let Err(error) = prepare_pane(target, &created, cwd, command).await {
+        kill(target, &created).await;
+        return Err(error);
+    }
+    Ok(created)
+}
+
+/// The session with the most agent panes. A tie goes to the session with more
+/// panes, then to the first name in order. A pane that is not in tmux is ignored.
+fn busiest_session(pane_ids: &[String], panes: &str) -> Option<String> {
+    let by_pane: HashMap<&str, &str> = panes
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for session in by_pane.values() {
+        counts.entry(session).or_default().1 += 1;
+    }
+    for pane_id in pane_ids {
+        if let Some(session) = by_pane.get(pane_id.as_str()) {
+            counts.entry(session).or_default().0 += 1;
+        }
+    }
+    let mut ranked: Vec<_> = counts
+        .into_iter()
+        .filter(|(_, (agents, _))| *agents > 0)
+        .collect();
+    ranked.sort_by(
+        |(a_name, (a_agents, a_panes)), (b_name, (b_agents, b_panes))| {
+            b_agents
+                .cmp(a_agents)
+                .then_with(|| b_panes.cmp(a_panes))
+                .then_with(|| a_name.cmp(b_name))
+        },
+    );
+    ranked.into_iter().next().map(|(name, _)| name.to_owned())
+}
+
+async fn busiest_tmux_session(discovery: &Discovery, target: &Target) -> Option<String> {
+    let rows = discovery.host_view(&target.host_name).await;
+    let pane_ids: Vec<String> = rows
+        .into_iter()
+        .filter(|row| row.host == target.host_name)
+        .map(|row| row.pane_id)
+        .collect();
+    if pane_ids.is_empty() {
+        return None;
+    }
+    let panes = tmux_run(
+        &target.host,
+        &target.tmux,
+        &["list-panes", "-a", "-F", "#{pane_id}\t#{session_name}"],
+        TMUX_TIMEOUT,
+    )
+    .await
+    .ok()?;
+    busiest_session(&pane_ids, &panes)
+}
+
+async fn session_gone(target: &Target, session_name: &str) -> bool {
+    tmux_run(
+        &target.host,
+        &target.tmux,
+        &["has-session", "-t", session_name],
+        TMUX_TIMEOUT,
+    )
+    .await
+    .is_err()
+}
+
+async fn pane_dead(target: &Target, created: &Created) -> bool {
+    match tmux_run(
+        &target.host,
+        &target.tmux,
+        &[
+            "display-message",
+            "-p",
+            "-t",
+            &created.pane_id,
+            "#{pane_dead}",
+        ],
+        TMUX_TIMEOUT,
+    )
+    .await
+    {
+        Ok(dead) => dead.trim() != "0",
+        Err(_) => true,
+    }
+}
+
+/// The last lines of the pane. The placeholder and failed wrappers stay in
+/// the pane because `prepare_pane` sets `remain-on-exit`.
+fn output_excerpt(screen: &str) -> String {
+    let lines: Vec<&str> = screen
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty() && !line.starts_with("Pane is dead ("))
+        .collect();
+    let tail = &lines[lines.len().saturating_sub(12)..];
+    let mut text = tail.join("\n");
+    let length = text.chars().count();
+    if length > 2000 {
+        text = text.chars().skip(length - 2000).collect();
+    }
+    text
+}
+
+async fn pane_output(target: &Target, created: &Created) -> String {
+    let screen = tmux_run(
+        &target.host,
+        &target.tmux,
+        &[
+            "capture-pane",
+            "-p",
+            "-J",
+            "-S",
+            "-100",
+            "-t",
+            &created.pane_id,
+        ],
+        TMUX_TIMEOUT,
+    )
+    .await
+    .unwrap_or_default();
+    output_excerpt(&screen)
+}
+
+async fn release_remain(target: &Target, created: &Created) {
     let _ = tmux_run(
         &target.host,
         &target.tmux,
-        &["kill-session", "-t", session_id],
+        &[
+            "set-option",
+            "-w",
+            "-t",
+            &created.window_id,
+            "remain-on-exit",
+            "off",
+        ],
+        TMUX_TIMEOUT,
+    )
+    .await;
+}
+
+async fn start_failed(target: &Target, created: &Created) -> ApiError {
+    let error = ApiError::new(
+        502,
+        "agent_start",
+        format!(
+            "The {} agent exited before it started a session. Check that it is installed, its credentials are valid and its plugin is enabled.",
+            target.runtime
+        ),
+    );
+    let output = pane_output(target, created).await;
+    if output.is_empty() {
+        error
+    } else {
+        error.with_detail(output)
+    }
+}
+
+async fn kill(target: &Target, created: &Created) {
+    let command = match created.kind {
+        CreatedKind::Session => "kill-session",
+        CreatedKind::Window => "kill-window",
+    };
+    let _ = tmux_run(
+        &target.host,
+        &target.tmux,
+        &[command, "-t", &created.id],
         10,
     )
     .await;
@@ -317,7 +628,10 @@ async fn wait(
             .pane_now(&target.host_name, &created.pane_id)
             .await
         {
-            Ok(Some(row)) if row.runtime == target.runtime => return Ok(row),
+            Ok(Some(row)) if row.runtime == target.runtime => {
+                release_remain(target, created).await;
+                return Ok(row);
+            }
             Ok(Some(_)) | Ok(None) => {}
             Err(error) => {
                 return Err(ApiError::new(
@@ -328,23 +642,8 @@ async fn wait(
                 .with_detail(error));
             }
         }
-        if tmux_run(
-            &target.host,
-            &target.tmux,
-            &["has-session", "-t", &created.session_id],
-            TMUX_TIMEOUT,
-        )
-        .await
-        .is_err()
-        {
-            return Err(ApiError::new(
-                502,
-                "agent_start",
-                format!(
-                    "The {} agent exited before it started a session. Check that it is installed and its plugin is enabled.",
-                    target.runtime
-                ),
-            ));
+        if pane_dead(target, created).await {
+            return Err(start_failed(target, created).await);
         }
         let screen = tmux_run(
             &target.host,
@@ -392,11 +691,17 @@ async fn wait(
             }
         }
         if Instant::now() >= deadline {
-            return Err(ApiError::new(
+            let error = ApiError::new(
                 504,
                 "timeout",
-                "The session did not appear in time. Check the agent and its hooks.",
-            ));
+                "The session did not appear in time. Check the agent, its credentials and its hooks.",
+            );
+            let output = pane_output(target, created).await;
+            return Err(if output.is_empty() {
+                error
+            } else {
+                error.with_detail(output)
+            });
         }
         sleep(POLL).await;
     }
@@ -410,9 +715,28 @@ async fn run(app: &Arc<App>, context: Context, body: &[u8]) -> Result<Value, Api
             "The request body must name the host, agent and folder.",
         )
     })?;
-    let runtime = request.runtime.trim();
+    let runtime_state = app.runtime.borrow().clone();
+    let starter_name = request.starter.trim();
+    let starter = if starter_name.is_empty() {
+        None
+    } else {
+        Some(
+            runtime_state
+                .config
+                .starter
+                .iter()
+                .find(|starter| starter.name == starter_name)
+                .ok_or_else(|| invalid("starter", format!("Unknown starter: {starter_name}.")))?,
+        )
+    };
+    let runtime = starter
+        .map(|starter| starter.runtime.as_str())
+        .unwrap_or_else(|| request.runtime.trim());
     let Some(agent) = rc_troll_agents::find(runtime) else {
-        return Err(invalid("runtime", "The agent must be claude, codex or pi."));
+        return Err(invalid(
+            "runtime",
+            "The agent must be claude, codex or pi, or a configured starter.",
+        ));
     };
     let runtime = agent.runtime();
     let host_name = request.host.trim();
@@ -422,7 +746,6 @@ async fn run(app: &Arc<App>, context: Context, body: &[u8]) -> Result<Value, Api
             "The machine must be Local or a configured remote.",
         ));
     }
-    let runtime_state = app.runtime.borrow().clone();
     let prompt = request.prompt.trim();
     if prompt.contains('\0') {
         return Err(invalid(
@@ -437,7 +760,7 @@ async fn run(app: &Arc<App>, context: Context, body: &[u8]) -> Result<Value, Api
             "The first message is too large.",
         ));
     }
-    let target = target(&runtime_state.config, host_name, runtime)?;
+    let target = target(&runtime_state.config, host_name, runtime, starter)?;
     let cwd = resolve_cwd(&target.host, &target.host_name, request.cwd.trim()).await?;
     let trust = request.trust;
     if runtime == rc_troll_agents::CODEX.runtime() && prompt.is_empty() {
@@ -446,21 +769,34 @@ async fn run(app: &Arc<App>, context: Context, body: &[u8]) -> Result<Value, Api
             "Codex needs a first message to create a session.",
         ));
     }
-    let command = launch_command(runtime, &target.binary, trust, prompt);
-    let session_name = format!("rc-troll-{runtime}-{:08x}", rand::random::<u32>());
-    let created = create(&target, &session_name, &cwd, &command).await?;
+    let command = launch_command(&target, trust, prompt);
+    let created =
+        if let Some(session) = busiest_tmux_session(&runtime_state.discovery, &target).await {
+            match create_window(&target, &session, &cwd, &command).await {
+                Ok(created) => created,
+                Err(error) if session_gone(&target, &session).await => {
+                    let name = format!("rc-troll-{runtime}-{:08x}", rand::random::<u32>());
+                    create_session(&target, &name, &cwd, &command).await?
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            let name = format!("rc-troll-{runtime}-{:08x}", rand::random::<u32>());
+            create_session(&target, &name, &cwd, &command).await?
+        };
     let outcome = wait(&runtime_state.discovery, &target, &created, trust).await;
     match outcome {
         Ok(row) => {
+            let starter_name = starter.map_or("", |starter| starter.name.as_str());
             let detail = format!(
-                "host={} runtime={} cwd={} trust={}",
-                target.host_name, runtime, cwd, trust
+                "host={} runtime={} starter={starter_name} session={} cwd={} trust={trust}",
+                target.host_name, runtime, row.session_id, cwd
             );
             app.trust.record(context, "session.start", "allow", &detail);
             Ok(json!({"session": row.public()}))
         }
         Err(error) => {
-            kill(&target, &created.session_id).await;
+            kill(&target, &created).await;
             Err(error)
         }
     }
@@ -555,29 +891,66 @@ mod tests {
         assert_eq!((status, answer["code"].as_str()), (400, Some("cwd")));
     }
 
+    fn target_for(runtime: &'static str, binary: &str) -> Target {
+        Target {
+            host_name: "Local".into(),
+            host: Host::local(),
+            tmux: "tmux".into(),
+            runtime,
+            binary: binary.into(),
+            function: String::new(),
+            shell: String::new(),
+            args: Vec::new(),
+        }
+    }
+
     #[test]
     fn the_command_quotes_the_binary_and_adds_only_the_codex_flag() {
-        let plain = launch_command("claude", "/opt/My Tools/claude", false, "");
+        let plain = launch_command(&target_for("claude", "/opt/My Tools/claude"), false, "");
         assert!(plain.contains("'/opt/My Tools/claude'"), "{plain}");
         assert!(!plain.contains("bypass"), "{plain}");
-        let with_trust = launch_command("codex", "codex", true, "");
+        let with_trust = launch_command(&target_for("codex", "codex"), true, "");
         assert!(
             with_trust.ends_with("--dangerously-bypass-hook-trust"),
             "{with_trust}"
         );
-        assert!(!launch_command("codex", "codex", false, "").contains("bypass"));
-        assert!(!launch_command("pi", "pi", true, "").contains("bypass"));
-        assert!(launch_command("claude", "~/bin/claude", false, "").starts_with("env "));
+        assert!(!launch_command(&target_for("codex", "codex"), false, "").contains("bypass"));
+        assert!(!launch_command(&target_for("pi", "pi"), true, "").contains("bypass"));
         assert!(
-            launch_command("claude", "~/bin/claude", false, "").contains("\"$HOME\"/'bin/claude'")
+            launch_command(&target_for("claude", "~/bin/claude"), false, "").starts_with("env ")
         );
-        let asked = launch_command("codex", "codex", true, "Fix the tests, then stop");
+        assert!(
+            launch_command(&target_for("claude", "~/bin/claude"), false, "")
+                .contains("\"$HOME\"/'bin/claude'")
+        );
+        let asked = launch_command(
+            &target_for("codex", "codex"),
+            true,
+            "Fix the tests, then stop",
+        );
         assert!(
             asked.ends_with("--dangerously-bypass-hook-trust -- 'Fix the tests, then stop'"),
             "{asked}"
         );
-        let dash = launch_command("claude", "claude", false, "-look");
+        let dash = launch_command(&target_for("claude", "claude"), false, "-look");
         assert!(dash.ends_with("-- '-look'"), "{dash}");
+    }
+
+    #[test]
+    fn a_starter_passes_its_args_before_the_runtime_flags_and_quotes_a_function() {
+        let mut target = target_for("codex", "codex-avery");
+        target.function = "codex-avery".into();
+        target.shell = "zsh".into();
+        target.args = vec!["--yes".into(), "two words".into()];
+        let command = launch_command(&target, true, "Fix the tests");
+        assert!(
+            command.contains("'zsh' -ic 'codex-avery \"$@\"' 'rc-troll-start' '--yes' 'two words'"),
+            "{command}"
+        );
+        assert!(
+            command.ends_with("--dangerously-bypass-hook-trust -- 'Fix the tests'"),
+            "{command}"
+        );
     }
 
     #[test]
@@ -607,12 +980,12 @@ mod tests {
             tmux_bin: "/remote/tmux".into(),
             ..Default::default()
         });
-        let local = target(&config, "Local", "claude").unwrap();
+        let local = target(&config, "Local", "claude", None).unwrap();
         assert_eq!(
             (local.host_name.as_str(), local.binary.as_str()),
             ("Local", "/opt/claude")
         );
-        let remote = target(&config, "office", "codex").unwrap();
+        let remote = target(&config, "office", "codex", None).unwrap();
         assert_eq!(
             (
                 remote.host_name.as_str(),
@@ -621,9 +994,9 @@ mod tests {
             ),
             ("office", "/remote/codex", "/remote/tmux")
         );
-        assert_eq!(target(&config, "office", "pi").unwrap().binary, "pi");
+        assert_eq!(target(&config, "office", "pi", None).unwrap().binary, "pi");
         assert_eq!(
-            target(&config, "nowhere", "claude").unwrap_err().code,
+            target(&config, "nowhere", "claude", None).unwrap_err().code,
             "host"
         );
     }
@@ -650,6 +1023,22 @@ mod tests {
                 .code,
             "cwd"
         );
+    }
+
+    #[test]
+    fn the_busiest_session_gets_the_new_window_and_ties_are_stable() {
+        let panes = "%1\twork\n%2\twork\n%3\tother\n%4\twork\n%5\tother\n";
+        assert_eq!(
+            busiest_session(&["%2".into(), "%4".into(), "%3".into()], panes).as_deref(),
+            Some("work")
+        );
+        let tied = "%1\tbeta\n%2\talpha\n";
+        assert_eq!(
+            busiest_session(&["%1".into(), "%2".into()], tied).as_deref(),
+            Some("alpha")
+        );
+        assert_eq!(busiest_session(&[], panes), None);
+        assert_eq!(busiest_session(&["%99".into()], panes), None);
     }
 
     #[test]

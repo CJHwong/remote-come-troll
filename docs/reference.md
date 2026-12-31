@@ -214,8 +214,9 @@ that already runs keeps its energy group until it stops. `rc-troll serve` starts
 must be an existing absolute folder on that machine. `prompt` is optional for Claude Code and
 Pi, and required for Codex. It is passed as the first message. `trust` is optional and defaults
 to false. The web console sends `trust: true` and warns that folder trust is on. The server
-starts the agent in a new detached tmux session with the default profile. It returns the
-session after its first hook event:
+starts the agent in a new window of the tmux session that holds the most agent sessions on that
+machine. If no tmux session holds an agent, it starts a new detached tmux session. It returns
+the session after its first hook event:
 
 ```json
 {"session": {"id": "…", "host": "Local", "runtime": "claude", "cwd": "/absolute/path", "paneId": "%3"}}
@@ -223,8 +224,48 @@ session after its first hook event:
 
 A folder or hook review that needs trust returns 409 `needs_trust`. Repeat the request with
 `trust: true` after the owner confirms. Other errors are 400 `invalid_request`, `host`, `runtime`,
-`cwd` or `prompt`, 409 `trust_failed`, 502 `tmux`, `host` or `agent_start`, and 504 `timeout`.
-If the start fails, the server ends its new tmux session.
+`starter`, `cwd` or `prompt`, 409 `trust_failed`, 502 `tmux`, `host` or `agent_start`, and 504
+`timeout`.
+If the start fails, the server closes its new window, or ends its new tmux session.
+
+Named start commands can be added to the configuration. The New Session dialog shows each
+starter after the three built-in agents.
+
+```toml
+[[starter]]
+name = "claude-ollama"
+runtime = "claude"
+command = "claude-ollama"
+
+[[starter]]
+name = "codex-avery"
+label = "Codex (Avery)"
+runtime = "codex"
+function = "codex-avery"
+args = ["--yes"]
+
+[[starter]]
+name = "claude-avery"
+label = "Claude Code (Avery)"
+runtime = "claude"
+function = "claude-avery"
+args = ["--yes"]
+```
+
+`label` is the text in the New Session dialog; empty uses `name`. `runtime` is `claude`, `codex`
+or `pi` and selects the rules, hooks and transcript reader. Set exactly one of `command` or
+`function`. `command` is an executable on PATH, including
+`~/.local/bin`. `function` is a shell function name. The server runs it through the interactive
+shell `shell` (default `zsh`) so the function from `~/.zshrc` is available. `args` go before
+the runtime flags and the first message. The request names a starter in `starter`; the server
+refuses a command that is not in the configuration with 400 `starter`. An invalid starter stops
+configuration load.
+
+If the command exits before the agent starts, the server returns 502 `agent_start` and puts the
+last pane lines in `detail`. The New Session dialog shows that text. A wrapper that waits for
+input keeps the pane open until the start timeout. Give `--yes` in `args` to stop the profile
+check from asking when a credential is close to expiry. It still refuses an expired or missing
+credential with its message.
 
 The **Browse** button uses a folder list for the desktop owner and enrolled phones. The agent
 token gets 401.

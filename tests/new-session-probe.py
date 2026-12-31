@@ -160,10 +160,32 @@ def check(binary):
         script = bin_dir / name
         script.write_text(f"#!{sys.executable}\n{AGENTS}")
         script.chmod(0o755)
+    wrapper = bin_dir / "claude-extra"
+    wrapper.write_text('#!/bin/sh\nexec "$(dirname "$0")/claude" "$@"\n')
+    wrapper.chmod(0o755)
+    failing = bin_dir / "claude-expired"
+    failing.write_text(
+        "#!/bin/sh\nprintf 'claude-expired: credential expired\\n' >&2\nexit 11\n"
+    )
+    failing.chmod(0o755)
+    has_zsh = shutil.which("zsh") is not None
+    starters = [
+        '[[starter]]\nname="claude-extra"\nruntime="claude"\ncommand="claude-extra"\n',
+        '[[starter]]\nname="claude-expired"\nruntime="claude"\ncommand="claude-expired"\n',
+    ]
+    if has_zsh:
+        (home / ".zshrc").write_text(
+            f'wrapped-claude() {{ exec {bin_dir / "claude"} "$@"; }}\n'
+        )
+        starters.append(
+            '[[starter]]\nname="claude-fn"\nruntime="claude"\nfunction="wrapped-claude"\n'
+            'args=["--yes"]\n'
+        )
     port = free_port()
     config = root / "config.toml"
     config.write_text(
         f'version=1\n[server]\nport={port}\n[agents]\nstate_dir="{state}"\n'
+        + "".join(starters)
     )
     device_token = "d" * 64
     trust = state / "trust.json"
@@ -319,13 +341,18 @@ def check(binary):
         codex = answer["session"]
         assert (codex["runtime"], codex["host"]) == ("codex", "Local"), codex
         assert codex["cwd"] == str(project.resolve()), codex
+        assert len(tmux_sessions(env)) == 1, tmux_sessions(env)
         if sys.platform == "darwin":
             check_own_group(env, server.pid)
+        assert len(tmux_windows(env)) == 1, tmux_windows(env)
 
         status, answer = call(
             {"host": "Local", "runtime": "claude", "cwd": str(project)}
         )
         assert (status, answer.get("code")) == (409, "needs_trust"), (status, answer)
+        # A failed start closes only its new window, never the tmux session of the others.
+        assert len(tmux_sessions(env)) == 1, tmux_sessions(env)
+        assert len(tmux_windows(env)) == 1, tmux_windows(env)
 
         status, answer = call(
             {
@@ -338,6 +365,11 @@ def check(binary):
         assert status == 200, (status, answer)
         claude = answer["session"]
         assert (claude["runtime"], claude["host"]) == ("claude", "Local"), claude
+        # The second start joins the tmux session that holds the first agent.
+        assert len(tmux_sessions(env)) == 1, tmux_sessions(env)
+        windows = tmux_windows(env)
+        assert len(windows) == 2, windows
+        assert len({session for session, _ in windows}) == 1, windows
 
         status, answer = call(
             {"host": "Local", "runtime": "pi", "cwd": str(project)},
@@ -346,14 +378,89 @@ def check(binary):
         assert status == 200, (status, answer)
         pi = answer["session"]
         assert (pi["runtime"], pi["host"]) == ("pi", "Local"), pi
+        assert len(tmux_sessions(env)) == 1, tmux_sessions(env)
+        windows = tmux_windows(env)
+        assert len(windows) == 3, windows
+        assert len({session for session, _ in windows}) == 1, windows
 
         rows = state_now()
         listed = {(row["host"], row["id"]) for row in rows["sessions"]}
         for session in (codex, claude, pi):
             assert ("Local", session["id"]) in listed, (session, listed)
         assert "Local" in rows["hosts"], rows["hosts"]
+        expected = [
+            {"name": "claude-extra", "label": "", "runtime": "claude"},
+            {"name": "claude-expired", "label": "", "runtime": "claude"},
+        ]
+        if has_zsh:
+            expected.append({"name": "claude-fn", "label": "", "runtime": "claude"})
+        assert rows["starters"] == expected, rows
+
+        status, answer = call(
+            {
+                "host": "Local",
+                "runtime": "claude",
+                "starter": "missing",
+                "cwd": str(project),
+                "trust": True,
+            }
+        )
+        assert (status, answer.get("code")) == (400, "starter"), (status, answer)
+
+        status, answer = call(
+            {
+                "host": "Local",
+                "runtime": "claude",
+                "starter": "claude-extra",
+                "cwd": str(project),
+                "trust": True,
+            }
+        )
+        assert status == 200, (status, answer)
+        extra = answer["session"]
+        assert (extra["runtime"], extra["host"]) == ("claude", "Local"), extra
+        audit = (state / "logs/audit.log").read_text()
+        assert "session.start" in audit and "starter=claude-extra" in audit, audit
+        assert f"session={extra['id']}" in audit, audit
+        windows = tmux_windows(env)
+        assert len(windows) == 4, windows
+        assert len({session for session, _ in windows}) == 1, windows
+        if has_zsh:
+            status, answer = call(
+                {
+                    "host": "Local",
+                    "runtime": "claude",
+                    "starter": "claude-fn",
+                    "cwd": str(project),
+                    "trust": True,
+                }
+            )
+            assert status == 200, (status, answer)
+            extra = answer["session"]
+            assert (extra["runtime"], extra["host"]) == ("claude", "Local"), extra
+            windows = tmux_windows(env)
+            assert len(windows) == 5, windows
+            assert len({session for session, _ in windows}) == 1, windows
+            before_fail = windows
+        else:
+            before_fail = tmux_windows(env)
+
+        status, answer = call(
+            {
+                "host": "Local",
+                "runtime": "claude",
+                "starter": "claude-expired",
+                "cwd": str(project),
+                "trust": True,
+            }
+        )
+        assert (status, answer.get("code")) == (502, "agent_start"), (status, answer)
+        assert "credential expired" in answer.get("detail", ""), answer
+        assert tmux_windows(env) == before_fail, tmux_windows(env)
         print("ok     enrolled phone lists folders and starts Pi")
         print("ok     new session starts Claude, Codex and Pi with explicit trust")
+        print("ok     a configured starter runs its wrapper in the same tmux session")
+        print("ok     a refused starter returns its output and leaves no window")
     finally:
         server.terminate()
         try:
@@ -382,6 +489,18 @@ def tmux_sessions(env):
     if result.returncode != 0:
         return []
     return [line for line in result.stdout.splitlines() if "rc-troll-" in line]
+
+
+def tmux_windows(env):
+    result = subprocess.run(
+        ["tmux", "list-windows", "-a", "-F", "#{session_name}\t#{window_name}"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return []
+    return [tuple(line.split("\t", 1)) for line in result.stdout.splitlines()]
 
 
 if __name__ == "__main__":

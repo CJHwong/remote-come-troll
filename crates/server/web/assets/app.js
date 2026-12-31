@@ -54,6 +54,7 @@ const state = {
   remoteErrors: {},
   remoteLoading: [],
   hosts: [],
+  starters: [],
   connect: null,
 };
 
@@ -640,6 +641,7 @@ const filePanel = $("#file-panel");
 const fileBackdrop = $("#file-backdrop");
 const fileClose = $("#file-close");
 const fileMaxBtn = $("#file-max");
+const fileCopyPath = $("#file-copy-path");
 const fileSplitBtn = $("#file-split");
 const filesDialog = $("#files-dialog");
 const filesList = $("#files-list");
@@ -2263,6 +2265,7 @@ function apply(data) {
   if (panelRoute && hostOffline(state.sessions.find((s) => sameSelection(s)))) closePanel(false);
   if (terminalView) verifyTerminalTarget(terminalView);
   state.remoteLoading = Array.isArray(data.remoteLoading) ? data.remoteLoading : [];
+  state.starters = Array.isArray(data.starters) ? data.starters : [];
   state.serverTime = data.serverTime || Date.now();
 
   if (!ui.selectedId) {
@@ -2844,6 +2847,11 @@ function showNewSessionError(message) {
 const AGENT_SYMBOLS = { claude: "#i-claude", codex: "#i-openai", pi: "#i-pi" };
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+function runtimeOf(value) {
+  const option = [...newSessionRuntime.options].find((item) => item.value === value);
+  return option?.dataset.runtime || value;
+}
+
 function svgIcon(symbol, className = "") {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("aria-hidden", "true");
@@ -2866,9 +2874,9 @@ function checkIcon() {
 }
 
 function syncAgentIcon() {
-  const runtime = newSessionRuntime.value || "claude";
-  const symbol = AGENT_SYMBOLS[runtime] || AGENT_SYMBOLS.claude;
   const option = newSessionRuntime.selectedOptions[0];
+  const runtime = option?.dataset.runtime || newSessionRuntime.value || "claude";
+  const symbol = AGENT_SYMBOLS[runtime] || AGENT_SYMBOLS.claude;
   newSessionRuntimeIcon.dataset.agent = runtime;
   newSessionRuntimeIcon.querySelector("use")?.setAttribute("href", symbol);
   newSessionRuntimeValue.textContent = option ? option.textContent : "Claude Code";
@@ -2888,7 +2896,8 @@ function fillSelectMenu(menu, select, symbolFor) {
     button.setAttribute("aria-selected", String(option.selected));
     const icon = el("span", "select-icon");
     icon.setAttribute("aria-hidden", "true");
-    if (Object.hasOwn(AGENT_SYMBOLS, option.value)) icon.dataset.agent = option.value;
+    const agent = option.dataset.runtime || option.value;
+    if (Object.hasOwn(AGENT_SYMBOLS, agent)) icon.dataset.agent = agent;
     icon.append(svgIcon(symbolFor(option.value)));
     button.append(icon, el("span", "select-value", option.textContent), checkIcon());
     return button;
@@ -3102,6 +3111,24 @@ function openNewSession() {
   }));
   newSessionHost.value = selected?.host && hosts.includes(selected.host) ? selected.host : "Local";
   syncHostSelect();
+  const choices = [
+    { value: "claude", runtime: "claude", label: t("Claude Code") },
+    { value: "codex", runtime: "codex", label: t("Codex") },
+    { value: "pi", runtime: "pi", label: t("Pi") },
+    ...state.starters
+      .filter((starter) => starter && typeof starter.name === "string" && Object.hasOwn(AGENT_SYMBOLS, starter.runtime))
+      .map((starter) => ({
+        value: `starter:${starter.name}`,
+        runtime: starter.runtime,
+        label: starter.label || starter.name,
+      })),
+  ];
+  newSessionRuntime.replaceChildren(...choices.map((choice) => {
+    const option = el("option", "", choice.label);
+    option.value = choice.value;
+    option.dataset.runtime = choice.runtime;
+    return option;
+  }));
   newSessionRuntime.value = ["claude", "codex", "pi"].includes(selected?.runtime) ? selected.runtime : "claude";
   syncAgentIcon();
   newSessionFolder.value = selected?.host === newSessionHost.value && selected?.cwd ? selected.cwd : "";
@@ -3120,7 +3147,10 @@ function openNewSession() {
 async function submitNewSession() {
   if (newSessionSubmit.disabled) return;
   const host = newSessionHost.value;
-  const runtime = newSessionRuntime.value;
+  const choice = newSessionRuntime.value;
+  const option = newSessionRuntime.selectedOptions[0];
+  const runtime = option?.dataset.runtime || choice;
+  const starter = choice.startsWith("starter:") ? choice.slice("starter:".length) : "";
   const cwd = newSessionFolder.value.trim();
   if (!cwd) {
     const touch = touchDialog.matches;
@@ -3138,12 +3168,21 @@ async function submitNewSession() {
     const response = await fetch("/api/sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ host, runtime, cwd, trust: true, prompt: newSessionPrompt.value }),
+      body: JSON.stringify({
+        host,
+        runtime,
+        ...(starter ? { starter } : {}),
+        cwd,
+        trust: true,
+        prompt: newSessionPrompt.value,
+      }),
     });
     if (request !== ui.newSessionRequest || !newSessionDialog.open) return;
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      showNewSessionError(data.error || t("Could not start the session (HTTP {status}).", { status: response.status }));
+      const message = data.error || t("Could not start the session (HTTP {status}).", { status: response.status });
+      const detail = typeof data.detail === "string" ? data.detail.trim() : "";
+      showNewSessionError(detail ? `${message}\n${detail}` : message);
       return;
     }
     const row = data.session;
@@ -3155,7 +3194,7 @@ async function submitNewSession() {
         /* the selection opens when the next state arrives */
       }
       selectSession(row.id, row.host || host);
-      toast(t("{agent} session started.", { agent: agentName(runtime) }));
+      toast(t("{agent} session started.", { agent: starter ? option?.textContent || starter : agentName(runtime) }));
     }
   } catch (error) {
     if (request !== ui.newSessionRequest || !newSessionDialog.open) return;
@@ -3188,6 +3227,7 @@ let dismissingPanelHistory = false;
 let panelCameItself = false;
 // The file beside the list on a large screen. The Files tab returns to it.
 let openedFile = null;
+let loadedFilePath = "";
 const PANEL_KEY = "rct.panel";
 const PANEL_CLOSED = "closed";
 
@@ -3277,6 +3317,7 @@ function layOutFiles() {
   const reading = panelRoute.view === "preview";
   const beside = largeScreen.matches;
   fileMeta.hidden = !reading;
+  fileCopyPath.hidden = !reading;
   panelBack.hidden = beside || !panelRoute.fromList;
   if (tabOf(panelRoute) !== "files") return;
   filePreview.hidden = !reading;
@@ -4367,6 +4408,7 @@ const reader = fileView({
 
 async function readPanelFile(target, targetLine) {
   const request = ui.fileRequest;
+  loadedFilePath = target;
   fileTitle.textContent = targetLine ? `${target}:${targetLine}` : target;
   fileMeta.textContent = t("Reading");
   filePreview.scrollTop = filePreview.scrollLeft = 0;
@@ -4383,6 +4425,7 @@ async function readPanelFile(target, targetLine) {
       return;
     }
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    if (typeof data.path === "string" && data.path) loadedFilePath = data.path;
     fileTitle.textContent = `${data.relative || data.path}${targetLine ? `:${targetLine}` : ""}`;
     const text = reader.show(data);
     if (text === null) {
@@ -5178,6 +5221,12 @@ function bind() {
   tasksBtn.addEventListener("click", openTasks);
   taskLine.addEventListener("click", openTasks);
   fileMaxBtn.addEventListener("click", toggleFileMax);
+  fileCopyPath.addEventListener("click", async () => {
+    const path = loadedFilePath || panelRoute?.path || "";
+    if (!path) return;
+    const copied = await copyText(path);
+    toast(copied ? t("Copied") : t("Could not copy"), copied ? "info" : "negative");
+  });
   screenRefresh?.addEventListener("click", refreshScreen);
   screenWrapBtn?.addEventListener("click", toggleTerminalWrap);
   screenFontDown?.addEventListener("click", () => changeTerminalFont(-1));
@@ -5236,7 +5285,7 @@ function bind() {
   });
   newSessionRuntime.addEventListener("change", syncAgentIcon);
   bindSelect(newSessionHostTrigger, newSessionHostMenu, newSessionHost, () => "#i-machine");
-  bindSelect(newSessionRuntimeTrigger, newSessionRuntimeMenu, newSessionRuntime, (value) => AGENT_SYMBOLS[value] || AGENT_SYMBOLS.claude);
+  bindSelect(newSessionRuntimeTrigger, newSessionRuntimeMenu, newSessionRuntime, (value) => AGENT_SYMBOLS[runtimeOf(value)] || AGENT_SYMBOLS.claude);
   newSessionFolder.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();

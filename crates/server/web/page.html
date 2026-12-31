@@ -198,6 +198,9 @@
           <p class="file-meta" id="file-meta" hidden></p>
         </div>
         <div class="file-actions">
+          <button class="icon-btn" id="file-copy-path" type="button" aria-label="Copy file path" title="Copy file path" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v10H7zM13 7V3H4v10h3"/></svg>
+          </button>
           <button class="icon-btn file-split-btn" id="file-split" type="button" aria-label="Split with chat" title="Split with chat" aria-pressed="false" hidden>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zM10 4v12"/></svg>
           </button>
@@ -371,7 +374,7 @@
     <header class="dialog-head">
       <div>
         <h2 id="new-session-title">Start a new session</h2>
-        <p class="dialog-note">It runs in a new tmux session on the selected machine.</p>
+        <p class="dialog-note">It runs in a new window of the busiest tmux session, or a new tmux session.</p>
       </div>
       <button type="button" class="icon-btn" id="new-session-close" aria-label="Close new session">
         <svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>

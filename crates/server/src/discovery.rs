@@ -242,6 +242,11 @@ impl Discovery {
     pub async fn view(&self, force: bool) -> Vec<Session> {
         self.view_for(force.into(), Scope::All).await
     }
+    /// Every live row on one machine, scanned now. A new session uses this to
+    /// pick the tmux session that already holds the most agent sessions.
+    pub async fn host_view(&self, host: &str) -> Vec<Session> {
+        self.view_for(Fresh::Host(host), Scope::All).await
+    }
     pub async fn console_view(&self) -> Vec<Session> {
         self.view_for(Fresh::None, Scope::Tmux).await
     }

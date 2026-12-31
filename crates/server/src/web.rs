@@ -223,6 +223,14 @@ impl App {
         held::mark(self, &mut rows);
         v["sessions"] = Value::Array(rows);
         v["selected"] = selected;
+        v["starters"] = Value::Array(
+            runtime
+                .config
+                .starter
+                .iter()
+                .map(|starter| json!({"name":starter.name,"label":starter.label,"runtime":starter.runtime}))
+                .collect(),
+        );
         v["serverTime"] = json!(now());
         v
     }
