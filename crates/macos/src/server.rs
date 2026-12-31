@@ -498,7 +498,8 @@ impl Server {
         Ok(())
     }
 
-    pub(super) fn open(&mut self, target: Option<(String, String)>) -> Result<(), String> {
+    /// The console URL for the app window, with a fresh one-time launch code.
+    pub(super) fn open_url(&mut self, target: Option<(String, String)>) -> Result<String, String> {
         let status = self.status()?;
         if !matches!(status, Status::Owned | Status::External) || self.probe() != Status::External {
             return Err("The web server is unavailable.".into());
@@ -508,19 +509,7 @@ impl Server {
         } else {
             self.external_launch_code()?
         };
-        let url = console_url(&self.authority(), &code, target);
-        let opened = Command::new("/usr/bin/open")
-            .arg(url)
-            .status()
-            .map_err(|e| e.to_string())?;
-        if opened.success() {
-            Ok(())
-        } else {
-            Err(tf(
-                "Could not open the web console ({code}).",
-                &[("code", &opened.to_string())],
-            ))
-        }
+        Ok(console_url(&self.authority(), &code, target))
     }
 
     /// Check who listens before any secret leaves this process.
@@ -779,8 +768,12 @@ impl Control {
                         Action::Restore => server.restore(),
                         Action::Start => server.start_and_remember(),
                         Action::Stop => server.stop_and_remember(),
-                        Action::Open => server.open(None),
-                        Action::OpenSession { session, host } => server.open(Some((session, host))),
+                        Action::Open => server
+                            .open_url(None)
+                            .map(|url| super::on_main(move |c| c.open_console_window(url))),
+                        Action::OpenSession { session, host } => server
+                            .open_url(Some((session, host)))
+                            .map(|url| super::on_main(move |c| c.open_console_window(url))),
                     };
                     if refresh && let Ok(state) = server.status() {
                         let snapshot = server.snapshot(state);

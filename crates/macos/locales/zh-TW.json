@@ -82,6 +82,7 @@
   "Configuration File": "組態檔",
   "Connect Phone…": "連接手機…",
   "Connected": "已連線",
+  "Confirm": "確定",
   "Continue": "繼續",
   "Copied a diagnostic report. Tokens, keys, pairing codes and transcript text are left out.": "已複製診斷報告。報告不含權杖、金鑰、配對碼與對話文字。",
   "Copies status only. Tokens, keys, pairing codes and transcript text are left out.": "只複製狀態。權杖、金鑰、配對碼與對話文字不會包含在內。",
@@ -89,7 +90,7 @@
   "Could not change start at login: {error}": "無法變更登入時開啟：{error}",
   "Could not open config file: {error}": "無法開啟組態檔：{error}",
   "Could not open logs folder: {error}": "無法開啟記錄資料夾：{error}",
-  "Could not open the web console ({code}).": "無法開啟網頁主控台（{code}）。",
+  "Could not open the web console.": "無法開啟網頁主控台。",
   "Could not run lsof: {error}": "無法執行 lsof：{error}",
   "Count sessions that need you in the menu bar.": "在選單列顯示需要你處理的工作階段數量。",
   "Current": "最新",
@@ -526,5 +527,12 @@
   "{last}, {profiles} profiles": "{last}，{profiles} 個設定檔",
   "pane {pane} is shared by {count} sessions on {host}": "窗格 {pane} 在 {host} 上由 {count} 個工作階段共用",
   "finished": "已完成",
-  "input needed": "需要輸入"
+  "input needed": "需要輸入",
+  "Edit": "編輯",
+  "Undo": "復原",
+  "Redo": "重做",
+  "Cut": "剪下",
+  "Copy": "複製",
+  "Paste": "貼上",
+  "Select All": "全選"
 }

@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The macOS app opens the web console in an in-app window. Each menu click reuses
+  that window, and links that ask for a new window open in the default browser.
+
 ## [0.19.0] - 2026-12-31
 
 ### Changed

@@ -2,6 +2,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 mod check;
 mod clipboard;
+mod console;
 pub use clipboard::clipboard_png;
 mod i18n;
 mod identities;
@@ -73,6 +74,25 @@ pub fn login_item(action: Option<&str>) -> Result<(), String> {
 
 thread_local! { static UI: OnceCell<Retained<Controller>> = const { OnceCell::new() }; }
 
+/// Whether the Settings window is open. Used when the console closes.
+fn settings_window_visible() -> bool {
+    UI.with(|ui| {
+        ui.get()
+            .is_some_and(|c| c.state().prefs.get().is_some_and(|w| w.window.isVisible()))
+    })
+}
+/// Whether the console window is open. Used when Settings closes.
+fn console_window_visible() -> bool {
+    UI.with(|ui| {
+        ui.get().is_some_and(|c| {
+            c.state()
+                .console
+                .get()
+                .is_some_and(|w| w.window.isVisible())
+        })
+    })
+}
+
 fn on_main(action: impl FnOnce(&Controller) + Send + 'static) {
     dispatch2::DispatchQueue::main().exec_async(|| {
         UI.with(|ui| {
@@ -98,6 +118,7 @@ fn panel_x(item: NSRect, visible: NSRect) -> f64 {
 type PickerChoices = (String, Vec<(String, Choice)>);
 struct State {
     prefs: OnceCell<preferences::Window>,
+    console: OnceCell<console::Window>,
     item: Retained<NSStatusItem>,
     server: RefCell<Option<server::Control>>,
     server_view: RefCell<Option<server::Snapshot>>,
@@ -237,6 +258,25 @@ impl Controller {
         {
             self.error(e);
         }
+    }
+    fn console(&self) -> &console::Window {
+        self.state()
+            .console
+            .get_or_init(|| console::Window::new(self.mtm()))
+    }
+    /// Show the web console in the app's one console window.
+    fn open_console_window(&self, url: String) {
+        self.close();
+        let console = self.console();
+        if let Err(error) = console.show(&url) {
+            self.open();
+            self.error(error);
+            return;
+        }
+        let app = NSApplication::sharedApplication(self.mtm());
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.activate();
+        console.window.makeKeyAndOrderFront(None);
     }
     fn menu(&self) {
         self.close();
@@ -567,6 +607,7 @@ fn open_config_file(explicit: Option<&std::path::Path>) -> Result<(), String> {
 fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     let bar = NSMenu::new(mtm);
     let app_menu = NSMenu::new(mtm);
+    let edit_menu = NSMenu::new(mtm);
     let window_menu = NSMenu::new(mtm);
     // SAFETY: NSApplication implements terminate:, and NSWindow implements performClose:.
     unsafe {
@@ -575,6 +616,20 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
             Some(sel!(terminate:)),
             &NSString::from_str("q"),
         );
+        for (title, action, key) in [
+            (t("Undo"), sel!(undo:), "z"),
+            (t("Redo"), sel!(redo:), "Z"),
+            (t("Cut"), sel!(cut:), "x"),
+            (t("Copy"), sel!(copy:), "c"),
+            (t("Paste"), sel!(paste:), "v"),
+            (t("Select All"), sel!(selectAll:), "a"),
+        ] {
+            edit_menu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            );
+        }
         window_menu.addItemWithTitle_action_keyEquivalent(
             &NSString::from_str(t("Close")),
             Some(sel!(performClose:)),
@@ -583,6 +638,7 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     }
     for (title, menu) in [
         (t("Remote Come Troll"), app_menu),
+        (t("Edit"), edit_menu),
         (t("Window"), window_menu),
     ] {
         let item = NSMenuItem::new(mtm);
@@ -657,6 +713,7 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
         .ivars()
         .set(State {
             prefs: Default::default(),
+            console: Default::default(),
             item,
             server: RefCell::new(Some(server)),
             server_view: Default::default(),
