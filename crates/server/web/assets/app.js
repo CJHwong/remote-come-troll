@@ -124,6 +124,8 @@ const ui = {
   taskLoading: new Set(),
   loadingTimer: null,
   loadingStartedAt: 0,
+  refreshKey: "",
+  refreshTimer: null,
   sending: new Set(),
   confirmed: false,
   folderOpen: false,
@@ -901,6 +903,34 @@ function finishSessionLoading() {
   ui.loadingStartedAt = 0;
   mainEl.classList.remove("is-loading");
   mainEl.removeAttribute("aria-busy");
+}
+
+// A cached conversation shows at once. If its fresh state is slow, the topbar
+// line moves so the older messages do not look current.
+function stopRefresh() {
+  clearTimeout(ui.refreshTimer);
+  ui.refreshTimer = null;
+  ui.refreshKey = "";
+  mainEl.classList.remove("is-refreshing");
+  if (!mainEl.classList.contains("is-loading")) mainEl.removeAttribute("aria-busy");
+}
+
+function refreshSession(key) {
+  stopRefresh();
+  ui.refreshKey = key;
+  ui.refreshTimer = setTimeout(() => {
+    if (ui.refreshKey !== key || selectionKey() !== key) return;
+    mainEl.classList.add("is-refreshing");
+    mainEl.setAttribute("aria-busy", "true");
+    ui.refreshTimer = setTimeout(() => {
+      if (ui.refreshKey === key) stopRefresh();
+    }, 6000);
+  }, 180);
+}
+
+function finishRefresh(key) {
+  if (!ui.refreshKey || (key && ui.refreshKey !== key)) return;
+  stopRefresh();
 }
 
 // Stream updates replace message objects. Compare the actual fields when a
@@ -2332,6 +2362,7 @@ function apply(data) {
     ui.confirmed = true;
     applyMessages(data.selected);
     loadComposerDraft();
+    finishRefresh(sessionKey(data.selected.id, data.selected.host));
   } else if (!data.selected && ui.selectedId) {
     const still = state.sessions.find(sameSelection);
     if (!still) {
@@ -2342,7 +2373,10 @@ function apply(data) {
       ui.messagesSessionId = null;
       rememberSelection();
       closePanel(false);
+      stopRefresh();
       startEvents();
+    } else {
+      stopRefresh();
     }
   } else if (!ui.selectedId) {
     state.selected = null;
@@ -2633,11 +2667,14 @@ function selectSession(id, host = "") {
   if (!keepsPanel) closePanel(false);
   closeMenu();
   clearTimeout(ui.loadingTimer);
+  stopRefresh();
   if (!known) {
     ui.loadingStartedAt = Date.now();
     mainEl.classList.add("is-loading");
     mainEl.setAttribute("aria-busy", "true");
     ui.loadingTimer = setTimeout(finishSessionLoading, 5000);
+  } else {
+    refreshSession(selectionKey());
   }
   renderThreads();
   renderHeader();

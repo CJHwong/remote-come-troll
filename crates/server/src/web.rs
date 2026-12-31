@@ -204,7 +204,14 @@ impl App {
         held::call(self, &mut rows);
         json!({"sessions":rows,"serverTime":time})
     }
-    async fn snapshot(&self, id: &str, host: Option<&str>, after: i64, since: i64) -> Value {
+    async fn snapshot(
+        &self,
+        id: &str,
+        host: Option<&str>,
+        after: i64,
+        since: i64,
+        refresh: bool,
+    ) -> Value {
         let runtime = self.runtime.borrow().clone();
         let sessions = runtime.discovery.console_view().await;
         self.transcripts.prune(
@@ -214,7 +221,10 @@ impl App {
                 .collect(),
         );
         let selected = match select_row(&sessions, id, host) {
-            Some(s) => self.selected(s, after, since, &runtime.config).await,
+            Some(s) => {
+                self.selected(s, after, since, &runtime.config, refresh)
+                    .await
+            }
             None => Value::Null,
         };
         let mut v = runtime.discovery.diagnostics().await;
@@ -234,7 +244,14 @@ impl App {
         v["serverTime"] = json!(now());
         v
     }
-    async fn selected(&self, s: &Session, after: i64, since: i64, config: &Config) -> Value {
+    async fn selected(
+        &self,
+        s: &Session,
+        after: i64,
+        since: i64,
+        config: &Config,
+        refresh: bool,
+    ) -> Value {
         let mut v = json!({"id":s.session_id,"runtime":s.runtime,"title":s.title,"status":s.status,"statusDetail":s.status_detail,"dotState":s.dot(),"needsInput":s.needs_input,"cwd":s.cwd,"paneId":s.pane_id,"tmuxTarget":s.tmux_target,"host":s.host,"hasTranscript":!s.transcript_path.is_empty(),"question":null,"messages":[],"toolUpdates":[],"reset":false,"nextSeq":0,"earliestSeq":0,"titleFromTranscript":""});
         let limit = if s.host == "Local" {
             0.5
@@ -249,6 +266,7 @@ impl App {
                 since,
                 s.status == "busy",
                 Duration::from_secs_f64(limit),
+                refresh,
             )
             .await
         {
@@ -307,6 +325,7 @@ async fn state(
             q.get("host").map(String::as_str),
             integer(q.get("after")),
             integer(q.get("since")),
+            false,
         )
         .await;
     value["role"] = json!(context.role);
@@ -355,11 +374,13 @@ async fn events(
     let stream = async_stream::stream! {
        let _permit = permit;
        let mut previous=None;
+       let mut refresh=true;
        loop{
         if !credential.as_ref().is_some_and(|credential| a.trust.still_current(credential)) {
             break;
         }
-        let read=async{if brief{a.brief().await}else{a.snapshot(&id,host.as_deref(),after,since).await}};
+        let first=std::mem::take(&mut refresh);
+        let read=async{if brief{a.brief().await}else{a.snapshot(&id,host.as_deref(),after,since,first).await}};
         let mut data=tokio::select!{_=stop.changed()=>break,v=read=>v};
         since=data.as_object_mut().unwrap().remove("serverTime").and_then(|v|v.as_i64()).unwrap_or(since);
         after=data["selected"]["nextSeq"].as_i64().unwrap_or(after);
