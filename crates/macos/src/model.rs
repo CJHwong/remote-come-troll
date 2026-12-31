@@ -35,6 +35,8 @@ pub struct Group {
 pub struct Row {
     pub id: String,
     pub host: String,
+    /// The host name the web console uses, before route labels map Local to this Mac.
+    pub web_host: String,
     pub agent: String,
     pub folder: String,
     pub title: Option<String>,
@@ -162,6 +164,7 @@ impl Model {
                 key: format!("{}/{}", s.host, s.session_id),
                 id: s.session_id,
                 host,
+                web_host: s.host.clone(),
                 agent: s.runtime,
                 folder: Path::new(&s.cwd)
                     .file_name()

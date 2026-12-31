@@ -2453,6 +2453,24 @@ async (page) => {
     await close();
   }
 
+  async function checkLaunchSelection() {
+    const context = await browser.newContext({ viewport: DESKTOP });
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(8000);
+    tab.setDefaultNavigationTimeout(30000);
+    const errors = [];
+    tab.on("pageerror", (error) => errors.push(String(error)));
+    await tab.goto("ORIGIN/#token=TOKEN&session=done-1&host=Local");
+    await tab.locator('.thread[data-session="done-1"][aria-current="true"]').waitFor({ state: "attached" });
+    expect((await tab.locator("#title").textContent()).includes("done-1"), "the launch selection did not open the session");
+    expect(!tab.url().includes("token"), "the launch token stayed in the URL");
+    await tab.reload();
+    await tab.locator('.thread[aria-current="true"]').waitFor({ state: "attached" });
+    await tab.waitForFunction(() => document.querySelector("#title")?.textContent.includes("done-1"));
+    expect(!errors.length, errors.join("\n"));
+    await context.close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2461,6 +2479,7 @@ async (page) => {
     await checkLanguage();
     await checkAnswers();
     await checkDrafts();
+    await checkLaunchSelection();
     await Promise.all([
       checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),

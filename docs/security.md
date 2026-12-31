@@ -39,10 +39,12 @@ removes them. It also removes `pairing.json`.
 | `logs/audit.log` | 0600 | The security audit trail |
 
 The native app mints a single-use owner code and opens the panel with that code
-in the URL fragment. The code expires after one minute and works once. A
-fragment is not sent in an HTTP request and not sent in a referrer. The page
-reads it, removes it with `history.replaceState`, posts it once to
-`POST /api/auth`, and receives an HttpOnly, SameSite=Strict session cookie.
+in the URL fragment. A fallback link from a session click also carries that
+session's id and host in the fragment. The code expires after one minute and
+works once. A fragment is not sent in an HTTP request and not sent in a
+referrer. The page reads it, removes it with `history.replaceState`, posts the
+code once to `POST /api/auth`, and receives an HttpOnly, SameSite=Strict session
+cookie.
 The long-lived owner token stays in its 0600 file; the code in the process
 command line is a short-lived capability, not the owner token.
 

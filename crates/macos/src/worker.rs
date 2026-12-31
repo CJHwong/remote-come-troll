@@ -43,20 +43,31 @@ pub fn navigation_queue(worker: Sender<Request>) -> Sender<(u64, Navigation)> {
     thread::spawn(move || {
         while let Ok(request) = rx.recv() {
             let (n, action) = rx.try_iter().last().unwrap_or(request);
-            let (outcome, row) = match action {
-                Navigation::Jump(row) => (navigation::jump(&row.target), Some(row)),
-                Navigation::Pick(choice) => (navigation::choose(&choice), None),
-            };
-            let worker = worker.clone();
-            on_main(move |c| {
-                if c.state().generation.get() != n {
-                    return;
+            match action {
+                Navigation::Jump(row) => {
+                    let outcome = navigation::jump(&row.target);
+                    let worker = worker.clone();
+                    on_main(move |c| {
+                        if c.state().generation.get() != n {
+                            return;
+                        }
+                        let _ = worker.send(Request::Acknowledge(row.clone()));
+                        match outcome {
+                            navigation::Outcome::Failed(message) => c.jump_failed(*row, message),
+                            outcome => c.outcome(n, outcome),
+                        }
+                    });
                 }
-                if let Some(row) = row {
-                    let _ = worker.send(Request::Acknowledge(row));
+                Navigation::Pick(choice) => {
+                    let outcome = navigation::choose(&choice);
+                    on_main(move |c| {
+                        if c.state().generation.get() != n {
+                            return;
+                        }
+                        c.outcome(n, outcome);
+                    });
                 }
-                c.outcome(n, outcome);
-            });
+            }
         }
     });
     tx

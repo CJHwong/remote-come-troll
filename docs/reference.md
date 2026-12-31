@@ -392,6 +392,10 @@ It waits for a complete line before it adds a record to the cache.
 | the pane is gone | `pane <pane> is gone on <host>` |
 | no tab matched | `selected on <host>, no tab named <name> here` |
 
+When the terminal search fails, the panel opens the same session in the web console.
+The session and host travel in the URL fragment with the one-time launch code. If
+the web server is not running, the panel shows the web server error instead.
+
 ## How long things take
 
 | Refresh | Default timing |

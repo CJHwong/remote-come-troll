@@ -57,6 +57,8 @@ const state = {
   starters: [],
   connect: null,
 };
+// The menu bar fallback opens the console at the session that has no terminal.
+const launchSelection = { session: "", host: "" };
 
 const ui = {
   selectedId: null,
@@ -5026,7 +5028,11 @@ function bind() {
     });
   }
   const remembered = storage.get("rct.selected");
-  if (remembered) {
+  if (launchSelection.session) {
+    ui.selectedId = launchSelection.session;
+    ui.selectedHost = launchSelection.host;
+    rememberSelection();
+  } else if (remembered) {
     ui.selectedId = remembered;
     ui.selectedHost = storage.get("rct.selectedHost") || "";
   }
@@ -5411,7 +5417,10 @@ function unauthorized(message) {
 async function authenticate() {
   let token = "";
   try {
-    token = new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "";
+    const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+    token = params.get("token") || "";
+    launchSelection.session = params.get("session") || "";
+    launchSelection.host = params.get("host") || "";
   } catch {
     token = "";
   }
