@@ -22,7 +22,7 @@ Let one agent [ask another one](docs/guides.md#let-agents-ask-each-other) and ge
 
 <sub>Demo sessions. Select a screenshot to enlarge it.</sub>
 
-See the [design page](docs/design.html) for the web console colours, type and components.
+See the [design page](https://cjhwong.github.io/remote-come-troll/docs/design.html) for the web console colours, type and components.
 
 ## Install the macOS app
 
