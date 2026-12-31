@@ -2661,11 +2661,22 @@ function switchComposer(sessionId, host = "") {
   loadComposerDraft();
 }
 
-// Only a click clears. The page also selects a session on its own when it loads.
-async function acknowledgeSession(id, host) {
+// One clear per session is in flight at a time, and one receipt clears once.
+const acknowledgements = new Map();
+const acknowledging = new Set();
+
+// Only a click, a focus on the message box or a phone notification clears. The page selects
+// a session on its own when it loads, and a running task or an open prompt stays unread.
+async function acknowledgeSession(id, host, { fromFocus = false } = {}) {
   // The row handler outlives later updates, so read what the list shows now.
   const session = state.sessions.find((item) => item.id === id && item.host === host);
   if (session?.status !== "needs_you" || hostOffline(session)) return;
+  if (fromFocus && (dotState(session) !== "attention" || asksYou(session) || idleTasks(session) > 0)) return;
+  const key = sessionKey(id, host);
+  const receipt = JSON.stringify(session.receipt ?? null);
+  if (acknowledging.has(key) || acknowledgements.get(key) === receipt) return;
+  acknowledging.add(key);
+  acknowledgements.set(key, receipt);
   try {
     const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/acknowledge`, {
       method: "POST",
@@ -2675,7 +2686,10 @@ async function acknowledgeSession(id, host) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   } catch (error) {
+    if (acknowledgements.get(key) === receipt) acknowledgements.delete(key);
     toast(t("Could not clear the status. {error}", { error: error.message }), "negative");
+  } finally {
+    acknowledging.delete(key);
   }
 }
 
@@ -5118,6 +5132,10 @@ function bind() {
     draftEdited();
     resizeComposer();
     renderComposer();
+  });
+  composerEl.addEventListener("focusin", () => {
+    const session = state.sessions.find(sameSelection);
+    if (session) void acknowledgeSession(session.id, session.host, { fromFocus: true });
   });
   window.addEventListener("pagehide", persistComposerDraft);
   composerEl.addEventListener("keydown", (event) => {

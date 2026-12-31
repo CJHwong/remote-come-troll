@@ -144,6 +144,7 @@ body { background: var(--bg); }
           <div class="design-swatch"><i style="background: var(--accent-line)"></i><div><code>--accent-line</code><span>Outline</span></div></div>
           <div class="design-swatch"><i style="background: var(--band)"></i><div><code>--band</code><span>Brand strip</span></div></div>
           <div class="design-swatch"><i style="background: var(--user-bg)"></i><div><code>--user-bg</code><span>Your message</span></div></div>
+          <div class="design-swatch"><i style="background: var(--user-soft)"></i><div><code>--user-soft</code><span>Last message jumper</span></div></div>
           <div class="design-swatch"><i style="background: var(--mimosa)"></i><div><code>--mimosa</code><span>Needs you</span></div></div>
           <div class="design-swatch"><i style="background: var(--warn)"></i><div><code>--warn</code><span>Warning and failed</span></div></div>
           <div class="design-swatch"><i style="background: var(--danger)"></i><div><code>--danger</code><span>Attention and full</span></div></div>
@@ -189,6 +190,7 @@ test result: ok. 25 passed; 0 failed</pre>
       <header>
         <h2 id="marks-title">Marks and status</h2>
         <p>Each agent has a coloured mark. The status dot sits on it. A shape or a sign carries the same meaning as the colour.</p>
+        <p>A click on the session, a press on the dot or a focus on the message box clears an unread reply. A permission prompt and a running task notice stay unread.</p>
       </header>
       <div class="design-grid">
         <div class="design-card">
@@ -569,6 +571,15 @@ test result: ok. 25 passed; 0 failed</pre>
           <h3>Notes</h3>
           <div class="notice"><svg viewBox="0 0 20 20"><path d="M10 3l7.5 13h-15zM10 8v4M10 14.5v.5"/></svg><span>The session is offline. Live actions are disabled.</span></div>
           <p style="margin:0;color:var(--muted);font-size:15px;line-height:1.55">A user message is a rounded bubble in <code>--user-bg</code> with its read status above the time in <code>.user-meta</code>. A reply starts with <code>.response-meta</code> naming the agent, time and response duration, then plain prose with a tool disclosure above it. Code blocks show their language and a Copy button. A warning uses the <code>.notice</code> strip and <code>--warn</code>.</p>
+          <h3 style="margin-top:18px">Last message jumper</h3>
+          <div style="position:relative;height:var(--bar-two);overflow:hidden;border-radius:10px">
+            <button class="jump-user" type="button">
+              <span class="jump-user-label">You</span>
+              <span class="jump-user-text">Which session should I open first?</span>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V6M6 10l4-4 4 4"/></svg>
+            </button>
+          </div>
+          <p style="margin:10px 0 0;color:var(--muted);font-size:15px;line-height:1.55">The jumper uses a lighter tint, <code>--user-soft</code>, with the message text colour <code>--user-ink</code>.</p>
           <h3 style="margin-top:18px">Terminal block</h3>
           <pre class="screen" tabindex="0">$ git log --oneline -4
 c84803c feat: add Traditional Chinese UI and console polish (#105)

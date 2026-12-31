@@ -2533,6 +2533,110 @@ async (page) => {
     await close();
   }
 
+  async function checkFocusClear() {
+    const { tab, close } = await open(DESKTOP, false);
+    const server = await withAgents(tab);
+    await choose(tab, "needle");
+    const acks = [];
+    let finished = 0;
+    let hold = null;
+    await tab.route("**/acknowledge", async (route) => {
+      acks.push(route.request().postDataJSON());
+      if (hold) await hold;
+      await route.fulfill({ json: { ok: true } });
+      finished += 1;
+    });
+    const attention = (receipt, extra = {}) => ({
+      status: "needs_you", dotState: "attention", needsInput: false, tasks: 0, receipt, ...extra,
+    });
+    const box = tab.locator("#composer");
+    const blur = () => tab.evaluate(() => document.activeElement?.blur());
+    await server.tell("needle", attention({ at: 100 }));
+    await blur();
+    await box.click();
+    await until(tab, () => acks.length === 1, "focusing the message box did not clear the unread status");
+    expect(acks[0].expectedHost === "Local" && acks[0].receipt?.at === 100, JSON.stringify(acks[0]));
+    await blur();
+    await box.click();
+    await tab.waitForTimeout(300);
+    expect(acks.length === 1, "focusing again sent a second clear for the same reply");
+
+    // A new reply has a new receipt, and one clear per session is in flight at a time.
+    await server.tell("needle", attention({ at: 101 }));
+    await blur();
+    let release;
+    hold = new Promise((resolve) => { release = resolve; });
+    await box.click();
+    await until(tab, () => acks.length === 2, "a new reply did not clear on focus");
+    await blur();
+    await box.click();
+    await tab.waitForTimeout(300);
+    expect(acks.length === 2 && finished === 1, "focus sent a second clear while the first was in flight");
+    hold = null;
+    release();
+    await until(tab, () => finished === 2, "the held clear did not finish");
+
+    // A running task notice stays unread.
+    await server.tell("needle", attention({ at: 102 }, { tasks: 1 }));
+    await blur();
+    await box.click();
+    await tab.waitForTimeout(300);
+    expect(acks.length === 2, "focus cleared a running task notice");
+
+    // A permission prompt takes the message box away, and a focus event must not clear it.
+    await server.tell("needle", attention({ at: 103 }, { needsInput: true }));
+    await blur();
+    await until(tab, () => box.isDisabled(), "the message box is enabled during a permission prompt");
+    await tab.evaluate(() => document.querySelector("#composer").dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+    await tab.waitForTimeout(300);
+    expect(acks.length === 2, "focus cleared a permission prompt");
+
+    await server.tell("needle", attention({ at: 104 }));
+    await blur();
+    await box.click();
+    await until(tab, () => acks.length === 3, "focus did not clear after the task and prompt ended");
+    await close();
+  }
+
+  async function checkJumpPalette() {
+    for (const scheme of ["light", "dark"]) {
+      const { tab, close } = await open(DESKTOP, false, scheme);
+      const server = await withAgents(tab);
+      await server.hold("needle", [NAME, PORT]);
+      await choose(tab, "needle");
+      await tab.locator("#jump-user").waitFor();
+      const colors = await tab.evaluate(() => {
+        const paint = document.createElement("canvas").getContext("2d");
+        const rgb = (color) => {
+          paint.clearRect(0, 0, 1, 1);
+          paint.fillStyle = color;
+          paint.fillRect(0, 0, 1, 1);
+          return [...paint.getImageData(0, 0, 1, 1).data];
+        };
+        const light = (color) => {
+          const [red, green, blue] = rgb(color).map((part) => {
+            const value = part / 255;
+            return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        };
+        const jump = getComputedStyle(document.querySelector("#jump-user"));
+        const label = getComputedStyle(document.querySelector(".jump-user-label"));
+        const bubble = getComputedStyle(document.querySelector(".turn.user .bubble"));
+        return {
+          jumpBg: jump.backgroundColor, jumpColor: jump.color, labelColor: label.color,
+          bubbleBg: bubble.backgroundColor, bubbleColor: bubble.color,
+          jumpLight: light(jump.backgroundColor), bubbleLight: light(bubble.backgroundColor),
+        };
+      });
+      const at = `${scheme}:`;
+      expect(colors.jumpColor === colors.bubbleColor, `${at} the jumper text is ${colors.jumpColor}, not ${colors.bubbleColor}`);
+      expect(colors.labelColor === colors.bubbleColor, `${at} the jumper label is ${colors.labelColor}, not ${colors.bubbleColor}`);
+      expect(colors.jumpBg !== colors.bubbleBg && colors.jumpLight > colors.bubbleLight, `${at} the jumper background is not a lighter tint: ${colors.jumpBg} vs ${colors.bubbleBg}`);
+      await close();
+    }
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2544,6 +2648,8 @@ async (page) => {
     await checkRefreshIndicator();
     await checkLaunchSelection();
     await checkMessageMeta();
+    await checkFocusClear();
+    await checkJumpPalette();
     await Promise.all([
       checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),

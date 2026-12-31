@@ -140,7 +140,7 @@ def drive(root, origin, token, reply, cleared):
     session = f"rct-clear-{os.getpid()}"
     try:
         browser(root, session, "open")
-        for step in ("load", "later", "phone", "notification"):
+        for step in ("load", "later", "phone", "notification", "focus"):
             if step != "load":
                 reply()
                 time.sleep(1)
@@ -154,7 +154,7 @@ def drive(root, origin, token, reply, cleared):
             passed = f"Status clear step {step} passed."
             assert passed in result, result
             print(passed)
-            if step in ("load", "later"):
+            if step in ("load", "later", "focus"):
                 cleared()
                 print("The sidebar shows the same clears.")
     finally:

@@ -57,7 +57,7 @@ See [Start it at login](#start-it-at-login).
 ## Go to a session
 
 Click a row and the panel takes you back to that session's terminal tab. When no
-terminal matches, the panel opens the same session in the web console.
+terminal matches, the panel opens the same session in the app console window.
 
 | Case | What happens |
 |---|---|
@@ -150,7 +150,7 @@ SSH navigation selects the pane on the remote machine. If tmux has a custom inst
 ## Use the web console
 
 1. Start Claude Code, Codex or Pi in a tmux pane. The web console and phone show verified tmux sessions. The Mac menu also includes standalone terminal tabs.
-2. Right-click the menu bar icon and choose **Start Server**, then **Open Web Console**. The app passes a one-time owner code; the page exchanges it for a private session. Opening <http://127.0.0.1:8787> by hand does not authenticate, so use the menu item or `rc-troll serve --open`.
+2. Right-click the menu bar icon and choose **Start Server**, then **Open Web Console**. The console opens in its own app window, and each open reuses that window. The app passes a one-time owner code; the page exchanges it for a private session. Opening <http://127.0.0.1:8787> by hand does not authenticate, so use the menu item or `rc-troll serve --open`.
 3. Select a session. Use the composer to send a message, [review a long paste](#paste-text) or [attach an image](#paste-images). When an agent waits for you, a yellow panel takes the place of the composer. See [Answer a question](#answer-a-question).
 
 To start a session, select the **+** button in the session list. In the phone app or a narrow layout, use the **+** button in the footer of the session list. Choose a machine, an agent, a folder and an optional first message. On a desktop, type an absolute path or press **Browse**. On a phone, tap the folder field to choose a folder from the list. The picker opens at the selected session folder, or at the home folder when the field is empty or invalid. Codex needs a first message before it creates a session. The server starts the agent in a new window of the tmux session that holds the most agent sessions. If no tmux session holds an agent, it starts a new detached tmux session. It selects the session when its first hook event appears. The desktop owner and an enrolled phone can use this action. The agent token cannot use it.
@@ -159,7 +159,7 @@ The console starts with folder trust on. Claude Code accepts its folder trust pr
 
 Each row shows the agent's logo with its state on the corner. **?** in yellow means that the session needs you, **!** in red that its last turn failed, and a turning ring that it works. Sessions that need you come first. Type in **Find a session** to filter by title, project, machine or agent.
 
-A blue dot marks an unread reply. Open the session to clear it, or press the dot to clear it and stay where you are. The session the page opens by itself stays unread until you click it. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel and the tmux sidebar.
+A blue dot marks an unread reply. Open the session to clear it. Press the dot to clear it and stay where you are. Focusing the message box also clears it. A permission prompt and a running task notice stay unread. The session the page opens by itself stays unread until you click it or focus the box. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel and the tmux sidebar.
 
 Your messages show a read status and time to the left of the bubble. Each agent reply starts with the agent, time and response duration above the reply.
 
