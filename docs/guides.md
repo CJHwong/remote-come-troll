@@ -319,7 +319,7 @@ The server looks at the terminal before it sends a message from the page or the 
 
 ## Paste text
 
-In the web or phone composer, paste as usual. On Android, you can also tap a clip in your keyboard's clipboard. A single paste with at least 1,000 characters or 10 lines becomes a **Pasted text** card. Shorter pastes go into the text field. Open a card to read the full text, choose **Show in text field** to edit it at the cursor, or use **×** to remove it. Each session keeps its own draft in browser memory until you send or reload the page.
+In the web or phone composer, paste as usual. On Android, you can also tap a clip in your keyboard's clipboard. A single paste with at least 1,000 characters or 10 lines becomes a **Pasted text** card. Shorter pastes go into the text field. Open a card to read the full text, choose **Show in text field** to edit it at the cursor, or use **×** to remove it. Each session keeps its own text field draft in the browser until you send it or clear the box. Refresh, close the tab or restart the browser restores it. Pasted text cards and images stay in memory until you send or reload the page.
 
 You can combine four text cards with four images. **Send** replays each card as a separate paste in the order shown, pastes the text field last and presses Enter once. Include any line breaks you want between blocks. Text goes directly to the tmux pane. The cards and your message share the configured `safety.max_message_bytes` limit, which defaults to 32,768 UTF-8 bytes.
 

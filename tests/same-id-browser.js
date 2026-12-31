@@ -114,6 +114,16 @@ async (page) => {
     await transcript.getByText("sun", { exact: true }).waitFor();
     check(await tab.locator("#composer").inputValue() === "office draft", "Office draft lost on return");
 
+    await tab.reload();
+    await tab.locator(".thread").first().waitFor();
+    await tab.waitForFunction(() => document.querySelector("#title")?.textContent === "Office copy");
+    await tab.waitForFunction(() => document.querySelector("#composer")?.value === "office draft");
+    await rowNamed("Local copy").click();
+    await tab.waitForFunction(() => document.querySelector("#title")?.textContent === "Local copy");
+    check(await tab.locator("#composer").inputValue() === "local draft", "Local draft lost across reload");
+    await rowNamed("Office copy").click();
+    await tab.waitForFunction(() => document.querySelector("#title")?.textContent === "Office copy");
+
     // The transcript reaches the page before its HTTP acknowledgement.
     // Switch hosts while that response is in flight.
     let finishSend;

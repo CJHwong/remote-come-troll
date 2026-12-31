@@ -59,6 +59,11 @@ Pair New Device in the panel. The long-lived owner and device tokens are not
 affected. One device holds at most 8 browser sessions and the server at most
 256. A new session over a limit ends the oldest one.
 
+Each session's unsent text field draft stays in the browser `localStorage` under
+`rct.draft.*` until you send it or clear the box. It never reaches the server
+before Send. Clear the site data to remove it. The session cookie and tokens are
+not stored there.
+
 A device session belongs to the exact device token that opened it. The server
 creates the session while it holds the same lock a revocation takes, so a
 revocation either comes first and refuses the token, or comes after and removes

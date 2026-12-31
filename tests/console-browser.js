@@ -2335,6 +2335,54 @@ async (page) => {
     await close();
   }
 
+  async function checkDrafts() {
+    const { tab, close } = await open(DESKTOP, false);
+    const composer = tab.locator("#composer");
+    await choose(tab, "needle");
+    await tab.waitForFunction(() => {
+      const box = document.querySelector("#composer");
+      return box && !box.disabled;
+    });
+    await composer.fill("first draft\nsecond line");
+    let stored = await tab.evaluate(() => Object.fromEntries(
+      Object.entries(localStorage).filter(([key]) => key.startsWith("rct.draft.")),
+    ));
+    expect(
+      Object.keys(stored).length === 1 && Object.values(stored)[0] === "first draft\nsecond line",
+      `the draft was not stored: ${JSON.stringify(stored)}`,
+    );
+    expect(!Object.keys(stored)[0].includes("\n"), "the draft key kept a raw newline");
+    await tab.reload();
+    await tab.waitForFunction(() => {
+      const box = document.querySelector("#composer");
+      return document.querySelector("#title")?.textContent.includes("needle") && box?.value === "first draft\nsecond line";
+    });
+    await choose(tab, "done-1");
+    await composer.fill("other session draft");
+    await tab.reload();
+    await tab.waitForFunction(() => {
+      const box = document.querySelector("#composer");
+      return document.querySelector("#title")?.textContent.includes("done-1") && box?.value === "other session draft";
+    });
+    await choose(tab, "needle");
+    expect(await composer.inputValue() === "first draft\nsecond line", "the first draft changed on return");
+    const sent = [];
+    await tab.route("**/api/sessions/needle/messages", async (route) => {
+      const payload = route.request().postDataJSON();
+      sent.push(payload);
+      await route.fulfill({ json: { ok: true, requestId: payload.requestId } });
+    });
+    await tab.locator("#send").click();
+    await tab.waitForFunction(() => !document.querySelector("#composer").value);
+    expect(sent.length === 1 && sent[0].text === "first draft\nsecond line", JSON.stringify(sent));
+    stored = await tab.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("rct.draft.")));
+    expect(stored.length === 1, `the sent draft remained stored: ${JSON.stringify(stored)}`);
+    await tab.reload();
+    await tab.waitForFunction(() => document.querySelector("#title")?.textContent.includes("needle"));
+    expect(await composer.inputValue() === "", "a sent draft came back after reload");
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2342,6 +2390,7 @@ async (page) => {
     await checkPhoneUsageBottom();
     await checkLanguage();
     await checkAnswers();
+    await checkDrafts();
     await Promise.all([
       checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),

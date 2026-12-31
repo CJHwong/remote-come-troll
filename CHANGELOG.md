@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Unsent text in the web console composer stays with its session and host in browser storage.
+  A page refresh, a closed tab or a browser restart restores the draft.
+
 ## [0.17.0] - 2026-12-31
 
 ### Added
