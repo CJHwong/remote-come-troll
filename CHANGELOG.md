@@ -10,6 +10,8 @@ All notable changes to this project are recorded here. The format follows
 
 - The macOS app opens the web console in an in-app window. Each menu click reuses
   that window, and links that ask for a new window open in the default browser.
+- Focusing the message box clears an unread reply, except permission prompts and
+  running task notices.
 
 ### Changed
 

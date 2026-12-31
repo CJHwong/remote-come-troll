@@ -104,5 +104,20 @@ async (page) => {
     await dot(other, "ready").waitFor({ state: "attached" });
     expect((await selected()) === other, "a tap did not open its session");
   }
+  if (step === "focus") {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(400);
+    const opened = await selected();
+    await dot(opened, "attention").waitFor();
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.locator("#composer").click();
+    await dot(opened, "ready").waitFor();
+    expect((await selected()) === opened, "focusing the message box opened another session");
+    // The session that did not get focus stays unread until its row is clicked.
+    const other = opened === "first" ? "second" : "first";
+    await dot(other, "attention").waitFor();
+    await row(other).locator(".thread-title").click();
+    await dot(other, "ready").waitFor();
+  }
   return `Status clear step ${step} passed.`;
 }

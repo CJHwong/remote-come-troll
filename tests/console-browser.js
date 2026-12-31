@@ -2508,6 +2508,71 @@ async (page) => {
     await context.close();
   }
 
+  async function checkFocusClear() {
+    const { tab, close } = await open(DESKTOP, false);
+    const server = await withAgents(tab);
+    await choose(tab, "needle");
+    const acks = [];
+    let finished = 0;
+    let hold = null;
+    await tab.route("**/acknowledge", async (route) => {
+      acks.push(route.request().postDataJSON());
+      if (hold) await hold;
+      await route.fulfill({ json: { ok: true } });
+      finished += 1;
+    });
+    const attention = (receipt, extra = {}) => ({
+      status: "needs_you", dotState: "attention", needsInput: false, tasks: 0, receipt, ...extra,
+    });
+    const box = tab.locator("#composer");
+    const blur = () => tab.evaluate(() => document.activeElement?.blur());
+    await server.tell("needle", attention({ at: 100 }));
+    await blur();
+    await box.click();
+    await until(tab, () => acks.length === 1, "focusing the message box did not clear the unread status");
+    expect(acks[0].expectedHost === "Local" && acks[0].receipt?.at === 100, JSON.stringify(acks[0]));
+    await blur();
+    await box.click();
+    await tab.waitForTimeout(300);
+    expect(acks.length === 1, "focusing again sent a second clear for the same reply");
+
+    // A new reply has a new receipt, and one clear per session is in flight at a time.
+    await server.tell("needle", attention({ at: 101 }));
+    await blur();
+    let release;
+    hold = new Promise((resolve) => { release = resolve; });
+    await box.click();
+    await until(tab, () => acks.length === 2, "a new reply did not clear on focus");
+    await blur();
+    await box.click();
+    await tab.waitForTimeout(300);
+    expect(acks.length === 2 && finished === 1, "focus sent a second clear while the first was in flight");
+    hold = null;
+    release();
+    await until(tab, () => finished === 2, "the held clear did not finish");
+
+    // A running task notice stays unread.
+    await server.tell("needle", attention({ at: 102 }, { tasks: 1 }));
+    await blur();
+    await box.click();
+    await tab.waitForTimeout(300);
+    expect(acks.length === 2, "focus cleared a running task notice");
+
+    // A permission prompt takes the message box away, and a focus event must not clear it.
+    await server.tell("needle", attention({ at: 103 }, { needsInput: true }));
+    await blur();
+    await until(tab, () => box.isDisabled(), "the message box is enabled during a permission prompt");
+    await tab.evaluate(() => document.querySelector("#composer").dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+    await tab.waitForTimeout(300);
+    expect(acks.length === 2, "focus cleared a permission prompt");
+
+    await server.tell("needle", attention({ at: 104 }));
+    await blur();
+    await box.click();
+    await until(tab, () => acks.length === 3, "focus did not clear after the task and prompt ended");
+    await close();
+  }
+
   async function checkJumpPalette() {
     for (const scheme of ["light", "dark"]) {
       const { tab, close } = await open(DESKTOP, false, scheme);
@@ -2557,6 +2622,7 @@ async (page) => {
     await checkDrafts();
     await checkRefreshIndicator();
     await checkLaunchSelection();
+    await checkFocusClear();
     await checkJumpPalette();
     await Promise.all([
       checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
