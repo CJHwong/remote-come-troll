@@ -6,6 +6,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-31
+
+### Added
+
+- Named start commands through `[[starter]]` presets. A preset sets a display label, runtime,
+  executable or zsh function, arguments, and an optional `hosts` list. The New Session dialog
+  shows a starter only for its listed machines, and the server refuses it on other machines.
+- A new session starts in a new window of the tmux session that holds the most agent sessions.
+  If no tmux session holds an agent, it starts a new detached tmux session. A failed start
+  closes only its new window.
+- The New Session dialog shows the captured pane output when a wrapper refuses to start, such
+  as an expired credential.
+- The audit log records the starter name and session id in each `session.start` entry.
+- A Copy file path button in the file preview header.
+
 ## [0.16.0] - 2026-12-30
 
 ### Added
