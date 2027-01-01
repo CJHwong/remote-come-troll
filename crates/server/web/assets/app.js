@@ -1572,6 +1572,14 @@ function markUserScroll() {
   }, 700);
 }
 
+const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+
+/** After a press on plain text the page itself has the keys, and the conversation scrolls. */
+function scrollsChat({ key, target }) {
+  if (!SCROLL_KEYS.has(key) || (key === " " && target.closest("button, summary, a"))) return false;
+  return target === document.body || chatEl.contains(target);
+}
+
 function setRailFromPointer(event) {
   const rect = msgRail.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (event.clientY - rect.top) / Math.max(1, rect.height)));
@@ -5346,6 +5354,12 @@ function bind() {
     markUserScroll();
   }, { passive: true });
   chatEl.addEventListener("pointerdown", () => {
+    ui.anchorUser = false;
+    ui.earlierAnchor = null;
+    markUserScroll();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!scrollsChat(event)) return;
     ui.anchorUser = false;
     ui.earlierAnchor = null;
     markUserScroll();

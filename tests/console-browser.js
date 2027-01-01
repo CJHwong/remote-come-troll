@@ -2877,6 +2877,35 @@ async (page) => {
     await close();
   }
 
+  // Your message stays at the top while the agent works, until you scroll.
+  async function checkScrollKeys() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    await tab.route("**/sessions/*/messages", (route) => route.fulfill({ json: { ok: true } }));
+    await choose(tab, "needle");
+    await tellState(tab, { nextSeq: 900, messages: [said(900, "A long answer.\n\n".repeat(120))] });
+    await tab.locator("#composer").fill("Go on");
+    await tab.locator("#composer").press("Enter");
+    await tab.locator(".turn.user.sent").waitFor();
+    await tab.waitForTimeout(600);
+    const top = () => tab.locator("#chat").evaluate((chat) => chat.scrollTop);
+    const pinned = await top();
+    // A press on the text gives the keys to the conversation, and the send pinned the message again.
+    await tab.evaluate(() => {
+      const chat = document.querySelector("#chat");
+      chat.tabIndex = -1;
+      chat.focus();
+    });
+    await tab.keyboard.press("PageUp");
+    await until(tab, async () => (await top()) < pinned - 200, "PageUp does not scroll");
+    await tab.waitForTimeout(300);
+    const read = await top();
+    await tellState(tab, { nextSeq: 901, messages: [said(901, "More words.")] });
+    await tab.waitForTimeout(600);
+    expect(Math.abs((await top()) - read) < 5, `the page went from ${read} to ${await top()} by itself`);
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2896,7 +2925,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(),
+      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(), checkScrollKeys(),
     ]);
     await checkLargeScreen();
     return "";
