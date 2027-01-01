@@ -46,6 +46,7 @@
         </service>
         <receiver android:name=".WakeReceiver" android:exported="false"/>
         <receiver android:name=".ReplyReceiver" android:exported="false"/>
+        <receiver android:name=".DiscardReceiver" android:exported="false"/>
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

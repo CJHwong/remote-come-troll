@@ -120,18 +120,19 @@ class ReplyReceiver : BroadcastReceiver() {
         val text = RemoteInput.getResultsFromIntent(intent)
             ?.getCharSequence(Alerts.TYPED)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) return
-        val channel = Alerts.channel
-        if (channel == null) {
-            Alerts.replied(
-                context,
-                target,
-                text,
-                context.getString(R.string.app_closed_reply),
-            )
-            return
-        }
-        Alerts.sending(context, target)
         val request = "notice-${System.currentTimeMillis()}-${text.hashCode()}"
-        channel.invokeMethod("reply", target.map() + mapOf("text" to text, "request" to request))
+        val reply = Typed(request, target, text)
+        Unsent.hold(context, reply)
+        val channel = Alerts.channel
+            ?: return Alerts.replied(context, request, context.getString(R.string.app_closed_reply))
+        Alerts.sending(context, target)
+        channel.invokeMethod("reply", reply.map())
+    }
+}
+
+/** The person gives up a reply that did not arrive. */
+class DiscardReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        Alerts.discard(context, intent.data?.schemeSpecificPart ?: return)
     }
 }

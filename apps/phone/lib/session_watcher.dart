@@ -14,6 +14,7 @@ class SessionWatcher with WidgetsBindingObserver {
     required this.port,
     required this.token,
     required this.computer,
+    required this.endpoint,
     required Future<void> Function() restart,
     Notices? notices,
   }) : _notices = notices ?? AndroidNotices() {
@@ -34,6 +35,9 @@ class SessionWatcher with WidgetsBindingObserver {
 
   /// The name of the computer, for the notifications.
   final String computer;
+
+  /// The identity of the computer. Its name can change, and two can share one.
+  final String endpoint;
   final Notices _notices;
   late final SessionFeed _feed;
   final Alerts _alerts = Alerts();
@@ -110,7 +114,7 @@ class SessionWatcher with WidgetsBindingObserver {
     if (_closed) return;
     await _notices.keep(board.unread);
     for (final alert in board.alerts) {
-      await _notices.alert(alert, computer);
+      await _notices.alert(alert, computer, endpoint);
       await _notices.note(
         'alert ${alert.session.kind.name} ${_age(alert.session)}',
       );
@@ -170,7 +174,7 @@ class SessionWatcher with WidgetsBindingObserver {
             text: reply.text,
             requestId: reply.request,
           );
-    await _notices.replied(reply, problem);
+    await _notices.replied(reply.request, problem);
     await _notices.note(problem == null ? 'reply sent' : 'reply failed');
   });
 

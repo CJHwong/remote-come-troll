@@ -3,7 +3,6 @@ package com.hoss.remote_come_troll_phone
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
@@ -161,9 +160,13 @@ class MainActivity : FlutterActivity() {
                 "live" -> showLive(values)
                 "alert" -> Alerts.alert(this, values)
                 "keep" -> Alerts.keep(this, (call.arguments as List<*>).map { "$it" }.toSet())
-                "replied" -> Alerts.replied(
-                    this, Target.of(values), "${values["text"]}", values["problem"] as String?,
-                )
+                "replied" -> Alerts.replied(this, "${values["request"]}", values["problem"] as String?)
+                "unsent" -> {
+                    val waiting = Unsent.waiting(this, "${call.arguments}")
+                    return@setMethodCallHandler result.success(waiting.map { it.map() })
+                }
+                "discard" -> Alerts.discard(this, "${call.arguments}")
+                "forget" -> Alerts.forget(this, "${call.arguments}")
                 "awake" -> Alerts.awake(this)
                 "note" -> Alerts.note(this, "${call.arguments}")
                 "stop" -> stopAlerts()
@@ -186,12 +189,13 @@ class MainActivity : FlutterActivity() {
 
     private fun stopAlerts() {
         AlertService.stop(this)
-        getSystemService(NotificationManager::class.java).cancelAll()
+        Alerts.keep(this, emptySet())
     }
 
     override fun onDestroy() {
         // The Flutter side ends with this activity, and nothing reads the sessions then.
         Alerts.channel = null
+        Unsent.underway().forEach { Alerts.replied(this, it, getString(R.string.app_closed_reply)) }
         AlertService.stop(this)
         super.onDestroy()
     }

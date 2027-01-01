@@ -15,6 +15,7 @@ import 'l10n.dart';
 import 'notices.dart';
 import 'palette.dart';
 import 'probe.dart';
+import 'unsent_replies.dart';
 
 class BrowserPage extends StatefulWidget {
   const BrowserPage({
@@ -22,12 +23,18 @@ class BrowserPage extends StatefulWidget {
     required this.port,
     required this.restart,
     required this.token,
+    required this.notices,
+    required this.endpoint,
     this.saved = const [],
     this.refusal,
     this.opened,
   });
 
   final int port;
+
+  /// Where the replies that did not arrive wait, and the computer they belong to.
+  final Notices notices;
+  final String endpoint;
 
   /// The session of a tapped notification. The page opens it and clears this.
   final ValueNotifier<OpenTarget?>? opened;
@@ -48,7 +55,7 @@ class BrowserPage extends StatefulWidget {
   State<BrowserPage> createState() => _BrowserPageState();
 }
 
-class _BrowserPageState extends State<BrowserPage> {
+class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   late final WebViewController _controller;
   late final ConsoleSession _session = ConsoleSession(
     token: widget.token,
@@ -58,6 +65,11 @@ class _BrowserPageState extends State<BrowserPage> {
   )..addListener(_sessionChanged);
   static const _native = MethodChannel('remote_come_troll/native');
   final _seal = BridgeSeal();
+  late final UnsentReplies _unsent = UnsentReplies(
+    widget.notices,
+    widget.endpoint,
+    onPlaced: _placed,
+  );
   bool _loading = true;
   String? _error;
 
@@ -147,6 +159,7 @@ class _BrowserPageState extends State<BrowserPage> {
             _ready = true;
             unawaited(_lockZoom());
             unawaited(_openTapped());
+            unawaited(_deliverUnsent());
             unawaited(_installPhoneBridge());
           },
           onWebResourceError: (error) {
@@ -175,6 +188,7 @@ class _BrowserPageState extends State<BrowserPage> {
       unawaited(platform.setOnShowFileSelector(_chooseImages));
     }
     widget.opened?.addListener(_tapped);
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_open());
   }
 
@@ -224,7 +238,50 @@ class _BrowserPageState extends State<BrowserPage> {
     );
   }
 
-  void _tapped() => unawaited(_openTapped());
+  void _tapped() {
+    unawaited(_openTapped());
+    unawaited(_deliverUnsent());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_deliverUnsent());
+  }
+
+  Future<void> _deliverUnsent() async {
+    if (!_ready) return;
+    try {
+      await _unsent.deliver(_place);
+    } on Exception catch (error) {
+      // The phone keeps the text, and the next return to the app tries again. The
+      // message of the error can hold the text, so only its type goes to the log.
+      debugPrint('Could not move an unsent reply (${error.runtimeType}).');
+    }
+  }
+
+  Future<bool?> _place(UnsentReply reply) async {
+    if (!_ready || !await _showsConsole()) return false;
+    final words = [reply.target.id, reply.target.host, reply.text];
+    final answer = await _controller.runJavaScriptReturningResult(
+      'window.rcTrollDraft '
+      '? Number(window.rcTrollDraft(${words.map(jsonEncode).join(', ')})) : -1',
+    );
+    return answer == -1 ? null : answer == 1;
+  }
+
+  void _placed(UnsentReply reply) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          L10n.t(
+            'Your reply to {title} was not confirmed. It is in the message box of that session.',
+            {'title': reply.title},
+          ),
+        ),
+      ),
+    );
+  }
 
   Future<void> _lockZoom() async {
     try {
@@ -261,6 +318,8 @@ class _BrowserPageState extends State<BrowserPage> {
   @override
   void dispose() {
     widget.opened?.removeListener(_tapped);
+    WidgetsBinding.instance.removeObserver(this);
+    _unsent.close();
     _session
       ..removeListener(_sessionChanged)
       ..dispose();

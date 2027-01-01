@@ -77,6 +77,8 @@ class _HomePageState extends State<HomePage> {
   String _problem = '';
   String _detail = '';
 
+  late final Notices _notices = widget.notices ?? AndroidNotices();
+
   PipeTransport get _pipe => widget.transport ?? _dumbpipe;
 
   @override
@@ -163,6 +165,7 @@ class _HomePageState extends State<HomePage> {
       );
       if (replace != true) continue;
       final next = await _store.remove(_connections, saved.endpoint);
+      await _dropUnsent(saved.endpoint);
       if (!mounted) return;
       setState(() => _connections = next);
     }
@@ -324,12 +327,15 @@ class _HomePageState extends State<HomePage> {
       token: () => _tokenFor(entry.endpoint),
       restart: () => _restart(entry.endpoint),
       computer: entry.label,
-      notices: widget.notices,
+      endpoint: entry.endpoint,
+      notices: _notices,
     );
     unawaited(watcher.start());
     final page = BrowserPage(
       port: entry.pairing.port,
       opened: watcher.opened,
+      notices: _notices,
+      endpoint: entry.endpoint,
       token: () => _tokenFor(entry.endpoint),
       restart: () => _restart(entry.endpoint),
       refusal: _pipe.refusal,
@@ -485,12 +491,22 @@ class _HomePageState extends State<HomePage> {
     });
     await _pipe.stop();
     final next = await _store.remove(_connections, endpoint);
+    await _dropUnsent(endpoint);
     if (!mounted) return;
     setState(() => _connections = next);
     // A failed computer was removed, and the working one is still active.
     // Go back to it, or the page has no way out.
     final working = next.current;
     if (working != null) await _connect(working.pairing, open: true);
+  }
+
+  /// A reply that never arrived is private text, so it goes with its computer.
+  Future<void> _dropUnsent(String endpoint) async {
+    try {
+      await _notices.forget(endpoint);
+    } on Exception catch (error) {
+      debugPrint('Could not delete unsent replies (${error.runtimeType}).');
+    }
   }
 
   @override

@@ -141,6 +141,8 @@ class L10n {
     "Update the app or the computer so both use the same version.":
         "請更新應用程式或電腦，讓兩者使用相同版本。",
     "Use link": "使用連結",
+    "Your reply to {title} was not confirmed. It is in the message box of that session.":
+        "你給 {title} 的回覆未確認送達。內容已放入該工作階段的訊息框。",
     "computer {short}": "電腦 {short}",
     "failed": "失敗",
     "finished": "已完成",

@@ -1,4 +1,6 @@
+import 'package:remote_come_troll_phone/alerts.dart';
 import 'package:remote_come_troll_phone/connections.dart';
+import 'package:remote_come_troll_phone/notices.dart';
 import 'package:remote_come_troll_phone/transport.dart';
 
 /// Secure storage stand-in. A second store over the same map is an app restart.
@@ -85,4 +87,80 @@ class FakeTransport implements PipeTransport {
 
   @override
   Future<String?> endpointId(String ticket) => fakeEndpoint(ticket);
+}
+
+/// The notification list of the phone, without Android.
+class FakeNotices implements Notices {
+  final List<String> log = [];
+  bool permitted = true;
+  OpenTarget? tapped;
+  void Function()? onOpened;
+  void Function(Reply reply)? onReply;
+
+  /// The computer of each alert.
+  final List<String> endpoints = [];
+
+  /// The replies the phone still keeps, by computer.
+  final Map<String, List<UnsentReply>> kept = {};
+
+  @override
+  void listen({
+    required void Function() onOpened,
+    required void Function(Reply reply) onReply,
+    required void Function() onPoke,
+  }) {
+    this.onOpened = onOpened;
+    this.onReply = onReply;
+  }
+
+  @override
+  Future<bool> allowed() async => permitted;
+
+  @override
+  Future<void> live(String title, List<String> lines, String computer) async =>
+      log.add('live $title');
+
+  @override
+  Future<void> alert(Alert alert, String computer, String endpoint) async {
+    endpoints.add(endpoint);
+    log.add('alert ${alert.session.title}, ${alert.text}');
+  }
+
+  @override
+  Future<void> keep(Set<String> unread) async => log.add('keep $unread');
+
+  @override
+  Future<void> replied(String request, String? problem) async =>
+      log.add('replied $request $problem');
+
+  @override
+  Future<List<UnsentReply>> unsent(String endpoint) async => [
+    ...?kept[endpoint],
+  ];
+
+  @override
+  Future<void> discard(String request) async {
+    for (final replies in kept.values) {
+      replies.removeWhere((reply) => reply.request == request);
+    }
+  }
+
+  @override
+  Future<void> forget(String endpoint) async => kept.remove(endpoint);
+
+  @override
+  Future<OpenTarget?> takeOpened() async {
+    final target = tapped;
+    tapped = null;
+    return target;
+  }
+
+  @override
+  Future<void> awake() async => log.add('awake');
+
+  @override
+  Future<void> note(String line) async {}
+
+  @override
+  Future<void> stop() async => log.add('stop');
 }

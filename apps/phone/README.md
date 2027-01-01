@@ -32,6 +32,8 @@ The app asks for two permissions on the first connection: to show notifications,
 - Alerts come from the connected computer and the machines it watches.
 - A message from another agent that [waits for you](../../docs/guides.md#release-a-held-message) makes an alert too.
 - A notification holds the session name and its state. The lock screen never shows message text.
+- A reply from a notification that does not arrive for sure stays in the private files of the app. The next time the console of that computer is open, the app puts the text in the message box of its session and deletes its own copy. **Discard** in the notification deletes it too, and so does **Remove this computer**. With an older version on the computer, the text stays on the phone.
+- Alerts stay quiet while the app is in front. The app keeps the screen on for five minutes after the last touch, and then the screen timeout of the phone applies.
 - Swipe the app away to stop the connection and the alerts.
 - The app writes when each alert came, how old it was, and the battery level to `Android/data/com.hoss.remote_come_troll_phone/files/alerts.log`. The log holds no names and no text.
 

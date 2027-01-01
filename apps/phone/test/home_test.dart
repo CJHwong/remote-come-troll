@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_come_troll_phone/browser_page.dart';
 import 'package:remote_come_troll_phone/connections.dart';
 import 'package:remote_come_troll_phone/home.dart';
+import 'package:remote_come_troll_phone/notices.dart';
 import 'package:remote_come_troll_phone/pairing.dart';
 import 'package:remote_come_troll_phone/probe.dart';
 
@@ -25,6 +26,9 @@ class Harness {
   /// The host name the computer reports for each token.
   final Map<String, String> hosts = {};
   String? nextScan;
+
+  /// Without permission no stream starts, and the kept replies still work.
+  final notices = FakeNotices()..permitted = false;
   BrowserPage? console;
   String _lastTicket = '';
 
@@ -36,6 +40,7 @@ class Harness {
       checkToken: (_, token) async =>
           TokenCheck(tokenStatus[token] ?? 200, host: hosts[token]),
       scanner: (_) async => nextScan,
+      notices: notices,
       console: (page) {
         console = page;
         return Scaffold(
@@ -280,6 +285,25 @@ void main() {
     final restarted = Harness(memory);
     await restarted.start(tester);
     expect(find.text('console switch Office-Mac (bbbbbbbb)'), findsOneWidget);
+  });
+
+  testWidgets('a removed computer takes its unsent replies with it', (
+    tester,
+  ) async {
+    final harness = await openA(tester, MemoryStore());
+    for (final letter in ['a', 'b']) {
+      harness.notices.kept[endpointFor(letter)] = [
+        UnsentReply(
+          request: letter,
+          target: const OpenTarget('run', 'Local'),
+          title: 'Fix the lamp',
+          text: 'private words',
+        ),
+      ];
+    }
+    await tester.tap(find.text('console disconnect'));
+    await tester.pumpAndSettle();
+    expect(harness.notices.kept.keys, [endpointFor('b')]);
   });
 
   /// Scan computer B, which reports the same name as the saved computer A. Rotate

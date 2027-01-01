@@ -7,6 +7,7 @@
     <string name="channel_finished">已完成</string>
     <string name="more">以及其他 %1$d 項</string>
     <string name="action_reply">回覆</string>
+    <string name="action_discard">捨棄</string>
     <string name="reply_to">回覆 %1$s</string>
     <string name="sending_reply">正在傳送你的回覆</string>
     <string name="reply_sent">回覆已傳送</string>
