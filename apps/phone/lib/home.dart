@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'browser_page.dart';
+import 'connection_controls.dart';
 import 'connections.dart';
 import 'l10n.dart';
 import 'console_state.dart';
@@ -76,6 +77,8 @@ class _HomePageState extends State<HomePage> {
   String _problem = '';
   String _detail = '';
 
+  late final Notices _notices = widget.notices ?? AndroidNotices();
+
   PipeTransport get _pipe => widget.transport ?? _dumbpipe;
 
   @override
@@ -134,6 +137,8 @@ class _HomePageState extends State<HomePage> {
         _fallback = null;
         _connected = true;
       });
+      if (pairing.code.isNotEmpty) await _offerReplacement(entry);
+      if (!_current(version)) return;
       if (open) await _pushBrowser(entry);
     } on Object catch (error) {
       if (!_current(version)) return;
@@ -145,6 +150,49 @@ class _HomePageState extends State<HomePage> {
       if (_current(version)) setState(() => _busy = false);
     }
   }
+
+  /// Rotate address gives a computer a new endpoint id, so its old entry here is dead.
+  /// Two computers can also share one name, so only the person can tell.
+  Future<void> _offerReplacement(SavedConnection entry) async {
+    final old = _connections.others().where(
+      (saved) => entry.name != null && saved.name == entry.name,
+    );
+    for (final saved in old.toList()) {
+      if (!mounted) return;
+      final replace = await showDialog<bool>(
+        context: context,
+        builder: (context) => _replaceDialog(context, saved),
+      );
+      if (replace != true) continue;
+      final next = await _store.remove(_connections, saved.endpoint);
+      await _dropUnsent(saved.endpoint);
+      if (!mounted) return;
+      setState(() => _connections = next);
+    }
+  }
+
+  Widget _replaceDialog(
+    BuildContext context,
+    SavedConnection old,
+  ) => AlertDialog(
+    title: Text(L10n.t('Replace the old entry?')),
+    content: Text(
+      L10n.t(
+        '{label} has the same name. After Rotate address on the computer, the old entry no longer connects.',
+        {'label': old.label},
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context, false),
+        child: Text(L10n.t('Keep both')),
+      ),
+      TextButton(
+        onPressed: () => Navigator.pop(context, true),
+        child: Text(L10n.t('Replace')),
+      ),
+    ],
+  );
 
   /// Start the forward and prove the token. Returns the entry to save, or
   /// null when a newer attempt replaced this one.
@@ -279,15 +327,17 @@ class _HomePageState extends State<HomePage> {
       token: () => _tokenFor(entry.endpoint),
       restart: () => _restart(entry.endpoint),
       computer: entry.label,
-      notices: widget.notices,
+      endpoint: entry.endpoint,
+      notices: _notices,
     );
     unawaited(watcher.start());
     final page = BrowserPage(
       port: entry.pairing.port,
       opened: watcher.opened,
+      notices: _notices,
+      endpoint: entry.endpoint,
       token: () => _tokenFor(entry.endpoint),
       restart: () => _restart(entry.endpoint),
-      pairingUri: entry.pairing.toStoredUri(),
       refusal: _pipe.refusal,
       saved: [
         for (final other in _connections.others())
@@ -441,12 +491,22 @@ class _HomePageState extends State<HomePage> {
     });
     await _pipe.stop();
     final next = await _store.remove(_connections, endpoint);
+    await _dropUnsent(endpoint);
     if (!mounted) return;
     setState(() => _connections = next);
     // A failed computer was removed, and the working one is still active.
     // Go back to it, or the page has no way out.
     final working = next.current;
     if (working != null) await _connect(working.pairing, open: true);
+  }
+
+  /// A reply that never arrived is private text, so it goes with its computer.
+  Future<void> _dropUnsent(String endpoint) async {
+    try {
+      await _notices.forget(endpoint);
+    } on Exception catch (error) {
+      debugPrint('Could not delete unsent replies (${error.runtimeType}).');
+    }
   }
 
   @override

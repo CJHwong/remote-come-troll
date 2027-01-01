@@ -22,7 +22,7 @@ Use the debug build in an emulator only. On a real phone, install the [release b
 1. Start the desktop web server, open **Connect**, and turn on remote access. Choose **Pair New Device**. The QR code holds a reachability ticket and a single-use code. The code expires after ten minutes, and the panel shows the time left.
 2. Scan the private QR code in the Android app. Keep the code out of logs and screenshots. The phone exchanges the code for a device token and stores it in secure storage.
 3. Confirm the phone and web console show the same tmux sessions. Standalone terminal tabs stay in the Mac menu. Background and reopen the app, change networks and verify the saved token reconnects. A disconnected SSH machine should leave local sessions usable.
-4. To revoke one device, press **Revoke** on its row in **Connect**. Press **Revoke all devices** to clear the list. A revoked device loses its session immediately and must scan a fresh code to return. **Rotate address** replaces the host identity and ticket; enrolled devices need the new QR ticket, but keep their saved token.
+4. To revoke one device, press **Revoke** on its row in **Connect**. Press **Revoke all devices** to clear the list. A revoked device loses its session immediately and must scan a fresh code to return. **Rotate address** replaces the host identity and ticket. Each phone then needs a new code from **Pair New Device**. After the scan, the app offers to replace the old entry of that computer.
 
 ## Notifications
 
@@ -32,6 +32,8 @@ The app asks for two permissions on the first connection: to show notifications,
 - Alerts come from the connected computer and the machines it watches.
 - A message from another agent that [waits for you](../../docs/guides.md#release-a-held-message) makes an alert too.
 - A notification holds the session name and its state. The lock screen never shows message text.
+- A reply from a notification that does not arrive for sure stays in the private files of the app. The next time the console of that computer is open, the app puts the text in the message box of its session and deletes its own copy. **Discard** in the notification deletes it too, and so does **Remove this computer**. With an older version on the computer, the text stays on the phone.
+- Alerts stay quiet while the app is in front. The app keeps the screen on for five minutes after the last touch, and then the screen timeout of the phone applies.
 - Swipe the app away to stop the connection and the alerts.
 - The app writes when each alert came, how old it was, and the battery level to `Android/data/com.hoss.remote_come_troll_phone/files/alerts.log`. The log holds no names and no text.
 

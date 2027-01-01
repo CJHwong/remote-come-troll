@@ -2,57 +2,11 @@ import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:remote_come_troll_phone/alerts.dart';
 import 'package:remote_come_troll_phone/notices.dart';
 import 'package:remote_come_troll_phone/session_feed.dart';
 import 'package:remote_come_troll_phone/session_watcher.dart';
 
-class FakeNotices implements Notices {
-  final List<String> log = [];
-  bool permitted = true;
-  OpenTarget? tapped;
-  void Function()? onOpened;
-
-  @override
-  void listen({
-    required void Function() onOpened,
-    required void Function(Reply reply) onReply,
-    required void Function() onPoke,
-  }) => this.onOpened = onOpened;
-
-  @override
-  Future<bool> allowed() async => permitted;
-
-  @override
-  Future<void> live(String title, List<String> lines, String computer) async =>
-      log.add('live $title');
-
-  @override
-  Future<void> alert(Alert alert, String computer) async =>
-      log.add('alert ${alert.session.title}, ${alert.text}');
-
-  @override
-  Future<void> keep(Set<String> unread) async => log.add('keep $unread');
-
-  @override
-  Future<void> replied(Reply reply, String? problem) async {}
-
-  @override
-  Future<OpenTarget?> takeOpened() async {
-    final target = tapped;
-    tapped = null;
-    return target;
-  }
-
-  @override
-  Future<void> awake() async => log.add('awake');
-
-  @override
-  Future<void> note(String line) async {}
-
-  @override
-  Future<void> stop() async => log.add('stop');
-}
+import 'support.dart';
 
 String frame(String kind) => jsonEncode({
   'sessions': [
@@ -79,6 +33,7 @@ void main() {
       port: 1,
       token: () async => null,
       computer: 'desk',
+      endpoint: 'desk-id',
       restart: () async {},
       notices: notices,
     );
@@ -173,12 +128,41 @@ void main() {
     await watcher.close();
   });
 
+  testWidgets('an alert names its computer, and a reply ends by its request', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await begin(tester);
+    leave(tester);
+    watcher.read(frame('working'));
+    watcher.read(frame('finished'));
+    await tester.pump();
+    expect(notices.endpoints, ['desk-id']);
+    notices.onReply!(
+      const Reply(
+        target: OpenTarget('run', 'Local'),
+        paneId: '%1',
+        text: 'private words',
+        request: 'notice-1',
+      ),
+    );
+    await tester.pump();
+    expect(
+      notices.log.last,
+      'replied notice-1 This phone is not connected to the computer.',
+    );
+    expect(notices.log.join(), isNot(contains('private words')));
+    comeBack(tester);
+    await watcher.close();
+  });
+
   testWidgets('without permission nothing runs', (tester) async {
     notices.permitted = false;
     watcher = SessionWatcher(
       port: 1,
       token: () async => null,
       computer: 'desk',
+      endpoint: 'desk-id',
       restart: () async {},
       notices: notices,
     );

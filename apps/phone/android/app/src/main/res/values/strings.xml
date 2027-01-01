@@ -7,6 +7,7 @@
     <string name="channel_finished">Finished</string>
     <string name="more">and %1$d more</string>
     <string name="action_reply">Reply</string>
+    <string name="action_discard">Discard</string>
     <string name="reply_to">Reply to %1$s</string>
     <string name="sending_reply">Sending your reply</string>
     <string name="reply_sent">Reply sent</string>

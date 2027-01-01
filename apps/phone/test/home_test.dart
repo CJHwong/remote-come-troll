@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_come_troll_phone/browser_page.dart';
 import 'package:remote_come_troll_phone/connections.dart';
 import 'package:remote_come_troll_phone/home.dart';
+import 'package:remote_come_troll_phone/notices.dart';
 import 'package:remote_come_troll_phone/pairing.dart';
 import 'package:remote_come_troll_phone/probe.dart';
 
@@ -25,6 +26,9 @@ class Harness {
   /// The host name the computer reports for each token.
   final Map<String, String> hosts = {};
   String? nextScan;
+
+  /// Without permission no stream starts, and the kept replies still work.
+  final notices = FakeNotices()..permitted = false;
   BrowserPage? console;
   String _lastTicket = '';
 
@@ -36,6 +40,7 @@ class Harness {
       checkToken: (_, token) async =>
           TokenCheck(tokenStatus[token] ?? 200, host: hosts[token]),
       scanner: (_) async => nextScan,
+      notices: notices,
       console: (page) {
         console = page;
         return Scaffold(
@@ -280,6 +285,70 @@ void main() {
     final restarted = Harness(memory);
     await restarted.start(tester);
     expect(find.text('console switch Office-Mac (bbbbbbbb)'), findsOneWidget);
+  });
+
+  testWidgets('a removed computer takes its unsent replies with it', (
+    tester,
+  ) async {
+    final harness = await openA(tester, MemoryStore());
+    for (final letter in ['a', 'b']) {
+      harness.notices.kept[endpointFor(letter)] = [
+        UnsentReply(
+          request: letter,
+          target: const OpenTarget('run', 'Local'),
+          title: 'Fix the lamp',
+          text: 'private words',
+        ),
+      ];
+    }
+    await tester.tap(find.text('console disconnect'));
+    await tester.pumpAndSettle();
+    expect(harness.notices.kept.keys, [endpointFor('b')]);
+  });
+
+  /// Scan computer B, which reports the same name as the saved computer A. Rotate
+  /// address does this: the same Mac, with a new endpoint id.
+  Future<Harness> rotated(WidgetTester tester, MemoryStore memory) async {
+    await savedA(memory);
+    final harness = Harness(memory);
+    harness.hosts['token-a'] = 'Office-Mac.local';
+    await harness.start(tester);
+    harness.transport.issues['b'] = 'token-b';
+    harness.hosts['token-b'] = 'Office-Mac.local';
+    harness.nextScan = link('b', code: 'c' * 32);
+    await tester.tap(find.text('console scan'));
+    // The spinner behind the question never settles.
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('Replace the old entry?'), findsOneWidget);
+    expect(find.textContaining('Office-Mac (aaaaaaaa)'), findsOneWidget);
+    return harness;
+  }
+
+  testWidgets('a rotated computer can replace its old entry', (tester) async {
+    final harness = await rotated(tester, MemoryStore());
+    await tester.tap(find.text('Replace'));
+    await tester.pumpAndSettle();
+    expect(find.text('console open'), findsOneWidget);
+    final saved = await harness.saved();
+    expect(saved.entries.keys, [endpointFor('b')]);
+    expect(saved.active, endpointFor('b'));
+    expect(harness.console!.saved, isEmpty);
+  });
+
+  testWidgets('two computers with one name can both stay', (tester) async {
+    final harness = await rotated(tester, MemoryStore());
+    await tester.tap(find.text('Keep both'));
+    await tester.pumpAndSettle();
+    expect(find.text('console open'), findsOneWidget);
+    expect((await harness.saved()).entries.length, 2);
+
+    // Only a new pairing asks. Opening a saved computer does not.
+    await tester.tap(find.text('console switch Office-Mac (aaaaaaaa)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Replace the old entry?'), findsNothing);
+    expect(find.text('console open'), findsOneWidget);
   });
 
   testWidgets('an older install opens its migrated pairing', (tester) async {

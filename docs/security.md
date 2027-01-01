@@ -161,7 +161,9 @@ server kept no list. A key removed before the first start of this version is
 not revoked.
 
 Rotating the host identity replaces the Iroh endpoint key and the ticket.
-Enrolled device keys stay enrolled; they need the new ticket.
+Enrolled device keys stay enrolled on the computer. The phone app keeps each token
+under the endpoint id of its computer, so it never sends the old token to the new
+identity. Each phone needs a new code from **Pair New Device**.
 
 ## Request policy
 

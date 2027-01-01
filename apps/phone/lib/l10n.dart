@@ -44,7 +44,6 @@ class L10n {
     "Connection cancelled.": "連線已取消。",
     "Connection options": "連線選項",
     "Connection unavailable": "無法連線",
-    "Copy pairing link": "複製配對連結",
     "Could not connect with this pairing.": "無法使用此配對連線。",
     "Could not derive the device public key.": "無法產生裝置公開金鑰。",
     "Could not load the page.": "無法載入頁面。",
@@ -56,6 +55,7 @@ class L10n {
     "Failed": "失敗",
     "Finished": "已完成",
     "Has a question": "有問題",
+    "Keep both": "兩個都保留",
     "No alerts": "沒有通知",
     "No answer arrived from the computer.": "電腦沒有傳回回應。",
     "Not connected": "未連線",
@@ -67,7 +67,6 @@ class L10n {
     "Open the app to connect again.": "開啟應用程式以重新連線。",
     "Open {label}": "開啟 {label}",
     "Pair this phone again.": "請重新配對此手機。",
-    "Pairing link copied.": "已複製配對連結。",
     "Paste a pairing link": "貼上配對連結",
     "Paste pairing link": "貼上配對連結",
     "Point the camera at the QR code in the Connect panel.":
@@ -78,6 +77,8 @@ class L10n {
     "Remote access is on.": "遠端存取已開啟。",
     "Remove this computer": "移除此電腦",
     "Remove {label}": "移除 {label}",
+    "Replace": "取代",
+    "Replace the old entry?": "要取代舊項目嗎？",
     "Restart the connection": "重新啟動連線",
     "Retry": "重試",
     "Return to {label}": "返回 {label}",
@@ -140,6 +141,8 @@ class L10n {
     "Update the app or the computer so both use the same version.":
         "請更新應用程式或電腦，讓兩者使用相同版本。",
     "Use link": "使用連結",
+    "Your reply to {title} was not confirmed. It is in the message box of that session.":
+        "你給 {title} 的回覆未確認送達。內容已放入該工作階段的訊息框。",
     "computer {short}": "電腦 {short}",
     "failed": "失敗",
     "finished": "已完成",
@@ -153,6 +156,8 @@ class L10n {
     "{count} working": "{count} 項執行中",
     "{detail} Your connection to {label} is unchanged.":
         "{detail} 你與 {label} 的連線未變更。",
+    "{label} has the same name. After Rotate address on the computer, the old entry no longer connects.":
+        "{label} 的名稱相同。電腦輪換位址後，舊項目就無法再連線。",
     "{title}: {state}": "{title}：{state}",
   };
 }

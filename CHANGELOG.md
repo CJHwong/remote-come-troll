@@ -26,6 +26,9 @@ All notable changes to this project are recorded here. The format follows
 - The rotate dialog says that each phone needs a new code.
 - Tables in a message show as cards with a tinted header, and long text wraps. A
   wide table scrolls with its first column in place.
+- The phone screen can sleep after five minutes without a touch.
+- After Rotate address and a new scan, the phone offers to replace the old entry.
+  Copy pairing link is gone, because that link could not pair a phone.
 
 ### Fixed
 
@@ -52,6 +55,10 @@ All notable changes to this project are recorded here. The format follows
   the same words.
 - Table columns follow their alignment, and a bar inside code no longer splits a
   cell.
+- A notification reply that did not arrive is kept and returns to the message box of
+  its session. It needs the new server and the new phone app.
+- The phone connects again by itself when a computer comes back late.
+- Every connection control can be reached when the phone is on its side.
 
 ## [0.20.1] - 2027-01-01
 

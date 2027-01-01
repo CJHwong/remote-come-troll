@@ -11,7 +11,6 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
-import android.os.Bundle
 import android.os.PowerManager
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -23,6 +22,7 @@ class Target(private val values: Map<String, String>) {
     val id get() = values["id"].orEmpty()
     val host get() = values["host"].orEmpty()
     val title get() = values["title"].orEmpty()
+    val endpoint get() = values["endpoint"].orEmpty()
     val tag get() = "$host/$id"
 
     fun map() = values
@@ -34,7 +34,7 @@ class Target(private val values: Map<String, String>) {
     }
 
     companion object {
-        private val FIELDS = listOf("id", "host", "paneId", "title")
+        private val FIELDS = listOf("id", "host", "paneId", "title", "endpoint")
 
         fun of(values: Map<*, *>) = Target(FIELDS.associateWith { values[it] as? String ?: "" })
 
@@ -49,7 +49,9 @@ class Target(private val values: Map<String, String>) {
 object Alerts {
     const val LIVE = 1
     private const val ALERT = 2
-    private const val UNSENT = "unsent"
+
+    /** A reply that did not arrive. Its own number keeps a later alert from replacing it. */
+    private const val UNSENT = 3
     const val TYPED = "text"
 
     /** Where a tap, a reply or a wake goes. Null while no console is open. */
@@ -167,29 +169,57 @@ object Alerts {
     }
 
     /** A null problem means that the reply arrived. */
-    fun replied(context: Context, target: Target, text: String, problem: String?) {
-        if (problem == null) return sent(context, target)
-        val notice = base(context, "failed", target.title)
-            .setContentText(context.getString(R.string.reply_unconfirmed, problem))
-            .setStyle(Notification.BigTextStyle().bigText(context.getString(R.string.reply_body, problem, text)))
-            .setContentIntent(open(context, target))
-            .setAutoCancel(true)
-            .setGroup(target.tag)
-            .addExtras(Bundle().apply { putBoolean(UNSENT, true) })
-            // It holds the typed text, so it waits until the phone is unlocked.
-            .setVisibility(Notification.VISIBILITY_SECRET)
-        reply(context, target)?.let { notice.addAction(it) }
-        manager(context).notify(target.tag, ALERT, notice.build())
+    fun replied(context: Context, request: String, problem: String?) {
+        val reply = Unsent.settle(context, request) ?: return
+        if (problem == null) {
+            Unsent.remove(context, request)
+            return sent(context, reply.target)
+        }
+        val state = context.getString(R.string.reply_unconfirmed, problem)
+        // The entry that got the reply would go on saying that it is on its way.
+        val ended = progress(context, reply.target, state).setTimeoutAfter(4000)
+        manager(context).notify(reply.target.tag, ALERT, ended.build())
+        unsent(context, reply, problem, state)
     }
 
     /**
-     * Remove each session notification that is not in [unread]. One that holds a reply
-     * that did not arrive stays, because it has the only copy of the text.
+     * It stays after a tap, until the message box has the text. An older computer cannot
+     * take the text, and this is then the only place that shows it.
      */
+    private fun unsent(context: Context, reply: Typed, problem: String, state: String) {
+        val body = context.getString(R.string.reply_body, problem, reply.text)
+        val notice = base(context, "failed", reply.target.title)
+            .setContentText(state)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setContentIntent(open(context, reply.target))
+            .setGroup(reply.target.tag)
+            // It holds the typed text, so it waits until the phone is unlocked.
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .addAction(discardAction(context, reply.request))
+        manager(context).notify(reply.request, UNSENT, notice.build())
+    }
+
+    private fun discardAction(context: Context, request: String): Notification.Action {
+        // Two pending intents are the same to Android unless their data differ.
+        val intent = Intent(context, DiscardReceiver::class.java)
+            .setData(Uri.fromParts("reply", request, null))
+        val press = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+        val icon = Icon.createWithResource(context, R.drawable.ic_notice)
+        return Notification.Action.Builder(icon, context.getString(R.string.action_discard), press).build()
+    }
+
+    fun discard(context: Context, request: String) {
+        Unsent.remove(context, request)
+        manager(context).cancel(request, UNSENT)
+    }
+
+    fun forget(context: Context, endpoint: String) =
+        Unsent.forget(context, endpoint).forEach { manager(context).cancel(it, UNSENT) }
+
+    /** Remove the notification of each session that is not in [unread]. */
     fun keep(context: Context, unread: Set<String>) {
         manager(context).activeNotifications
             .filter { it.id == ALERT && it.tag !in unread }
-            .filterNot { it.notification.extras.getBoolean(UNSENT) }
             .forEach { manager(context).cancel(it.tag, ALERT) }
     }
 

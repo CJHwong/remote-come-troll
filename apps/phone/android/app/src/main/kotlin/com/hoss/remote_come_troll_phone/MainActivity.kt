@@ -3,7 +3,6 @@ package com.hoss.remote_come_troll_phone
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
@@ -15,6 +14,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.WebView
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -160,9 +160,13 @@ class MainActivity : FlutterActivity() {
                 "live" -> showLive(values)
                 "alert" -> Alerts.alert(this, values)
                 "keep" -> Alerts.keep(this, (call.arguments as List<*>).map { "$it" }.toSet())
-                "replied" -> Alerts.replied(
-                    this, Target.of(values), "${values["text"]}", values["problem"] as String?,
-                )
+                "replied" -> Alerts.replied(this, "${values["request"]}", values["problem"] as String?)
+                "unsent" -> {
+                    val waiting = Unsent.waiting(this, "${call.arguments}")
+                    return@setMethodCallHandler result.success(waiting.map { it.map() })
+                }
+                "discard" -> Alerts.discard(this, "${call.arguments}")
+                "forget" -> Alerts.forget(this, "${call.arguments}")
                 "awake" -> Alerts.awake(this)
                 "note" -> Alerts.note(this, "${call.arguments}")
                 "stop" -> stopAlerts()
@@ -170,6 +174,11 @@ class MainActivity : FlutterActivity() {
             }
             result.success(null)
         }
+    }
+
+    private fun keepScreenOn(on: Boolean) {
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (on) window.addFlags(flag) else window.clearFlags(flag)
     }
 
     private fun showLive(values: Map<*, *>) {
@@ -180,12 +189,13 @@ class MainActivity : FlutterActivity() {
 
     private fun stopAlerts() {
         AlertService.stop(this)
-        getSystemService(NotificationManager::class.java).cancelAll()
+        Alerts.keep(this, emptySet())
     }
 
     override fun onDestroy() {
         // The Flutter side ends with this activity, and nothing reads the sessions then.
         Alerts.channel = null
+        Unsent.underway().forEach { Alerts.replied(this, it, getString(R.string.app_closed_reply)) }
         AlertService.stop(this)
         super.onDestroy()
     }
@@ -198,7 +208,6 @@ class MainActivity : FlutterActivity() {
         // drive the authenticated session. A debug build stays open even so, which
         // is why a real phone needs the release build.
         WebView.setWebContentsDebuggingEnabled(false)
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // iroh resolves names through Android APIs. A standalone process has no
         // Java VM, so the pipe runs inside this app and receives both here.
         nativeInit(applicationContext)
@@ -218,6 +227,9 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "leave") {
                     // Like Home: the page and its connection stay ready behind the launcher.
                     moveTaskToBack(true)
+                    result.success(null)
+                } else if (call.method == "keepScreenOn") {
+                    keepScreenOn(call.arguments == true)
                     result.success(null)
                 } else if (call.method == "disableZoom") {
                     disableWebViewZoom()
