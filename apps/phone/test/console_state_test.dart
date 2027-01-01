@@ -43,18 +43,50 @@ void main() {
     expect(console.state, ConsoleState.revoked);
   });
 
-  test('a 403 or a 429 from /api/auth waits for a retry', () async {
-    final refused = session()..pageLoaded();
-    await refused.message('{"type":"auth-expired"}');
-    await refused.message('{"type":"auth-failed","status":403}');
-    expect(refused.state, ConsoleState.authExpired);
+  testWidgets('a 403, a 429 or no answer is tried again, then asks', (
+    tester,
+  ) async {
+    for (final status in [403, 429, 0]) {
+      sent.clear();
+      final console = session()..pageLoaded();
+      await console.message('{"type":"auth-expired"}');
+      for (final wait in ConsoleSession.retryWaits) {
+        await console.message('{"type":"auth-failed","status":$status}');
+        expect(console.state, ConsoleState.authenticating);
+        final before = sent.length;
+        // The page can report the same lost session during the wait.
+        await console.message('{"type":"auth-expired"}');
+        expect(sent.length, before);
+        await tester.pump(wait);
+        expect(sent.length, before + 1);
+      }
+      await console.message('{"type":"auth-failed","status":$status}');
+      expect(console.state, ConsoleState.authExpired);
+      await console.retry();
+      expect(sent.length, ConsoleSession.retryWaits.length + 2);
+      console.dispose();
+    }
+  });
 
-    final throttled = session()..pageLoaded();
-    await throttled.message('{"type":"auth-expired"}');
-    await throttled.message('{"type":"auth-failed","status":429}');
-    expect(throttled.state, ConsoleState.authExpired);
-    await throttled.retry();
+  testWidgets('a return to the app signs in again, but not when revoked', (
+    tester,
+  ) async {
+    final console = session()..pageLoaded();
+    await console.resumed();
+    expect(sent, isEmpty);
+    await console.message('{"type":"auth-expired"}');
+    await console.message('{"type":"auth-failed","status":0}');
+    await console.resumed();
+    expect(sent.length, 2);
+    await tester.pump(ConsoleSession.answerTimeout);
+    expect(console.state, ConsoleState.authExpired);
+    await console.resumed();
     expect(sent.length, 3);
+    await console.message('{"type":"auth-failed","status":401}');
+    await console.resumed();
+    expect(console.state, ConsoleState.revoked);
+    expect(sent.length, 3);
+    console.dispose();
   });
 
   test('a new server pid renews the session before the page notices', () async {
@@ -72,14 +104,24 @@ void main() {
     expect(console.state, ConsoleState.ready);
   });
 
-  test('a session lost again right after renewal stops the loop', () async {
+  testWidgets('a session that is lost after each renewal stops the loop', (
+    tester,
+  ) async {
     final console = session()..pageLoaded();
     await console.message('{"type":"auth-expired"}');
+    for (final wait in ConsoleSession.retryWaits) {
+      await console.message('{"type":"auth-ok"}');
+      now = now.add(const Duration(seconds: 1));
+      await console.message('{"type":"auth-expired"}');
+      expect(console.state, ConsoleState.authenticating);
+      await tester.pump(wait);
+    }
     await console.message('{"type":"auth-ok"}');
     now = now.add(const Duration(seconds: 1));
     await console.message('{"type":"auth-expired"}');
     expect(console.state, ConsoleState.authExpired);
-    expect(sent, ['token-a']);
+    expect(sent.length, ConsoleSession.retryWaits.length + 1);
+    console.dispose();
   });
 
   test('renewal reads the token at each use', () async {

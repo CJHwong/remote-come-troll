@@ -87,8 +87,9 @@ In the phone app, the page then asks the app for a new session. The page posts
 app sends the saved device token to `POST /api/auth` through
 `window.rcTrollAuthenticate`, only on the console origin. On success the page
 resumes without a reload and keeps any draft. Only a token that `POST /api/auth`
-refuses with 401 marks the phone as removed. A 403 or 429 waits for a retry. A
-pipe greeting refused with "device not enrolled" also marks the phone as removed.
+refuses with 401 marks the phone as removed. After a 403, a 429 or no answer, the app
+tries three more times, and again when you return to the app. The page ignores a late
+401 that belongs to an earlier session. A pipe greeting refused with "device not enrolled" also marks the phone as removed.
 A removed phone never renews by itself; it needs a new code from the computer.
 
 ## Pairing and revocation

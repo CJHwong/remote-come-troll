@@ -9,7 +9,8 @@ The probe seeds an enrolled device in an isolated trust.json, so no relay or pip
 is needed. The phone view signs in with that device token. A server restart drops
 the in-memory session. The page must post auth-expired, keep its DOM, and resume
 after window.rcTrollAuthenticate. A reload with no session must post
-auth-missing and recover after renewal. A restart without the device must end in
+auth-missing and recover after renewal. A late 401 of the old session must not end a
+new one. A restart without the device must end in
 auth-failed with status 401. Everything runs in a temporary home.
 """
 
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -142,6 +144,15 @@ def main(binary):
         assert second != first, "the restarted server kept its pid"
         print(f"Server restarted: pid {first} became {second}.")
         phase(root, session, server.origin, token, "expired")
+
+        # The page must wait for its answer before the server goes away, so the phase
+        # runs beside the restart.
+        with ThreadPoolExecutor() as pool:
+            late = pool.submit(phase, root, session, server.origin, token, "late")
+            time.sleep(2)
+            server.stop()
+            server.start()
+            late.result()
 
         server.stop()
         server.start()

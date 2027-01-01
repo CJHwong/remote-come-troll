@@ -92,6 +92,16 @@ class ConsoleSession extends ChangeNotifier {
   bool _renewing = false;
   DateTime? _renewedAt;
   Timer? _answer;
+  Timer? _again;
+  int _tries = 0;
+
+  /// The waits before the app signs in again by itself. After the last one, the
+  /// person decides, so a session that keeps failing never loops.
+  static const retryWaits = [
+    Duration(seconds: 2),
+    Duration(seconds: 5),
+    Duration(seconds: 15),
+  ];
 
   /// How long the page has to answer a renewal. An older page without
   /// rcTrollAuthenticate never answers.
@@ -109,6 +119,7 @@ class ConsoleSession extends ChangeNotifier {
     // A renewal sent to the previous document gets no answer. Without this,
     // its timer would mark the new, working page as expired.
     _answer?.cancel();
+    _again?.cancel();
     _renewing = false;
     if (blockingStates.contains(_state)) return;
     _set(ConsoleState.ready);
@@ -138,6 +149,7 @@ class ConsoleSession extends ChangeNotifier {
     final refused =
         _state == ConsoleState.revoked || _state == ConsoleState.repairRequired;
     if (previous != null && previous != health.pid && !refused) {
+      _tries = 0;
       await renew();
       return;
     }
@@ -179,13 +191,14 @@ class ConsoleSession extends ChangeNotifier {
     if (blockingStates.contains(_state) && _state != ConsoleState.authExpired) {
       return;
     }
+    if (_again?.isActive ?? false) return;
     final renewedAt = _renewedAt;
-    // A session that dies right after a renewal will die again. Stop and let
-    // the person choose instead of renewing in a loop.
+    // A session that dies right after a renewal can die again, so wait first.
     if (renewedAt != null && _clock().difference(renewedAt) < _settle) {
-      _set(ConsoleState.authExpired);
+      _later();
       return;
     }
+    _tries = 0;
     await renew();
   }
 
@@ -195,7 +208,31 @@ class ConsoleSession extends ChangeNotifier {
     // Only POST /api/auth refusing the token is a revocation. A 403 there is
     // the request policy (origin or content type), which a new pairing cannot
     // fix, so it waits for a retry like a throttle or a network error.
-    _set(status == 401 ? ConsoleState.revoked : ConsoleState.authExpired);
+    if (status == 401) {
+      _again?.cancel();
+      _set(ConsoleState.revoked);
+    } else {
+      _later();
+    }
+  }
+
+  /// Sign in again after a wait, or ask the person when the waits are used up.
+  void _later() {
+    _again?.cancel();
+    if (_tries == retryWaits.length) {
+      _set(ConsoleState.authExpired);
+      return;
+    }
+    _set(ConsoleState.authenticating);
+    _again = Timer(retryWaits[_tries++], () => unawaited(renew()));
+  }
+
+  /// The person came back to the app. A sign-in that failed while the app was
+  /// in the background, where Android can hold the network, starts over.
+  Future<void> resumed() async {
+    if (_state == ConsoleState.authExpired || (_again?.isActive ?? false)) {
+      await retry();
+    }
   }
 
   Future<bool> _fromConsole() async {
@@ -219,12 +256,14 @@ class ConsoleSession extends ChangeNotifier {
   /// The person asked to try again, so the loop guard starts over.
   Future<void> retry() {
     _renewedAt = null;
+    _tries = 0;
     return renew();
   }
 
   /// Ask the page to open a new session. Safe to call while one is running.
   Future<void> renew() async {
     if (_renewing) return;
+    _again?.cancel();
     _renewing = true;
     _set(ConsoleState.authenticating);
     final String? value;
@@ -258,6 +297,7 @@ class ConsoleSession extends ChangeNotifier {
   @override
   void dispose() {
     _answer?.cancel();
+    _again?.cancel();
     super.dispose();
   }
 }

@@ -63,6 +63,39 @@ async (page) => {
     return "After a server restart the page posted auth-expired once, kept the draft, and resumed the stream after rcTrollAuthenticate.";
   }
 
+  if (phase === "late") {
+    // The app can sign in first, while the page still waits for an answer about the old
+    // session. That answer must not end the new one.
+    let release;
+    const signedIn = new Promise((resolve) => { release = resolve; });
+    let asked;
+    const waiting = new Promise((resolve) => { asked = resolve; });
+    await page.evaluate(() => { window.__phoneMessages.length = 0; });
+    await page.route("**/api/session", async (route) => {
+      // While the server is away, there is no answer to hold.
+      const response = await route.fetch().catch(() => null);
+      if (!response) return route.abort();
+      asked(response.status());
+      await signedIn;
+      return route.fulfill({ response });
+    });
+    const status = await waiting;
+    if (status !== 401) throw new Error(`the old session got ${status}`);
+    const renewed = await page.evaluate((value) => window.rcTrollAuthenticate(value), token);
+    if (renewed !== true) throw new Error("rcTrollAuthenticate did not succeed");
+    const answered = page.waitForResponse((response) => response.url().endsWith("/api/session"));
+    release();
+    await answered;
+    await page.waitForTimeout(500);
+    await page.unroute("**/api/session");
+    if ((await messages()).some((message) => message.type === "auth-expired")) {
+      throw new Error("a late answer about the old session ended the new one");
+    }
+    await page.getByText("Server connected").waitFor({ timeout: 15000 });
+    await page.evaluate(() => { window.__phoneMessages.length = 0; });
+    return "A late 401 of the old session left the new session open.";
+  }
+
   if (phase === "missing") {
     // A reload with no token and a cookie the restarted server forgot: the page
     // has no session at all. That is auth-missing, not a refused token.
