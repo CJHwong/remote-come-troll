@@ -127,6 +127,15 @@ fn console_window() -> Option<(usize, u64, bool)> {
     .flatten()
 }
 
+/// The owner can click in another app while this check runs. That must not close the panel.
+fn ignore_other_apps(c: &Controller) {
+    let mut monitors = c.state().monitors.borrow_mut();
+    assert_eq!(monitors.len(), 2, "one monitor per place");
+    let others = monitors.remove(0);
+    // SAFETY: The monitor came from open(), and nothing else holds it now.
+    unsafe { NSEvent::removeMonitor(&others) };
+}
+
 fn panel_open() -> bool {
     main_call(|c| c.state().panel.isVisible()).unwrap_or(false)
 }
@@ -155,15 +164,7 @@ fn check_console_press() -> Result<(), String> {
     main_call(|c| {
         c.open();
         c.open();
-        assert_eq!(
-            c.state().monitors.borrow().len(),
-            2,
-            "one monitor per place"
-        );
-        // A real click in another app during this check must not close the panel.
-        let others = c.state().monitors.borrow_mut().remove(0);
-        // SAFETY: The monitor came from open(), and nothing else holds it now.
-        unsafe { NSEvent::removeMonitor(&others) };
+        ignore_other_apps(c);
     })
     .ok_or("the panel did not open once")?;
     until(panel_open, "the panel over the console")?;
@@ -199,7 +200,10 @@ fn check_icon_press() -> Result<(), String> {
         let window = button.window().expect("status bar window");
         (button, window.frame())
     };
-    main_call(|c| c.open());
+    main_call(|c| {
+        c.open();
+        ignore_other_apps(c);
+    });
     until(panel_open, "the panel before the icon press")?;
     main_call(move |c| {
         let (_, frame) = icon(c);
@@ -214,7 +218,10 @@ fn check_icon_press() -> Result<(), String> {
         !panel_open(),
         "a second press of the icon left the panel open"
     );
-    main_call(|c| c.open());
+    main_call(|c| {
+        c.open();
+        ignore_other_apps(c);
+    });
     until(panel_open, "the panel before a press beside the icon")?;
     main_call(move |c| {
         let (_, frame) = icon(c);
@@ -241,6 +248,7 @@ fn check_failed_jump() -> Result<(), String> {
                     snapshot.as_ref()?.groups.first()?.rows.first()?.clone()
                 };
                 c.open();
+                ignore_other_apps(c);
                 c.jump_failed(row, REASON.into());
                 Some(())
             })
@@ -651,7 +659,7 @@ fn advance(c: &Controller, _: usize) {
     };
     PHASE.with(|phase| match phase.get() {
         0 if count == 1 && attention == 1 => {
-            c.open();phase.set(3);
+            c.open();ignore_other_apps(c);phase.set(3);
         }
         3 if s.panel.isVisible()=>{
             check_icon(c);
