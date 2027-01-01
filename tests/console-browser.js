@@ -2906,6 +2906,24 @@ async (page) => {
     await close();
   }
 
+  // News of another session draws the list again. The keyboard stays on its row, and the times go on.
+  async function checkListKeeps() {
+    const { tab, close } = await open(DESKTOP, false, "light", DESKTOP, (fresh) => fresh.clock.install());
+    const server = await withAgents(tab);
+    await choose(tab, "needle");
+    await row(tab, "done-5").focus();
+    await server.tell("busy", { title: "Another name" });
+    await row(tab, "busy").filter({ hasText: "Another name" }).waitFor();
+    expect((await tab.evaluate(() => document.activeElement.dataset.session)) === "done-5", "the list lost the keyboard");
+    const time = () => row(tab, "done-5").locator(".thread-time").textContent();
+    const before = await time();
+    await tab.evaluate(() => { window.EventSource = class extends EventTarget { close() {} }; });
+    await tab.evaluate(() => window.dispatchEvent(new Event("online")));
+    await tab.clock.fastForward("03:00:00");
+    await until(tab, async () => (await time()) !== before && /h$/.test(await time()), `after three hours the row still says ${before}`);
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2925,7 +2943,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(), checkScrollKeys(),
+      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(), checkScrollKeys(), checkListKeeps(),
     ]);
     await checkLargeScreen();
     return "";

@@ -1659,6 +1659,7 @@ function scheduleThreadScroll() {
 // The light covers this much of a row at each end of the list.
 const LIGHT_COVERS = 56;
 const LIST_RESTS_IN = 2500;
+const TIMES_EVERY = 30_000;
 let focusedPlace = "";
 let listMovedAt = -LIST_RESTS_IN;
 let followTimer = 0;
@@ -1869,6 +1870,27 @@ function renderPorch() {
   brandEl.append(peek(mood));
 }
 
+/** What the keyboard is on: the row of a session, or the heading of an offline machine. */
+function listPlace(node) {
+  const row = node.closest("[data-host]");
+  return row ? sessionKey(row.dataset.session || "", row.dataset.host) : "";
+}
+
+function focusListPlace(place) {
+  const row = [...threadsEl.querySelectorAll("[data-host]")].find((one) => listPlace(one) === place);
+  (row?.querySelector("summary") || row)?.focus({ preventScroll: true });
+}
+
+/** The time of a row goes on while nothing else in the list changes. */
+function showThreadTimes() {
+  const times = new Map(state.sessions.map((session) => [sessionKey(session.id, session.host), relativeTime(session.updatedAt)]));
+  for (const row of threadsEl.querySelectorAll(".thread")) {
+    const shown = row.querySelector(".thread-time");
+    const time = times.get(listPlace(row)) ?? shown.textContent;
+    if (shown.textContent !== time) shown.textContent = time;
+  }
+}
+
 function renderThreads() {
   $("#menu-btn").classList.toggle("waiting", state.sessions.some((session) => waitsForYou(session) && !sameSelection(session)));
   const signature = JSON.stringify([
@@ -1890,6 +1912,7 @@ function renderThreads() {
     ]),
   ]);
   if (signature === ui.sessionsSignature) {
+    showThreadTimes();
     showSelectedThread();
     return;
   }
@@ -1913,7 +1936,9 @@ function renderThreads() {
     ...["Local", ...remote].flatMap((group) => machineGroup(group, rest, expanded, group === caveHost)),
   ];
   const shown = !ui.loaded ? [connectingList()] : rows.length ? rows : [el("p", "threads-empty", t("No tmux sessions."))];
+  const focused = threadsEl.contains(document.activeElement) ? listPlace(document.activeElement) : "";
   threadsEl.replaceChildren(...shown);
+  if (focused) focusListPlace(focused);
   placeFocusGlide();
   followFocusedRow();
   updateThreadScroll();
@@ -5239,6 +5264,7 @@ function bind() {
   }
   new ResizeObserver(scheduleThreadScroll).observe(threadsScroll);
   new ResizeObserver(placeFocusGlide).observe(threadsEl);
+  setInterval(showThreadTimes, TIMES_EVERY);
   phoneLayout.addEventListener("change", placeUsage);
   placeUsage();
   followQuestion();
