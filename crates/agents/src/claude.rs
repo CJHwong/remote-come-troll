@@ -297,6 +297,12 @@ fn record(timeline: &mut Timeline, rec: &Value, stop: i64) {
                 }
             }
         }
+        "queue-operation"
+            if rec["operation"] == "remove" && rec["reason"] == "absorbed_mid_turn" =>
+        {
+            let text = clean_user_text(str_at(rec, "content"));
+            timeline.received_queued(&text, ts);
+        }
         "attachment" => {
             let attachment = &rec["attachment"];
             if attachment["type"] != "queued_command" {
@@ -304,22 +310,30 @@ fn record(timeline: &mut Timeline, rec: &Value, stop: i64) {
             }
             let prompt = &attachment["prompt"];
             let urls = images(prompt);
-            if urls.is_empty() {
-                return;
-            }
-            let text = clean_user_text(&join(prompt, &["text"]));
+            let raw = prompt
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| join(prompt, &["text"]));
+            let text = clean_user_text(&raw);
             if let Some(seq) = timeline.take_queued(&text) {
                 if let Some(message) = timeline
                     .messages
                     .iter_mut()
                     .find(|message| message["seq"].as_i64() == Some(seq))
                 {
-                    message["images"] = json!(urls);
+                    if !urls.is_empty() {
+                        message["images"] = json!(urls);
+                    }
                     message["updatedAt"] = timeline.stamp.into();
                 }
-            } else if !injected(&text, CLAUDE_INJECTED) {
-                let message = timeline.user_text(&text, ts);
-                message["images"] = json!(urls);
+                timeline.mark_received(seq, ts);
+            } else if !urls.is_empty() && !injected(&text, CLAUDE_INJECTED) {
+                let seq = {
+                    let message = timeline.user_text(&text, ts);
+                    message["images"] = json!(urls);
+                    message["seq"].as_i64().unwrap_or(0)
+                };
+                timeline.mark_received(seq, ts);
             }
         }
         _ if rec["isSidechain"] == true => (),
@@ -396,7 +410,9 @@ fn user(timeline: &mut Timeline, rec: &Value, content: &Value, ts: &Value) {
         timeline.change_task(id, "status", status.into());
         return;
     }
-    if timeline.take_queued(&text).is_none() {
+    if let Some(seq) = timeline.take_queued(&text) {
+        timeline.mark_received(seq, ts);
+    } else {
         timeline.user_message(&text, content, ts, CLAUDE_INJECTED);
     }
 }

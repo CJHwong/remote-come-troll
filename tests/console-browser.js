@@ -2247,7 +2247,7 @@ async (page) => {
       expect((await row(tab, "asks").innerText()).includes("需要你"), "a waiting row did not use the Chinese state");
       await tab.locator(".turn.user:not(.pending) .user-meta .read").first().waitFor();
       expect((await tab.locator(".turn.user:not(.pending) .user-meta .read").first().innerText()) === "偷瞄過", "the read status is not translated");
-      expect((await tab.locator(".turn.assistant .response-duration").first().innerText()).includes("出洞花了"), "the response duration is not translated");
+      expect((await tab.locator(".turn.assistant .response-duration").first().innerText()).includes("出洞穴花了"), "the response duration is not translated");
       expect((await tab.locator(".brand-actions .settings-btn").getAttribute("title")) === "設定", "the settings button is not translated");
       await tab.locator(".brand-actions .settings-btn").click();
       await tab.locator("#settings-dialog[open]").waitFor();
@@ -2542,12 +2542,12 @@ async (page) => {
     const users = tab.locator(".turn.user:not(.pending):not(.letter)");
     const reads = tab.locator(".turn.user:not(.pending) .user-meta .read");
     await reads.first().waitFor();
-    expect((await reads.count()) === 1, `Peeked shows on ${await reads.count()} messages`);
+    expect((await reads.count()) === 2, `Peeked shows on ${await reads.count()} messages`);
     expect((await reads.first().innerText()) === "Peeked", `the user read status is ${await reads.first().innerText()}`);
     expect((await users.count()) === 2, `the session shows ${await users.count()} user messages`);
-    expect((await users.first().locator(".user-meta .read").count()) === 0, "an earlier message shows Peeked");
-    expect((await users.first().locator(".user-meta time").innerText()) === (await clockOf("2099-01-01T10:00:00.000Z")), "the earlier message does not show its send time");
-    const lastMeta = users.last().locator(".user-meta");
+    expect((await users.first().locator(".user-meta .read").count()) === 1, "an earlier received message lost Peeked");
+    expect((await users.first().locator(".user-meta time").innerText()) === (await clockOf("2099-01-01T10:00:00.000Z")), "the earlier message does not show its receipt time");
+    const lastMeta = users.nth(1).locator(".user-meta");
     const order = await lastMeta.evaluate((node) => ({
       first: node.children[0]?.className || "",
       readTop: node.querySelector(".read").getBoundingClientRect().top,
@@ -2558,14 +2558,25 @@ async (page) => {
     await replies.first().waitFor();
     expect((await replies.count()) === 2, `the session shows ${await replies.count()} replies`);
     expect((await replies.first().locator(".agent-name").innerText()) === "Claude", "the response meta does not name the agent");
-    expect((await lastMeta.locator("time").innerText()) === (await replies.last().locator("time").innerText()), "the peeked time is not the reply start time");
+    const received = await clockOf("2099-01-01T11:00:00.000Z");
+    expect((await lastMeta.locator("time").innerText()) === received, "the peeked time is not the receipt time");
     const firstDuration = await replies.first().locator(".response-duration").innerText();
     expect(firstDuration.includes("Out of the cave in 5m"), `the first reply duration reads ${firstDuration}`);
     const duration = (await replies.last().locator(".response-duration").innerText());
     expect(duration.includes("Out of the cave in 4m"), `the last reply duration reads ${duration}`);
     await server.append({ role: "assistant", kind: "text", text: "One more check.", ts: "2099-01-01T11:06:00.000Z" });
     await until(tab, async () => (await replies.last().locator(".response-duration").innerText()).includes("Out of the cave in 6m"), "the response duration did not accumulate");
-    expect((await reads.count()) === 1 && (await lastMeta.locator("time").innerText()) === (await replies.last().locator("time").innerText()), "appending a reply moved the Peeked mark or its time");
+    expect((await reads.count()) === 2 && (await lastMeta.locator("time").innerText()) === received, "appending a reply moved the Peeked mark or its time");
+    await server.append({
+      role: "user", kind: "text", text: "Received without a reply.",
+      ts: "2099-01-01T12:00:00.000Z", receivedAt: "2099-01-01T12:05:00.000Z",
+    });
+    await until(tab, async () => (await users.count()) === 3, "a received user message did not render");
+    const newMeta = users.last().locator(".user-meta");
+    await newMeta.locator(".read").waitFor();
+    expect((await reads.count()) === 3, `Peeked shows on ${await reads.count()} messages after a receipt`);
+    expect((await lastMeta.locator(".read").count()) === 1, "the previous message lost Peeked");
+    expect((await newMeta.locator("time").innerText()) === (await clockOf("2099-01-01T12:05:00.000Z")), "a received message does not show its receipt time");
     await close();
   }
 

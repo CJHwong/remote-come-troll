@@ -879,31 +879,17 @@ function replyLatestTs(turn) {
   return turn?.time || "";
 }
 
-function lastPeeked(turns) {
-  let index = -1;
-  let time = "";
-  turns.forEach((turn, at) => {
-    if (!isOwnChatUser(turn)) return;
-    const ts = replyStartTs(turn);
-    if (ts) {
-      index = at;
-      time = ts;
-    }
-  });
-  return { index, time };
-}
-
 function syncPeekedMeta(turns) {
-  const peek = lastPeeked(turns);
   const nodes = new Map();
   for (const node of chatInner.querySelectorAll(".turn.user:not(.letter):not(.pending)")) {
     nodes.set(node.dataset.seq, node);
   }
-  turns.forEach((turn, index) => {
+  turns.forEach((turn) => {
     if (!isOwnChatUser(turn)) return;
     const line = nodes.get(String(turn.user.seq))?.querySelector(".user-line");
     if (!line) return;
-    const html = userMetaHtml(turn.user, index === peek.index, peek.time);
+    const received = typeof turn.user.receivedAt === "string" ? turn.user.receivedAt : "";
+    const html = userMetaHtml(turn.user, Boolean(received), received);
     const current = line.querySelector(".user-meta");
     if (!html) {
       if (current) current.remove();
