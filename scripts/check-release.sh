@@ -8,6 +8,12 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$phone" != "$version" ]]; the
     echo "The Rust and Android release versions must match." >&2
     exit 1
 fi
+for manifest in plugins/remote-come-troll/.claude-plugin/plugin.json plugins/remote-come-troll/package.json; do
+    if ! grep -q "^ *\"version\": \"$version\"" "$manifest"; then
+        echo "$manifest must carry version $version." >&2
+        exit 1
+    fi
+done
 if [[ $# -gt 0 && "$1" != "v$version" ]]; then
     echo "Expected the tag v$version for this source tree." >&2
     exit 1
