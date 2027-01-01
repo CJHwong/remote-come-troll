@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.21.0] - 2027-01-01
+
 ### Added
 
 - Stop an agent from the chat with the new Stop button.
