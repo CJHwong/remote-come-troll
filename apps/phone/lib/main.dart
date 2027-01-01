@@ -5,6 +5,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'home.dart';
 import 'l10n.dart';
 import 'palette.dart';
+import 'screen_awake.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -18,7 +19,7 @@ Future<void> main() async {
       systemNavigationBarIconBrightness: Brightness.dark,
     ),
   );
-  runApp(const RemoteComeTrollApp());
+  runApp(const ScreenAwake(child: RemoteComeTrollApp()));
 }
 
 class RemoteComeTrollApp extends StatelessWidget {

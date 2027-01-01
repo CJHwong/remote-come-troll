@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.WebView
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -172,6 +173,11 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun keepScreenOn(on: Boolean) {
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (on) window.addFlags(flag) else window.clearFlags(flag)
+    }
+
     private fun showLive(values: Map<*, *>) {
         val lines = (values["lines"] as? List<*>).orEmpty().map { "$it" }
         val notice = Alerts.live(this, "${values["title"]}", lines, "${values["computer"]}")
@@ -198,7 +204,6 @@ class MainActivity : FlutterActivity() {
         // drive the authenticated session. A debug build stays open even so, which
         // is why a real phone needs the release build.
         WebView.setWebContentsDebuggingEnabled(false)
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // iroh resolves names through Android APIs. A standalone process has no
         // Java VM, so the pipe runs inside this app and receives both here.
         nativeInit(applicationContext)
@@ -218,6 +223,9 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "leave") {
                     // Like Home: the page and its connection stay ready behind the launcher.
                     moveTaskToBack(true)
+                    result.success(null)
+                } else if (call.method == "keepScreenOn") {
+                    keepScreenOn(call.arguments == true)
                     result.success(null)
                 } else if (call.method == "disableZoom") {
                     disableWebViewZoom()
