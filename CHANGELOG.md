@@ -41,6 +41,8 @@ All notable changes to this project are recorded here. The format follows
 
 - A permission prompt of a background agent stays visible as waiting for you after the
   main agent ends another turn.
+- A new host name from the network no longer splits the history of a machine or turns
+  its sessions into remote ones. Each machine saves its first name and keeps it.
 - A session press in the menu bar switches the open web console window to that
   session. It also brings back a window whose session has ended.
 - A message from a phone is sent even if the phone loses its connection midway.

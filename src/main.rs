@@ -34,6 +34,12 @@ enum Command {
     ReceiveImage(paste::Receive),
     /// Stream this host's events and process status over standard I/O.
     Stream(rc_troll_server::stream::Options),
+    /// Print the name of this machine in its event files.
+    #[command(hide = true)]
+    HostName {
+        #[arg(long)]
+        directory: Option<PathBuf>,
+    },
     /// Serve a single bounded file request over SSH.
     #[command(hide = true)]
     RemoteFiles,
@@ -106,6 +112,14 @@ struct Menu {
     check: bool,
 }
 
+fn host_name(directory: Option<PathBuf>) -> Result<(), String> {
+    let name = rc_troll_server::stream::state_directory(directory)
+        .and_then(|state| rc_troll_hooks::host::read(&state))
+        .map_err(|error| error.to_string())?;
+    println!("{name}");
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn menu(args: Menu) -> Result<(), String> {
     if let Some(action) = args.login_item.as_deref() {
@@ -175,6 +189,7 @@ fn run() -> Result<(), String> {
             Err(message) => Err(message),
         },
         Some(Command::Stream(options)) => rc_troll_server::stream::run(options),
+        Some(Command::HostName { directory }) => host_name(directory),
         Some(Command::StoreImage) => rc_troll_server::images::store_stdin(),
         Some(Command::RemoteFiles) => rc_troll_server::remote_files(),
         Some(Command::Hook { agent }) => {

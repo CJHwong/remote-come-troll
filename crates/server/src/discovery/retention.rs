@@ -107,7 +107,7 @@ fn run(
     let mut store = Store::load(&path)?;
     store.local = "Local".into();
     store.sessions.retain(|_, s| s.position.is_some());
-    let local = super::hostname();
+    let local = super::hostname(root);
     let dir = root.join("hosts");
     let mut paths = events::candidates(&dir, &local);
     paths.retain(|p| {

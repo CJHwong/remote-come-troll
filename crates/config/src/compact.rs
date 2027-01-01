@@ -56,16 +56,25 @@ impl RemoteConfig {
     pub fn menu_route(&self) -> Route {
         self.route.clone().unwrap_or_else(|| self.generated_route())
     }
-    fn generated_route(&self) -> Route {
+    /// The shell command that prints the name in the event files of this machine. A machine
+    /// without the helper, or with an older one, still answers with its live name.
+    pub fn host_name_command(&self) -> String {
+        format!("{} 2>/dev/null || uname -n", self.helper("host-name"))
+    }
+    fn helper(&self, command: &str) -> String {
         // Relative to the SSH account's initial home directory.
         let directory = self.state_dir.strip_prefix("~/").unwrap_or(&self.state_dir);
         let directory = if directory == "~" { "." } else { directory };
         let helper = format!("{}/bin/rc-troll", directory.trim_end_matches('/'));
-        let mut events = format!("{} stream", shell_word(&helper));
+        let mut line = format!("{} {command}", shell_word(&helper));
         if directory != ".local/state/rc-troll" {
-            events.push_str(" --directory ");
-            events.push_str(&shell_word(directory));
+            line.push_str(" --directory ");
+            line.push_str(&shell_word(directory));
         }
+        line
+    }
+    fn generated_route(&self) -> Route {
+        let events = self.helper("stream");
         let tmux = if self.tmux_bin == "tmux" {
             // Noninteractive SSH login on macOS may exclude Homebrew from PATH.
             r#"env PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" tmux"#.into()
@@ -432,4 +441,53 @@ pub(super) fn normalize_for_merge(table: &mut Table) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+
+    fn answer(home: &Path, state_dir: &str) -> String {
+        let remote = RemoteConfig {
+            state_dir: state_dir.into(),
+            ..Default::default()
+        };
+        let output = Command::new("/bin/sh")
+            .args(["-c", &remote.host_name_command()])
+            .current_dir(home)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn the_name_of_a_remote_comes_from_its_helper_or_from_the_system() {
+        let home = tempfile::tempdir().unwrap();
+        let live = Command::new("uname").arg("-n").output().unwrap().stdout;
+        let live = String::from_utf8(live).unwrap().trim().to_owned();
+        let usual = "~/.local/state/rc-troll";
+        assert_eq!(answer(home.path(), usual), live, "no helper");
+        for (folder, state_dir) in [
+            (".local/state/rc-troll", usual),
+            ("a 'state' #1", "~/a 'state' #1"),
+        ] {
+            let bin = home.path().join(folder).join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            let helper = bin.join("rc-troll");
+            let install = |script: &str| {
+                fs::write(&helper, script).unwrap();
+                fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            install("#!/bin/sh\necho 'error: unrecognized subcommand' >&2\nexit 2\n");
+            assert_eq!(answer(home.path(), state_dir), live, "an older helper");
+            install("#!/bin/sh\necho \"$1|$3\"\n");
+            let directory = if state_dir == usual { "" } else { folder };
+            assert_eq!(
+                answer(home.path(), state_dir),
+                format!("host-name|{directory}")
+            );
+        }
+    }
 }

@@ -585,7 +585,7 @@ fn install_agent(
 
 fn last_events(state: &Path) -> Value {
     let mut events = json!({});
-    let prefix = format!("{}-", rc_troll_server::hostname());
+    let prefix = format!("{}-", rc_troll_server::hostname(state));
     let mut entries = fs::read_dir(state.join("hosts"))
         .into_iter()
         .flatten()

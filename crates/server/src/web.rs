@@ -313,8 +313,11 @@ impl Runtime {
     }
 }
 /// The caller's role, and this host's name so a phone can label the computer.
-async fn session_identity(Extension(context): Extension<Context>) -> Json<Value> {
-    Json(json!({"role":context.role, "host":crate::discovery::hostname()}))
+async fn session_identity(
+    State(shared): State<Shared>,
+    Extension(context): Extension<Context>,
+) -> Json<Value> {
+    Json(json!({"role":context.role, "host":shared.runtime.borrow().discovery.hostname()}))
 }
 /// Read-only, so a phone may read it too.
 async fn usage(State(a): State<Shared>) -> Json<Value> {
@@ -1391,7 +1394,7 @@ pub(crate) mod tests {
         let day = dir
             .path()
             .join("hosts")
-            .join(format!("{}-2099-01-01.jsonl", crate::hostname()));
+            .join(format!("{}-2099-01-01.jsonl", crate::hostname(dir.path())));
         let mut log = std::fs::File::create(day).unwrap();
         let reply = r#"{"session":"run","agent":"claude","ts":100,"event":"Stop"}"#;
         writeln!(log, "{reply}").unwrap();
@@ -1481,7 +1484,7 @@ pub(crate) mod tests {
         let day = dir
             .path()
             .join("hosts")
-            .join(format!("{}-2099-01-01.jsonl", crate::hostname()));
+            .join(format!("{}-2099-01-01.jsonl", crate::hostname(dir.path())));
         let mut log = std::fs::File::create(day).unwrap();
         let start = now() / 1000 - 90;
         let mut event = |name: &str, after: i64, extra: Value| {
@@ -1777,7 +1780,7 @@ pub(crate) mod tests {
             .unwrap();
         let value: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["role"], "device");
-        assert_eq!(value["host"], crate::discovery::hostname());
+        assert_eq!(value["host"], crate::hostname(dir.path()));
         let refused = router(app).oneshot(ask("0".repeat(64))).await.unwrap();
         assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     }

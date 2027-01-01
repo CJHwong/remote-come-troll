@@ -13,9 +13,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, PartialEq)]
+struct Peer {
+    ssh: String,
+    /// What to run there to learn the name in its event files.
+    command: String,
+}
 pub(super) struct Identities {
     routes: Routes,
-    peers: BTreeMap<String, String>,
+    peers: BTreeMap<String, Peer>,
     compact: BTreeSet<String>,
     directory: PathBuf,
     names: RwLock<BTreeMap<String, String>>,
@@ -26,13 +32,16 @@ impl Identities {
             .remote
             .iter()
             .filter(|r| r.needs_event_host_lookup())
-            .map(|r| (r.name.clone(), r.ssh.clone()))
+            .map(|r| {
+                let (ssh, command) = (r.ssh.clone(), r.host_name_command());
+                (r.name.clone(), Peer { ssh, command })
+            })
             .collect();
         let directory = config.agents.state_dir.join("peer-hostnames");
         let names = peers
             .iter()
-            .filter_map(|(alias, ssh)| {
-                let contents = fs::read_to_string(binding_file(&directory, ssh)).ok()?;
+            .filter_map(|(alias, peer)| {
+                let contents = fs::read_to_string(binding_file(&directory, &peer.ssh)).ok()?;
                 let host = hostname(&contents)?;
                 Some((alias.clone(), host.into()))
             })
@@ -70,7 +79,7 @@ impl Identities {
         routes
     }
     pub fn destination(&self, alias: &str) -> Option<&str> {
-        self.peers.get(alias).map(String::as_str)
+        self.peers.get(alias).map(|peer| peer.ssh.as_str())
     }
     pub fn is_compact(&self, host: &str) -> bool {
         // An explicit canonical route wins over an alias discovered for the same host.
@@ -96,10 +105,10 @@ impl Identities {
             .collect()
     }
     pub fn remember(&self, alias: &str, host: String, persist: bool) -> io::Result<()> {
-        let Some(ssh) = self.peers.get(alias) else {
+        let Some(peer) = self.peers.get(alias) else {
             return Err(io::Error::other("unknown SSH alias"));
         };
-        let key = binding_file(&self.directory, ssh);
+        let key = binding_file(&self.directory, &peer.ssh);
         self.names
             .write()
             .expect("hostnames lock")
@@ -130,8 +139,8 @@ impl Identities {
                 .collect()
         };
         thread::scope(|scope| {
-            for (alias, ssh) in missing {
-                scope.spawn(move || match lookup(ssh) {
+            for (alias, peer) in missing {
+                scope.spawn(move || match lookup(peer) {
                     Ok(host) => {
                         if let Err(e) = self.remember(alias, host, false) {
                             eprintln!("SSH host {alias}: {e}");
@@ -163,8 +172,8 @@ fn hostname(text: &str) -> Option<&str> {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-')))
     .then_some(name)
 }
-fn lookup(ssh: &str) -> Result<String, String> {
-    let text = navigation::hostname(ssh)?;
+fn lookup(peer: &Peer) -> Result<String, String> {
+    let text = navigation::hostname(&peer.ssh, &peer.command)?;
     hostname(&text)
         .map(str::to_owned)
         .ok_or_else(|| "SSH returned an invalid event hostname".into())
@@ -203,7 +212,7 @@ impl Lookups {
         let Some(settings) = crate::settings() else {
             return;
         };
-        for (alias, ssh) in &settings.peers.peers {
+        for (alias, peer) in &settings.peers.peers {
             if (self.verified.contains(alias) && !self.recheck.contains(alias))
                 || self.pending.contains(alias)
                 || self
@@ -214,10 +223,10 @@ impl Lookups {
                 continue;
             }
             self.pending.insert(alias.clone());
-            let (alias, ssh, tx) = (alias.clone(), ssh.clone(), tx.clone());
+            let (alias, peer, tx) = (alias.clone(), peer.clone(), tx.clone());
             thread::spawn(move || {
-                let result = lookup(&ssh);
-                let _ = tx.send(Request::HostIdentity(alias, ssh, result));
+                let result = lookup(&peer);
+                let _ = tx.send(Request::HostIdentity(alias, peer.ssh, result));
             });
         }
     }

@@ -3139,6 +3139,7 @@ dependencies = [
  "rc-troll-agents",
  "rc-troll-config",
  "rc-troll-core",
+ "rc-troll-hooks",
  "rc-troll-logging",
  "rc-troll-session",
  "rc-troll-usage",

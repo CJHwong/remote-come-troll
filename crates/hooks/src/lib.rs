@@ -1,10 +1,11 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 //! The hook response stays independent of storage failures. The orchestrator end bridge reports failures.
+pub mod host;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     env,
-    ffi::CStr,
     fs::{DirBuilder, File, OpenOptions},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt},
@@ -100,23 +101,6 @@ fn is_date(text: &str) -> bool {
     text.len() == 10 && text.bytes().enumerate().all(fits)
 }
 
-fn hostname() -> io::Result<String> {
-    let mut buffer = [0; 256];
-    // SAFETY: buffer is writable and its length is passed to the call.
-    if unsafe { libc::gethostname(buffer.as_mut_ptr(), buffer.len() - 1) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: gethostname wrote a null-terminated name into buffer.
-    let full = unsafe { CStr::from_ptr(buffer.as_ptr()) }
-        .to_str()
-        .map_err(io::Error::other)?;
-    let host = full.strip_suffix(".local").unwrap_or(full);
-    if host.is_empty() || host.contains('/') {
-        return Err(io::Error::other("invalid local hostname"));
-    }
-    Ok(host.to_owned())
-}
-
 fn append(root: &Path, host: &str, day: &str, record: &Value) -> io::Result<()> {
     let hosts = root.join("hosts");
     DirBuilder::new()
@@ -161,7 +145,8 @@ fn ends_inside_a_line(file: &File) -> io::Result<bool> {
 }
 
 fn save(ts: i64, record: &Value) -> io::Result<()> {
-    let (root, host) = (state_directory()?, hostname()?);
+    let root = state_directory()?;
+    let host = host::fix(&root)?;
     let day = log_day(&root.join("hosts"), &host, ts)?;
     append(&root, &host, &day, record)
 }

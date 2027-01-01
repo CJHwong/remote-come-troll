@@ -23,7 +23,6 @@ pub(crate) use scan::Rollouts;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    ffi::CStr,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -152,11 +151,20 @@ impl Discovery {
     pub fn open(config: Config, writable: bool) -> Self {
         Self::with_changes(config, writable, watch::channel(()).0)
     }
+    pub fn hostname(&self) -> &str {
+        &self.hostname
+    }
     pub fn changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
     }
     fn with_changes(config: Config, writable: bool, changes: watch::Sender<()>) -> Self {
         let board = Board::new(&config.agents.state_dir, writable);
+        let state = &config.agents.state_dir;
+        let hostname = if writable {
+            rc_troll_hooks::host::fix(state).unwrap_or_default()
+        } else {
+            hostname(state)
+        };
         let ttl = Duration::from_secs_f64(config.agents.discovery_ttl);
         let remotes = config
             .remote
@@ -174,7 +182,7 @@ impl Discovery {
             .collect();
         Self {
             config: Arc::new(config),
-            hostname: hostname().into(),
+            hostname: hostname.into(),
             board,
             writable,
             marked: Arc::default(),
@@ -815,17 +823,9 @@ fn children(dir: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .collect()
 }
-pub fn hostname() -> String {
-    let mut data: [libc::c_char; 256] = [0; 256];
-    // SAFETY: reserve the final zero in case the system truncates the hostname.
-    if unsafe { libc::gethostname(data.as_mut_ptr(), data.len() - 1) } != 0 {
-        return "".into();
-    }
-    // SAFETY: data ends in a zero even when the hostname fills the buffer.
-    unsafe { CStr::from_ptr(data.as_ptr()) }
-        .to_string_lossy()
-        .trim_end_matches(".local")
-        .into()
+/// The name of this machine in the state folder. It is empty when the system has none.
+pub fn hostname(state: &Path) -> String {
+    rc_troll_hooks::host::read(state).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1377,6 +1377,35 @@ mod freshness_tests {
         let read = row(Idle, 160_000, "day:100");
         assert_eq!((read.dot(), read.tasks()), ("ready", 0));
         assert_eq!(read.unmarked(), None, "tmux knows it");
+    }
+
+    /// The saved name decides which log is local, not the name that the network gives now.
+    #[tokio::test]
+    async fn a_restart_under_a_new_network_name_keeps_the_local_log() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = root.path().into();
+        let first = Discovery::open(config.clone(), true);
+        let live = rc_troll_hooks::host::live().unwrap();
+        assert_eq!(first.hostname(), live);
+        let mut saved = fs::read_dir(root.path().join("host-names")).unwrap();
+        let file = saved.next().unwrap().unwrap().path();
+        assert!(saved.next().is_none());
+        fs::write(file, "first-name\n").unwrap();
+        let hosts = root.path().join("hosts");
+        fs::create_dir_all(&hosts).unwrap();
+        fs::write(
+            hosts.join("first-name-2099-02-03.jsonl"),
+            "{\"session\":\"kept\",\"agent\":\"claude\",\"ts\":10,\"event\":\"Stop\"}\n",
+        )
+        .unwrap();
+        let second = Discovery::open(config, true);
+        assert_eq!(second.hostname(), "first-name");
+        let reader = &mut second.local.lock().await.reader;
+        second
+            .board
+            .read(reader, root.path(), &second.hostname, "Local");
+        assert!(reader.events.latest.contains_key("kept"));
     }
 
     #[tokio::test]

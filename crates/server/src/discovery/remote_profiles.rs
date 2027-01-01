@@ -33,7 +33,10 @@ pub(super) struct Homes {
 }
 impl Homes {
     pub async fn read(host: &Host, config: &RemoteConfig) -> Result<Self, String> {
-        let mut body = String::from("uname -n || exit 1; printf '\\0'\n");
+        let mut body = format!(
+            "{{ {}; }} || exit 1; printf '\\0'\n",
+            config.host_name_command()
+        );
         for (tag, root, env, pattern, infer) in [
             (
                 "C",

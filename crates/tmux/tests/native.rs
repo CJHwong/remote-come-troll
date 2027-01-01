@@ -1237,6 +1237,32 @@ fn shared_events_keep_unread_markers_and_unknown_rows_have_no_status() {
     );
 }
 
+/// macOS can take another name from the network. The sidebar reads the log of the saved name.
+#[test]
+fn the_sidebar_reads_the_log_of_the_saved_host_name() {
+    let sandbox = Sandbox::new();
+    sandbox.start("source", "sleep 3600");
+    let pane = sandbox.tmux(&["display-message", "-p", "-t", "source", "#{pane_id}"]);
+    let pid = sandbox.tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}"]);
+    let pid: u32 = pid.parse().unwrap();
+    let root = sandbox.root.join("events");
+    rc_troll_hooks::host::fix(&root).unwrap();
+    let saved = fs::read_dir(root.join("host-names"))
+        .unwrap()
+        .next()
+        .expect("this machine has an identity")
+        .unwrap();
+    fs::write(saved.path(), "first-name\n").unwrap();
+    fs::create_dir_all(root.join("hosts")).unwrap();
+    append_event(
+        &root.join("hosts/first-name-2026-11-04.jsonl"),
+        serde_json::json!({"event":"UserPromptSubmit","session":"first","agent":"claude","agent_pid":pid,"tmux":pane,"ts":1}),
+    );
+    let dump = success(sandbox.command("source", "dump").output().unwrap());
+    let rows: serde_json::Value = serde_json::from_str(&dump).unwrap();
+    assert_eq!(rows[0]["state"], "working");
+}
+
 /// The hook records the start time in the C locale. A launcher in another locale
 /// must read the same words, or every agent loses its status.
 #[test]

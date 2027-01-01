@@ -176,6 +176,33 @@ class HookRecordTests(unittest.TestCase):
         self.event("Interrupt", "auto")
         self.assertEqual([r["agent"] for r in self.records()], ["claude", "codex"])
 
+    def test_a_new_network_name_keeps_the_saved_name(self):
+        self.event(kind="Stop")
+        [saved] = (self.events / "host-names").iterdir()
+        live = os.uname().nodename.removesuffix(".local")
+        self.assertEqual(saved.read_text().strip(), live)
+        saved.write_text("first-name\n")
+        self.event(kind="Stop")
+        names = sorted(path.name[:-17] for path in self.files())
+        self.assertEqual(names, sorted([live, "first-name"]))
+        directory = ["--directory", str(self.events)]
+        printed = subprocess.run(
+            [str(HOOK), "host-name", *directory], capture_output=True, check=True
+        )
+        self.assertEqual(printed.stdout, b"first-name\n")
+        stream = subprocess.Popen(
+            [str(HOOK), "stream", *directory],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        try:
+            stream.stdin.write(b'{"protocol":1}\n')
+            stream.stdin.flush()
+            self.assertEqual(json.loads(stream.stdout.readline())["host"], "first-name")
+        finally:
+            stream.kill()
+            stream.communicate()
+
     def test_day_file_follows_the_local_time_zone(self):
         days = []
         for zone in ["Etc/GMT+12", "Pacific/Kiritimati"]:
