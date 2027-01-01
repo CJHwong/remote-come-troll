@@ -1295,6 +1295,53 @@ mod freshness_tests {
         assert_eq!(row(Busy, 110_000).dot(), "ready");
     }
 
+    /// The main agent has ended its turn, and one of its background agents asks. The prompt is
+    /// a new question, also when the reply before it was read.
+    #[test]
+    fn a_prompt_shows_while_the_background_agent_still_counts_as_working() {
+        let mut e = events::Events::default();
+        for (line, offset) in [
+            (
+                r#"{"event":"UserPromptSubmit","ts":80,"agent":"claude","session":"s","turn":"t"}"#,
+                20,
+            ),
+            (
+                r#"{"event":"SubagentStart","ts":90,"agent":"claude","session":"s","agent_id":"w"}"#,
+                50,
+            ),
+            (
+                r#"{"event":"Stop","ts":100,"agent":"claude","session":"s","turn":"t","tasks":1}"#,
+                100,
+            ),
+        ] {
+            e.ingest_at(line.as_bytes(), "day", offset);
+        }
+        let row = |e: &events::Events, seen: &str| {
+            let mut row = Session {
+                runtime: "claude".into(),
+                seen: seen.into(),
+                ..Default::default()
+            };
+            overlay(&mut row, &e.latest["s"], 120.);
+            (row.dot().to_owned(), row.needs_input)
+        };
+        assert_eq!(row(&e, "day:100"), ("working".into(), false));
+        e.ingest_at(
+            br#"{"event":"Notification","ts":110,"agent":"claude","session":"s","turn":"t","notification_type":"permission_prompt"}"#,
+            "day",
+            150,
+        );
+        assert_eq!(row(&e, "day:100"), ("attention".into(), true));
+        assert_eq!(row(&e, "day:150"), ("ready".into(), true), "seen");
+        // The same prompt reminds again, and that is no new question.
+        e.ingest_at(
+            br#"{"event":"Notification","ts":115,"agent":"claude","session":"s","turn":"t","notification_type":"permission_prompt"}"#,
+            "day",
+            200,
+        );
+        assert_eq!(row(&e, "day:150"), ("ready".into(), true));
+    }
+
     /// A finished turn with a background shell. Claude Code changes its status when the shell
     /// ends, which is later than every hook event.
     #[test]

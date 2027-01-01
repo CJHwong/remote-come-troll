@@ -206,6 +206,7 @@ impl Session {
             "SessionStart" | "UserPromptSubmit" | "PreToolUse" => self.terminated = false,
             _ => {}
         }
+        let blocked = !self.blocking.is_empty();
         match e.event.as_str() {
             "PermissionRequest" => self.blocking = "permission".into(),
             "Notification" => match e.notification_type.as_deref() {
@@ -296,7 +297,11 @@ impl Session {
         }
         self.position = Some(pos.clone());
         if asks {
-            if e.event == "Notification" && e.turn.is_some() && e.turn == self.open_turn {
+            // A background agent can open a prompt after the turn ended. That is a new question,
+            // and every other notification of the same turn repeats the old one.
+            let opened = self.state == State::Idle && !blocked && !self.blocking.is_empty();
+            let repeats = e.turn.is_some() && e.turn == self.open_turn && !opened;
+            if e.event == "Notification" && repeats {
                 return;
             }
             self.asked = e.ts;
@@ -349,16 +354,20 @@ impl Session {
             _ => self.gone.is_none_or(|t| now - t <= 60),
         }
     }
+    /// Whether the agent works, or a subagent works on after the turn. An open prompt after the
+    /// turn comes first, because a subagent can wait for its answer.
     pub fn busy_at(&self, now: i64) -> bool {
         self.state == State::Running
             || (self.state == State::Idle
+                && self.blocking.is_empty()
                 && self
                     .subagents
                     .values()
                     .any(|t| now - *t < crate::SUBAGENT_TTL_SECONDS))
     }
     pub fn busy(&self) -> bool {
-        self.state == State::Running || (self.state == State::Idle && !self.subagents.is_empty())
+        self.state == State::Running
+            || (self.state == State::Idle && self.blocking.is_empty() && !self.subagents.is_empty())
     }
     fn vanished(&self) -> bool {
         self.alive == Some(false)
