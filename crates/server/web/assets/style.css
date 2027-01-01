@@ -403,6 +403,47 @@ body::-webkit-scrollbar,
   color: var(--ink);
 }
 
+/* Controls and labels act like those of a native app: a drag or a long press never selects
+   them, and a copy across messages leaves them out. Only content can be selected: what people
+   and agents write, what commands and files hold, and errors, because people paste those. */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+.user-text,
+.message-text,
+.teammate-summary,
+.teammate-body,
+.compacted-text,
+.shell-command-line code,
+.shell-command-out,
+.tool-sum,
+.tool-output,
+.task-command,
+.task-output,
+.held-text,
+#file-preview,
+.screen,
+#paste-content,
+#run-command,
+.usage-error,
+.error-box,
+.toast.negative,
+[role="alert"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Controls that sit inside content. */
+.code-head,
+.held-text time {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .icon-defs {
   position: absolute;
   width: 0;

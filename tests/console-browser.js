@@ -1666,8 +1666,64 @@ async (page) => {
     }
   }
 
+  /** A drag, Select All and a copy take the content and leave the controls. */
+  async function checkSelection() {
+    const { tab, close } = await open(DESKTOP, false);
+    await choose(tab, "done-1");
+    await tab.locator(".tools summary").first().click();
+    const selected = () => tab.evaluate(() => String(getSelection()));
+    const copied = async () => {
+      // Read what the page puts on the clipboard. WebKit has no permission to read it back.
+      await tab.evaluate(() => {
+        window.copied = null;
+        const note = (event) => { window.copied = event.defaultPrevented ? "handled" : String(getSelection()); };
+        document.addEventListener("copy", note, { once: true });
+      });
+      await tab.keyboard.press("ControlOrMeta+c");
+      const text = await tab.evaluate(() => {
+        const field = document.activeElement;
+        return field?.selectionEnd > field?.selectionStart ? field.value.slice(field.selectionStart, field.selectionEnd) : window.copied;
+      });
+      return text;
+    };
+    async function drag(from, to) {
+      await to.scrollIntoViewIfNeeded();
+      await tab.waitForTimeout(200);
+      await tab.evaluate(() => getSelection().removeAllRanges());
+      const [start, end] = [await from.boundingBox(), await to.boundingBox()];
+      await tab.mouse.move(start.x + 1, start.y + start.height / 2);
+      await tab.mouse.down();
+      await tab.mouse.move(end.x + end.width - 2, end.y + end.height / 2, { steps: 8 });
+      await tab.mouse.up();
+    }
+    for (const name of [".topbar .head", ".response-meta", ".composer-hint"]) {
+      const control = tab.locator(name).first();
+      await drag(control, control);
+      expect(!(await selected()).trim(), `a drag selects ${name}: ${await selected()}`);
+    }
+    const answer = tab.locator(".message-text", { hasText: "Tests are green." });
+    await drag(tab.locator(".user-text", { hasText: "And check the tests." }), answer);
+    const words = (await copied()).split(/\s*\n\s*/).filter(Boolean).join("|");
+    expect(words === "And check the tests.|Tests are green.", `a copy of two messages holds more: ${words}`);
+    await tab.evaluate(() => { document.activeElement?.blur(); getSelection().removeAllRanges(); });
+    await tab.keyboard.press("ControlOrMeta+a");
+    const all = await copied();
+    for (const text of ["Split the table", "models.py", "accounts", "pytest accounts", "ok", "Tests are green."]) {
+      expect(all.includes(text), `Select All misses "${text}": ${all}`);
+    }
+    for (const text of ["Fix the", "Claude", "Copy", "Peeked", "sql\n", "10:05", "11:04"]) {
+      expect(!all.includes(text), `Select All takes "${text}": ${all}`);
+    }
+    const field = tab.locator("#composer, .composer textarea").first();
+    await field.fill("keep me");
+    await field.press("ControlOrMeta+a");
+    expect((await copied()) === "keep me", "the message box lost its selection");
+    await field.fill("");
+    await close();
+  }
+
   async function checkMessages() {
-    await Promise.all([checkHeld(), checkHeldReason(), checkHeldPlace(), checkNotePlace(), checkHeldShort(), checkLetter(), checkSettled(), checkTables()]);
+    await Promise.all([checkSelection(), checkHeld(), checkHeldReason(), checkHeldPlace(), checkNotePlace(), checkHeldShort(), checkLetter(), checkSettled(), checkTables()]);
     const sizes = [[{ width: 320, height: 640 }, true], [PHONE, true], [FOLDABLE, true], [DESKTOP, false]];
     const found = (await Promise.all(sizes.map(checkMessageLooks))).flat();
     expect(!found.length, `${found.length} layout problems:\n${found.join("\n")}`);
