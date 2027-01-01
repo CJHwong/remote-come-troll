@@ -5212,6 +5212,7 @@ function bind() {
     if (session) void acknowledgeSession(session.id, session.host, { fromFocus: true });
   });
   window.addEventListener("pagehide", persistComposerDraft);
+  window.addEventListener("hashchange", () => { void followLaunchLink(); });
   composerEl.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -5571,30 +5572,53 @@ function unauthorized(message) {
   document.body.replaceChildren(box);
 }
 
-async function authenticate() {
+function takeLaunchHash() {
   let token = "";
+  let session = "";
+  let host = "";
   try {
     const params = new URLSearchParams(location.hash.replace(/^#/, ""));
     token = params.get("token") || "";
-    launchSelection.session = params.get("session") || "";
-    launchSelection.host = params.get("host") || "";
+    session = params.get("session") || "";
+    host = params.get("host") || "";
   } catch {
     token = "";
   }
-  if (token) {
-    history.replaceState(null, "", location.pathname + location.search);
-    const response = await fetch("/api/auth", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token }),
-    });
-    if (!response.ok) {
-      const error = new Error(t("The pairing link has expired."));
-      error.status = response.status;
-      error.refused = true;
-      throw error;
-    }
+  if (token) history.replaceState(null, "", location.pathname + location.search);
+  return { token, session, host };
+}
+
+async function login(token) {
+  const response = await fetch("/api/auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  if (!response.ok) {
+    const error = new Error(t("The pairing link has expired."));
+    error.status = response.status;
+    error.refused = true;
+    throw error;
   }
+}
+
+async function followLaunchLink() {
+  const launch = takeLaunchHash();
+  if (!launch.token && !launch.session) return;
+  try {
+    if (launch.token) await login(launch.token);
+  } catch (error) {
+    toast(error.message || t("This page is not authorized."), "negative");
+    return;
+  }
+  if (booted && launch.session) selectSession(launch.session, launch.host);
+}
+
+async function authenticate() {
+  const launch = takeLaunchHash();
+  launchSelection.session = launch.session;
+  launchSelection.host = launch.host;
+  if (launch.token) await login(launch.token);
   const response = await fetch("/api/session", { cache: "no-store" });
   if (!response.ok) {
     const error = new Error(

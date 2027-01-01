@@ -2515,6 +2515,11 @@ async (page) => {
     await tab.reload();
     await tab.locator('.thread[aria-current="true"]').waitFor({ state: "attached" });
     await tab.waitForFunction(() => document.querySelector("#title")?.textContent.includes("done-1"));
+    // The in-app window reuses the page, so the next menu press changes only the hash.
+    await tab.evaluate(() => { location.hash = "#token=TOKEN&session=done-2&host=Local"; });
+    await tab.waitForFunction(() => document.querySelector("#title")?.textContent.includes("done-2"));
+    await tab.locator('.thread[data-session="done-2"][aria-current="true"]').waitFor({ state: "attached" });
+    expect((await tab.evaluate(() => location.hash)) === "", "the launch token stayed in the URL");
     expect(!errors.length, errors.join("\n"));
     await context.close();
   }
