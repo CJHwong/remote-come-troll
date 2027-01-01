@@ -16,6 +16,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- A phone notification shows the start of the finished reply in place of "Finished".
+  A phone that hides sensitive notifications on its lock screen shows only the state there.
 - Only content can be selected in the web console and the phone app: messages, commands,
   output, files, the terminal and errors. Controls, names and times stay out of a copy.
 - The Peeked mark appears as soon as the agent receives a user message, with the

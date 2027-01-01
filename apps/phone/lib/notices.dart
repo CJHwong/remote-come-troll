@@ -133,7 +133,8 @@ class AndroidNotices implements Notices {
       'paneId': session.paneId,
       'title': session.title,
       'kind': session.kind.name,
-      'state': alert.text,
+      'state': alert.state,
+      'text': alert.text,
       'computer': session.host == 'Local' ? computer : session.host,
     });
   }

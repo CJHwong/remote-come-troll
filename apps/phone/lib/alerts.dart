@@ -4,7 +4,7 @@ import 'l10n.dart';
 /// What a session wants from a person. The computer decides it.
 enum Kind { needs, failed, finished, working, quiet }
 
-/// One session, as the computer's background stream names it. It holds no message text.
+/// One session, as the computer's background stream names it.
 class SessionState {
   const SessionState({
     required this.id,
@@ -13,12 +13,16 @@ class SessionState {
     required this.paneId,
     required this.kind,
     this.detail = '',
+    this.said = '',
     this.mark = '',
     this.askedAt = 0,
   });
 
   final String id, host, title, paneId, detail;
   final Kind kind;
+
+  /// The start of the reply that calls. An older computer does not send it.
+  final String said;
 
   /// Names the question or the reply that calls. The same mark never calls twice.
   final String mark;
@@ -49,6 +53,7 @@ List<SessionState>? readSessions(String data) {
         title: text(row['title']),
         paneId: text(row['paneId']),
         detail: text(row['detail']),
+        said: text(row['said']),
         // A later computer may name a state that this app does not know.
         kind: Kind.values.asNameMap()[row['kind']] ?? Kind.quiet,
         mark: row['mark'] == null ? '' : jsonEncode(row['mark']),
@@ -62,10 +67,19 @@ List<SessionState>? readSessions(String data) {
 
 /// The notification for one session.
 class Alert {
-  const Alert(this.session, this.text);
+  const Alert(this.session, this.state);
 
   final SessionState session;
-  final String text;
+
+  /// The state alone, which a locked phone may show.
+  final String state;
+
+  /// What an open phone shows. The words of the reply say more than "Finished".
+  String get text => switch (session.kind) {
+    _ when session.said.isEmpty => state,
+    Kind.finished => session.said,
+    _ => L10n.t('{title}: {state}', {'title': state, 'state': session.said}),
+  };
 }
 
 /// What the notification list must show after one frame.
@@ -140,7 +154,7 @@ class Alerts {
 
   String _call(SessionState session) => switch (session.kind) {
     Kind.needs => switch (session.detail) {
-      'permission' => L10n.t('Asks for permission'),
+      'permission' || 'permission prompt' => L10n.t('Asks for permission'),
       'message' => L10n.t('A message from another agent waits for you'),
       _ => L10n.t('Has a question'),
     },

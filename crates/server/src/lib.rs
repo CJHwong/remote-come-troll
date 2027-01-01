@@ -10,6 +10,7 @@ mod discovery;
 pub use desktop::{Desktop, Listener, PhoneAction};
 pub mod doctor;
 mod error;
+mod excerpt;
 mod files;
 mod folders;
 mod held;

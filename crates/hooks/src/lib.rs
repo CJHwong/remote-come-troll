@@ -151,6 +151,9 @@ fn save(ts: i64, record: &Value) -> io::Result<()> {
     append(&root, &host, &day, record)
 }
 
+/// How much of a reply the log keeps. A phone notification shows it, so it holds a few lines.
+const REPLY_CHARS: usize = 300;
+
 fn one_line(text: &str, limit: usize) -> String {
     let mut last_break = false;
     text.chars()
@@ -386,7 +389,7 @@ fn hook_record(agent: &str, payload: Payload, ts: i64, pid: i32) -> Option<Value
         "tmux":variable("TMUX_PANE"),"tmux_socket":tmux_socket,"tty":tty,"event":event,
         "source":payload.source,"agent_id":payload.agent_id,"session":session,"cwd":payload.cwd.unwrap_or_default(),
         "turn":payload.prompt_id.or(payload.turn_id),"model":payload.model,"title":title,"tool":payload.tool_name,
-        "dur_ms":payload.duration_ms,"message":payload.last_assistant_message.as_deref().map(|v|one_line(v,120))
+        "dur_ms":payload.duration_ms,"message":payload.last_assistant_message.as_deref().map(|v|one_line(v,REPLY_CHARS))
     });
     if let Some(count) = questions {
         record["questions"] = json!(count);

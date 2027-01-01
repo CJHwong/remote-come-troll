@@ -117,13 +117,22 @@ object Alerts {
     fun alert(context: Context, values: Map<*, *>) {
         val target = Target.of(values)
         val kind = values["kind"] as? String ?: "finished"
-        val notice = base(context, kind, target.title)
+        val computer = values["computer"] as? String
+        val text = values["text"] as? String
+        // The phone shows this one while it is locked, when its settings hide private content.
+        val locked = base(context, kind, target.title)
             .setContentText(values["state"] as? String)
-            .setSubText(values["computer"] as? String)
+            .setSubText(computer)
+            .build()
+        val notice = base(context, kind, target.title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setSubText(computer)
             .setContentIntent(open(context, target))
             .setAutoCancel(true)
             .setGroup(target.tag)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(locked)
         if (kind == "finished") reply(context, target)?.let { notice.addAction(it) }
         manager(context).notify(target.tag, ALERT, notice.build())
     }

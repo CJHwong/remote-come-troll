@@ -200,6 +200,9 @@ impl Session {
         copy_text(&mut self.socket, e.tmux_socket);
         if let Some(m) = e.message.filter(|m| !m.is_empty()) {
             self.message = Some(m);
+        } else if matches!(e.event.as_str(), "Stop" | "StopFailure") {
+            // The words of an earlier turn are not the reply of this one.
+            self.message = None;
         }
         match e.event.as_str() {
             "SessionEnd" | "RunEnd" => self.terminated = true,
@@ -326,6 +329,10 @@ impl Session {
         } else if self.gone.is_none() {
             self.gone = Some(if now - self.last > 60 { self.last } else { now });
         }
+    }
+    /// The start of the last reply, when the log holds it.
+    pub fn reply(&self) -> Option<&str> {
+        self.message.as_deref()
     }
     pub fn phase_time(&self) -> i64 {
         self.phase_at.unwrap_or_else(|| {
