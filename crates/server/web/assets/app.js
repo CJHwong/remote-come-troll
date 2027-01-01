@@ -3851,6 +3851,28 @@ window.rcTrollOpen = (id, host) => {
   if (booted && !sessionEnded) answerCall();
 };
 
+/** The phone app gives back a reply from a notification that did not arrive. True when the
+    message box of that session has it, so the phone can delete its copy. */
+window.rcTrollDraft = (id, host, text) => {
+  const listed = state.sessions.some((session) => session.id === id && (session.host || "") === host);
+  if (!booted || sessionEnded || !listed) return false;
+  const key = sessionKey(id, host);
+  const draft = ui.draftKey === key ? composerEl.value : storedDraft(key);
+  // The phone asks again when it stopped before it deleted its copy.
+  const has = draft === text || draft.endsWith(`\n${text}`);
+  const joined = has ? draft : [draft, text].filter(Boolean).join("\n");
+  // A full storage keeps nothing, and then the copy on the phone is the only one.
+  storage.set(draftStorageKey(key), joined);
+  if (storage.get(draftStorageKey(key)) !== joined) return false;
+  saveDraft(key, joined);
+  if (ui.draftKey === key) {
+    composerEl.value = joined;
+    resizeComposer();
+    renderComposer();
+  }
+  return true;
+};
+
 /** A tap on a notification reads the session, as a tap on its row does. */
 function clearCall() {
   if (!calledFor) return;
