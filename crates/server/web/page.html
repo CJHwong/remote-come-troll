@@ -113,6 +113,9 @@
         </div>
         <div class="head-actions" role="group" aria-label="Session tools">
           <span class="status-pill" id="status"></span>
+          <button class="icon-btn" id="search-btn" type="button" aria-label="Search this conversation" title="Search this conversation" aria-keyshortcuts="Meta+Shift+F Control+Shift+F" aria-controls="chat-search" aria-expanded="false" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/></svg>
+          </button>
           <button class="icon-btn" id="tasks-btn" type="button" aria-label="Tasks" title="Tasks" disabled>
             <svg viewBox="0 0 20 20"><path d="M6.5 5h10M6.5 10h10M6.5 15h10"/><circle cx="3.2" cy="5" r=".8"/><circle cx="3.2" cy="10" r=".8"/><circle cx="3.2" cy="15" r=".8"/></svg>
             <span class="tool-label">Tasks</span>
@@ -131,6 +134,10 @@
             <svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor"><circle cx="4" cy="10" r="1.25"/><circle cx="10" cy="10" r="1.25"/><circle cx="16" cy="10" r="1.25"/></svg>
           </button>
           <div id="tools-popover" popover role="menu" aria-label="Session tools">
+            <button type="button" role="menuitem" id="search-item">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/></svg>
+              <span>Search this conversation</span>
+            </button>
             <button type="button" role="menuitem" data-tool="tasks">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 5h10M6.5 10h10M6.5 15h10"/><circle cx="3.2" cy="5" r=".8"/><circle cx="3.2" cy="10" r=".8"/><circle cx="3.2" cy="15" r=".8"/></svg>
               <span>Tasks</span>
@@ -146,6 +153,21 @@
           </div>
         </div>
       </header>
+
+      <section class="chat-search" id="chat-search" role="search" aria-label="Search this conversation" hidden>
+        <form class="chat-search-form" id="chat-search-form">
+          <input id="chat-search-text" type="search" maxlength="200" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Words in this conversation" aria-label="Words in this conversation">
+          <button class="btn" type="submit">Search</button>
+          <button class="icon-btn" id="chat-search-close" type="button" aria-label="Close search" title="Close search">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg>
+          </button>
+        </form>
+        <div class="chat-search-state">
+          <p id="chat-search-note" role="status"></p>
+          <button class="plain" id="chat-search-toggle" type="button" aria-controls="chat-search-results" hidden></button>
+        </div>
+        <ol class="chat-search-results" id="chat-search-results" aria-label="Search results" hidden></ol>
+      </section>
 
       <div class="chat-wrap">
         <p class="connection" id="connection" role="status"></p>

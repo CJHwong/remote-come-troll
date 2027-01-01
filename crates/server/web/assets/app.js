@@ -13,6 +13,7 @@ import { largeScreen, panelBorder } from "./panel-border.js";
 import { questionPanel } from "./question.js";
 import { heldPanel, LAST_STEP } from "./held.js";
 import { sessionName } from "./session-name.js";
+import { conversationSearch, gapHtml, turnsAroundGap } from "./search.js";
 import { besideFile, fileView } from "./file-view.js";
 import { face, figure, gamePad, peek } from "./troll.js";
 import { currentLanguage, initLanguage, languagePreference, setLanguagePreference, t } from "./i18n.js";
@@ -106,6 +107,8 @@ const ui = {
   earliest: 0,
   hasEarlier: false,
   earlierLoading: false,
+  // The last message before a gap: a search result was far above the loaded messages.
+  gapAfter: null,
   renderedSessionKey: null,
   renderedMessages: [],
   renderedTurnCount: 0,
@@ -947,6 +950,7 @@ function assistantArticleHtml(runtime, firstSeq, time, body, duration = "") {
 }
 
 function renderTurn(turn, runtime) {
+  if (turn.gap) return gapHtml();
   const user = turn.user ? userBubbleHtml(turn.user) : "";
   const teammates = renderTeammates(turn.teammates || []);
   const body = itemsHtml((turn.items || []).map((item) => item.message));
@@ -1272,7 +1276,7 @@ function renderChat() {
   const openKeys = sameSession
     ? new Set([...chatInner.querySelectorAll("details[open][data-key]")].map((el) => el.dataset.key))
     : new Set();
-  const turns = buildTurns(ui.messages);
+  const turns = turnsAroundGap(ui.messages, ui.gapAfter, buildTurns);
   const appended = samePrefix && ui.renderedMessages.length > 0;
   if (!forced && appended && ui.renderedTurnCount > 0 && ui.renderedTurnCount <= turns.length) {
     const fresh = ui.messages.slice(ui.renderedMessages.length);
@@ -1937,6 +1941,7 @@ function renderTaskLine(session) {
 }
 
 function renderHeader() {
+  search.sync();
   const selected = state.selected;
   const listed = ui.selectedId
     ? state.sessions.find((item) => sameSelection(item))
@@ -2274,6 +2279,12 @@ async function loadEarlier() {
   }
 }
 
+const search = conversationSearch({
+  ui, chat: chatEl, main: mainEl, menu: toolsPopover, selectionKey, hostQuery, messagesReady, nearBottom, captureEarlierAnchor, render, clock, agentName,
+  session: () => state.sessions.find(sameSelection) || (sameSelection(state.selected) ? state.selected : null),
+  offline: hostOffline,
+});
+
 let renderQueued = false;
 
 function scheduleRender() {
@@ -2386,6 +2397,7 @@ function applyMessages(selected) {
     ui.anchorUser = false;
     ui.earliest = typeof selected.earliestSeq === "number" ? selected.earliestSeq : 0;
     ui.hasEarlier = Boolean(selected.hasEarlier);
+    ui.gapAfter = null;
     if (selected.nextSeq < ui.after) outbox.restart(key);
   }
   for (const message of selected.messages || []) ui.messages.push(message);
@@ -2800,7 +2812,7 @@ function rememberConversation() {
   if (!sameSelection(selected) || !messagesReady(selected.id)) return;
   const key = selectionKey();
   recent.delete(key);
-  recent.set(key, { selected, messages: ui.messages, after: ui.after, since: ui.since, earliest: ui.earliest, hasEarlier: ui.hasEarlier });
+  recent.set(key, { selected, messages: ui.messages, after: ui.after, since: ui.since, earliest: ui.earliest, hasEarlier: ui.hasEarlier, gapAfter: ui.gapAfter });
   if (recent.size > RECENT_CONVERSATIONS) recent.delete(recent.keys().next().value);
 }
 
@@ -2819,6 +2831,7 @@ function recallConversation() {
   ui.since = kept?.since || 0;
   ui.earliest = kept?.earliest || 0;
   ui.hasEarlier = Boolean(kept?.hasEarlier);
+  ui.gapAfter = kept?.gapAfter ?? null;
   return Boolean(kept);
 }
 
