@@ -16,6 +16,11 @@ All notable changes to this project are recorded here. The format follows
 
 - A session press in the menu bar switches the open web console window to that
   session. It also brings back a window whose session has ended.
+- A message from a phone is sent even if the phone loses its connection midway.
+- A new session that fails leaves no window behind when the phone disconnects.
+- Remote access starts again by itself after its pipe stops.
+- A phone in the background no longer makes the plan usage reads more frequent.
+- The audit log no longer fills with status reads.
 
 ## [0.20.1] - 2027-01-01
 
