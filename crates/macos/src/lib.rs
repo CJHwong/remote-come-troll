@@ -577,18 +577,15 @@ impl Controller {
     fn update_icon(&self, working: bool, attention: usize) {
         let state = self.state();
         if let Some(button) = state.item.button(self.mtm()) {
-            state.icon.update(
-                &button,
-                working,
-                if preferences::flag("hideBadge") {
-                    0
-                } else {
-                    attention
-                },
-            );
-            let name = NSString::from_str(t("Remote Come Troll"));
-            button.setToolTip(Some(&name));
-            button.setAccessibilityLabel(Some(&name));
+            let attention = if preferences::flag("hideBadge") {
+                0
+            } else {
+                attention
+            };
+            state.icon.update(&button, working, attention);
+            button.setToolTip(Some(&NSString::from_str(t("Remote Come Troll"))));
+            let label = status_icon::label(working, attention);
+            button.setAccessibilityLabel(Some(&NSString::from_str(&label)));
         }
     }
     fn update(&self, snapshot: Snapshot) {

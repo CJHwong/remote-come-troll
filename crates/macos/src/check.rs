@@ -38,7 +38,7 @@ fn check_icon(c: &Controller) {
         assert_eq!(button.imagePosition(), NSCellImagePosition::ImageLeading);
         assert_eq!(
             NSAccessibility::accessibilityLabel(&*button).as_deref(),
-            Some(&*NSString::from_str(crate::i18n::t("Remote Come Troll")))
+            Some(&*NSString::from_str(&status_icon::label(false, 1)))
         );
         let raster = image.TIFFRepresentation().expect("rendered status icon");
         assert!(raster.length() > 0 && !frames.contains(&raster));
@@ -657,6 +657,11 @@ fn advance(c: &Controller, _: usize) {
             check_icon(c);
             assert!(s.panel.isVisible() && !s.panel.isKeyWindow());
             assert_eq!(s.panel.frame().size.width,WIDTH);
+            let root = s.panel.contentView().expect("content view");
+            let row = button(&root, sel!(jump:)).expect("a row");
+            let label = NSAccessibility::accessibilityLabel(&*row);
+            let label = label.expect("a row label").to_string();
+            assert!(label.ends_with(crate::i18n::t("Unread reply")), "{label}");
             view::check_row_text(c.mtm(), c, &s.snapshot.borrow().as_ref().unwrap().groups[0].rows[0]);
             assert_eq!(sidebar_marker(), "", "nobody cleared the reply");
             click(c,sel!(jump:));

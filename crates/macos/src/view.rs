@@ -189,7 +189,7 @@ impl Layout<'_> {
         self.view.addSubview(&view);
     }
 
-    fn button(&self, title: &str, selector: Sel, tag: usize, frame: NSRect) {
+    fn button(&self, title: &str, selector: Sel, tag: usize, frame: NSRect) -> Retained<NSButton> {
         // SAFETY: The controller implements each single-sender action passed to this helper.
         let button = unsafe {
             NSButton::buttonWithTitle_target_action(
@@ -205,6 +205,7 @@ impl Layout<'_> {
         button.setFrame(frame);
         button.setToolTip(Some(&NSString::from_str(title)));
         self.view.addSubview(&button);
+        button
     }
 
     fn symbol(&self, name: &str, frame: NSRect) {
@@ -331,15 +332,17 @@ impl Layout<'_> {
         self.view.addSubview(&detail);
         dot(self.view, row, top, self.mtm);
         self.symbol("xmark", rect(WIDTH - 27., top + 10., 9., 9.));
-        self.button(
-            &tf(
-                "Go to {agent} {folder}",
-                &[("agent", &row.agent), ("folder", &row.folder)],
-            ),
-            sel!(jump:),
-            index,
-            rect(0., top, button_right, ROW),
+        let title = tf(
+            "Go to {agent} {folder}",
+            &[("agent", &row.agent), ("folder", &row.folder)],
         );
+        let frame = rect(0., top, button_right, ROW);
+        let button = self.button(&title, sel!(jump:), index, frame);
+        // Only the colour of the dot shows the state, and VoiceOver cannot read a colour.
+        button.setAccessibilityLabel(Some(&NSString::from_str(&tf(
+            "{title}: {state}",
+            &[("title", &title), ("state", state_name(row.accent))],
+        ))));
         self.button(
             t("Hide this row"),
             sel!(dismiss:),
@@ -430,6 +433,19 @@ pub(crate) fn check_row_text(mtm: MainThreadMarker, target: &NSObject, sample: &
             assert!(title.frame().size.width <= 154.);
             assert_eq!(title.lineBreakMode(), NSLineBreakMode::ByTruncatingTail);
         }
+    }
+}
+
+/// The state behind the colour of the dot.
+fn state_name(accent: Accent) -> &'static str {
+    match accent {
+        Accent::Yellow => t("Needs you"),
+        Accent::Red => t("Unread reply"),
+        Accent::Green => t("Agent working"),
+        Accent::Orange => t("Failed"),
+        Accent::Purple => t("Interrupted"),
+        Accent::Blue => t("Ready"),
+        Accent::Secondary => t("Ended"),
     }
 }
 
