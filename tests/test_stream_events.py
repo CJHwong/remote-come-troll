@@ -369,6 +369,16 @@ class StreamEventsTests(unittest.TestCase):
         self.write(content=record(agent_start=started))
         self.assertTrue(self.start().next("status")["alive"]["sample"])
 
+    def test_a_change_of_the_time_zone_keeps_the_session(self):
+        for zone in ("America/New_York", "Asia/Kathmandu"):
+            started = subprocess.check_output(
+                ["ps", "-p", str(os.getpid()), "-o", "lstart="],
+                env={**os.environ, "TZ": zone},
+                text=True,
+            ).strip()
+            self.write(content=record(agent_start=started))
+            self.assertTrue(self.start().next("status")["alive"]["sample"], zone)
+
     def test_later_events_preserve_process_start(self):
         self.write(content=record(agent_start="wrong start") + record(event="Stop"))
         status = self.start().next("status")

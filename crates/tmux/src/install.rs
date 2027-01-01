@@ -515,7 +515,7 @@ pub fn cleanup_hook_guards(
     if guards.callers.iter().any(|(pid, start)| {
         processes
             .get(pid)
-            .is_some_and(|process| &process.started == start)
+            .is_some_and(|process| rc_troll_session::same_start(start, &process.started))
     }) {
         return Ok(());
     }

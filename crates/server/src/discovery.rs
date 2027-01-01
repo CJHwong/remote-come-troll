@@ -1290,9 +1290,50 @@ mod freshness_tests {
         let open = row(Waiting, 110_000);
         assert_eq!((open.dot(), open.needs_input), ("attention", true));
         assert_eq!(open.status_detail, "permission prompt");
-        let stale = row(Waiting, 95_000);
-        assert_eq!((stale.dot(), stale.needs_input), ("ready", false));
+        assert_eq!(
+            row(Waiting, 95_000).dot(),
+            "attention",
+            "no gap at the end of the turn"
+        );
         assert_eq!(row(Busy, 110_000).dot(), "ready");
+    }
+
+    /// A background agent asks at 90, and the main agent goes on. Each of its hooks is later
+    /// than the last read of the status file, and the row must not change with them.
+    #[test]
+    fn a_prompt_of_a_background_agent_shows_while_the_main_agent_works() {
+        let row = |asked: Option<i64>| {
+            let mut e = events::Events::default();
+            let mut put = |ts: i64, event: &str| {
+                let line =
+                    format!(r#"{{"event":"{event}","ts":{ts},"agent":"claude","session":"s"}}"#);
+                e.ingest_at(line.as_bytes(), "day", ts as u64);
+            };
+            put(80, "UserPromptSubmit");
+            if let Some(ts) = asked {
+                put(ts, "PermissionRequest");
+            }
+            put(100, "PostToolUse");
+            let mut row = Session {
+                runtime: "claude".into(),
+                status: "needs_you".into(),
+                needs_input: true,
+                status_detail: "permission prompt".into(),
+                status_official: true,
+                official: Some(rc_troll_session::Official::Waiting),
+                status_updated_at: Some(90_400),
+                status_read_at: Some(99_000),
+                ..Default::default()
+            };
+            overlay(&mut row, &e.latest["s"], 101.);
+            (row.dot().to_owned(), row.needs_input)
+        };
+        assert_eq!(row(None), ("attention".into(), true));
+        assert_eq!(
+            row(Some(90)),
+            ("working".into(), false),
+            "the person answered"
+        );
     }
 
     /// The main agent has ended its turn, and one of its background agents asks. The prompt is

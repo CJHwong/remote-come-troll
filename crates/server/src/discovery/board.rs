@@ -205,9 +205,7 @@ impl Board {
                         && (if s.started.is_empty() {
                             now - s.last <= 86400
                         } else {
-                            p.started
-                                .split_whitespace()
-                                .eq(s.started.split_whitespace())
+                            rc_troll_session::same_start(&s.started, &p.started)
                         })
                 });
                 s.reap(running, now);
