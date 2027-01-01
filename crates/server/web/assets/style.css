@@ -1991,6 +1991,17 @@ body::-webkit-scrollbar,
   font-weight: 550;
 }
 
+.working-indicator .btn {
+  margin-left: 8px;
+  padding: 5px 14px;
+}
+
+@media (pointer: coarse) {
+  .working-indicator .btn {
+    min-height: 44px;
+  }
+}
+
 .task-line {
   display: flex;
   align-items: center;
@@ -6756,6 +6767,11 @@ a:active {
 }
 
 /* Chat history loading */
+
+#transcript-notice {
+  max-width: min(100%, 44rem);
+  margin: 18px auto 0;
+}
 
 .history-more {
   display: flex;

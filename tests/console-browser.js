@@ -508,20 +508,21 @@ async (page) => {
       const list = document.querySelector("#threads-scroll").getBoundingClientRect();
       return Math.round(Math.max(list.top - row.top, row.bottom - list.bottom, 0));
     });
+    const isLast = () => tab.evaluate(() => [...document.querySelectorAll(".thread")].at(-1).ariaCurrent === "true");
     // The press on the row counts as a touch, so the list rests first.
     await tab.waitForTimeout(2600);
     for (const last of [true, false, true]) {
       await tab.evaluate((end) => window.place("done-3", end), last);
-      await tab.waitForTimeout(700);
-      expect((await hidden()) === 0, `the open session is ${await hidden()} px out of sight at the ${last ? "end" : "start"}`);
+      // The list draws the new order a moment later. Before that, the old place is still in sight.
+      await until(tab, async () => (await isLast()) === last, "the list kept the old order");
+      await until(tab, async () => (await hidden()) === 0, `the open session is out of sight at the ${last ? "end" : "start"}`);
     }
     await tab.locator("#threads-scroll").hover();
     await tab.mouse.wheel(0, 5);
     await tab.evaluate(() => window.place("done-3", false));
     await tab.waitForTimeout(500);
     expect((await hidden()) > 0, "the list moved while a person scrolled it");
-    await tab.waitForTimeout(3000);
-    expect((await hidden()) === 0, "the list did not follow after the scroll");
+    await until(tab, async () => (await hidden()) === 0, "the list did not follow after the scroll");
     await close();
   }
 
@@ -2684,6 +2685,339 @@ async (page) => {
     }
   }
 
+  /** Sends a made-up state of the open session. withAgents() gives the page `tell`. */
+  const tellState = (tab, change) => tab.evaluate((news) => {
+    window.tell({ ...window.lastState.selected, messages: [], toolUpdates: [], reset: false, ...news });
+  }, change);
+  const said = (seq, text, more = {}) => ({ seq, role: "assistant", kind: "text", text, ts: "2099-01-01T12:00:00Z", ...more });
+
+  // WebKit ends the composition first. Enter then comes with code 229 and isComposing false.
+  async function checkComposing() {
+    const { tab, close } = await open(DESKTOP, false);
+    const sent = [];
+    await tab.route("**/sessions/*/messages", (route) => {
+      sent.push(route.request().postDataJSON().text);
+      return route.fulfill({ json: { ok: true } });
+    });
+    await tab.route("**/sessions/asks/answer", (route) => {
+      sent.push("answer");
+      return route.fulfill({ json: { ok: true } });
+    });
+    await tab.route("**/api/sessions", (route) => {
+      sent.push("start");
+      return route.fulfill({ status: 409, json: { error: "no" } });
+    });
+    const pick = (selector) => tab.locator(selector).evaluate((field) => {
+      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "好" }));
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    await choose(tab, "asks");
+    await tab.locator(".other-line").fill("你好");
+    await pick(".other-line");
+    expect((await title(tab)) === "Which services should it show?", "a picked word answered the question");
+    await choose(tab, "needle");
+    await tab.locator("#composer").fill("你好");
+    await pick("#composer");
+    await tab.waitForTimeout(200);
+    expect(!sent.length && (await tab.locator("#composer").inputValue()) === "你好", `a picked word was sent: ${sent}`);
+    await tab.locator("#composer").press("Enter");
+    await until(tab, () => sent.length === 1, "Enter does not send");
+    await tab.locator("#new-session-btn").click();
+    await tab.locator("#new-session-folder").fill("/工作");
+    await pick("#new-session-folder");
+    await tab.waitForTimeout(200);
+    expect(sent.length === 1, "a picked word started a session");
+    await close();
+  }
+
+  // Two answers of the server can hold the same message, and it must show once.
+  async function checkOnce() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    await choose(tab, "needle");
+    const twice = { messages: [said(900, "Only one of me.")], nextSeq: 900 };
+    await tellState(tab, twice);
+    await tellState(tab, twice);
+    await tab.getByText("Only one of me.").first().waitFor();
+    await tab.waitForTimeout(100);
+    expect((await tab.getByText("Only one of me.").count()) === 1, "a repeated message shows twice");
+    // A renewed sign-in opens the stream, and the stream is enough.
+    const polls = [];
+    tab.on("request", (request) => { if (request.url().includes("/api/state")) polls.push(request.url()); });
+    await tab.route("**/api/auth", (route) => route.fulfill({ json: {} }));
+    await tab.evaluate(() => window.rcTrollAuthenticate("made-up"));
+    await tab.waitForTimeout(1500);
+    expect(!polls.length, `the page polls ${polls.length} times beside its stream`);
+    await close();
+  }
+
+  // A reload must not lose a message that the server did not confirm, and must not send it.
+  async function checkUnsent() {
+    const { tab, close } = await open(DESKTOP, false);
+    const sent = [];
+    let answer = () => ({ status: 409, json: { error: "The agent is busy." } });
+    await tab.route(/sessions\/[^/]+\/(messages|attachments)$/, (route) => {
+      sent.push(route.request().url());
+      const reply = answer();
+      return reply && route.fulfill(reply);
+    });
+    const box = tab.locator("#composer");
+    const waits = tab.locator(".turn.user.pending");
+    const again = async () => {
+      await tab.reload();
+      await tab.waitForFunction(() => document.querySelector("#title")?.textContent.includes("needle")
+        && document.querySelector(".chat .turn:not(.pending)"));
+    };
+    await choose(tab, "needle");
+    await box.fill("A careful message");
+    await tab.locator("#send").click();
+    await tab.locator(".turn.user.failed").waitFor();
+    await again();
+    await waits.waitFor();
+    expect((await waits.innerText()).includes("A careful message") && (await waits.innerText()).includes("The agent is busy."), `a reload shows ${await waits.innerText()}`);
+    await waits.locator("[data-edit]").click();
+    expect((await box.inputValue()) === "A careful message" && !(await waits.count()), "Edit did not bring the message back");
+    await again();
+    expect((await box.inputValue()) === "A careful message" && !(await waits.count()), "an edited message came back twice");
+
+    // The page closes while the message, with a long paste, is on its way.
+    await box.evaluate((input) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "pasted line\n".repeat(12));
+      input.dispatchEvent(new ClipboardEvent("paste", { cancelable: true, bubbles: true, clipboardData: data }));
+    });
+    answer = () => null;
+    await tab.locator("#send").click();
+    await tab.locator(".turn.user.sending").waitFor();
+    await until(tab, () => sent.length === 2, "the message did not leave");
+    await tab.waitForTimeout(200);
+    await again();
+    await tab.locator(".turn.user.unsure").waitFor();
+    await choose(tab, "done-1");
+    expect(!(await waits.count()), "another session shows the message");
+    await choose(tab, "needle");
+    expect((await waits.count()) === 1, "a return shows the message twice");
+    await waits.locator("[data-edit]").click();
+    expect((await tab.locator("#attachments .paste-review").count()) === 1, "Edit lost the paste");
+    answer = () => ({ status: 409, json: { error: "The agent is busy." } });
+    await tab.locator("#send").click();
+    await tab.locator(".turn.user.failed").waitFor();
+    await waits.locator("[data-discard]").click();
+    expect(!(await waits.count()) && !(await box.inputValue()), "Discard kept the message");
+    await again();
+    await tab.waitForTimeout(300);
+    expect(!(await waits.count()), "a discarded message came back");
+    expect(sent.length === 3, `a reload sent the message again: ${sent.length} requests`);
+
+    // A confirmed message needs no copy.
+    answer = () => ({ json: { ok: true } });
+    await box.fill("Arrives");
+    await tab.locator("#send").click();
+    await tab.locator(".turn.user.sent").waitFor();
+    await again();
+    await tab.waitForTimeout(300);
+    expect(!(await waits.count()), "a confirmed message came back");
+    await close();
+  }
+
+  // One machine that does not answer must not stop the file checks of the others.
+  async function checkFileChecks() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    const asked = [];
+    let broken = "needle";
+    await tab.route("**/files/exist", (route) => {
+      const id = route.request().url().split("/sessions/")[1].split("/")[0];
+      const { paths } = route.request().postDataJSON();
+      asked.push([id, ...paths].join());
+      if (id === broken) return route.fulfill({ status: 502, json: { error: "office did not answer." } });
+      return route.fulfill({ json: { files: Object.fromEntries(paths.map((path) => [path, true])) } });
+    });
+    const wrote = (seq, file) => tellState(tab, { messages: [said(seq, `Wrote \`${file}\`.`)], nextSeq: seq });
+    const askedFor = (id, file) => asked.some((one) => one.startsWith(id) && one.includes(file));
+    await choose(tab, "needle");
+    await until(tab, () => askedFor("needle", ".md"), "the files of the reply were not checked");
+    await tab.waitForTimeout(200);
+    await choose(tab, "done-4");
+    await wrote(900, "healthy.md");
+    await until(tab, () => askedFor("done-4", "healthy.md"), "one failed check stopped the checks of another session");
+    broken = "";
+    await choose(tab, "needle");
+    await tab.evaluate(() => { const now = Date.now; Date.now = () => now() + 61000; });
+    await wrote(901, "second.md");
+    await until(tab, () => askedFor("needle", "second.md"), "the checks did not start again");
+    await close();
+  }
+
+  // A finished tool changes its own row. The text that you read and select stays.
+  async function checkToolUpdate() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    await choose(tab, "needle");
+    const tool = (seq, status, output) => ({ seq, role: "assistant", kind: "tool", text: "", ts: "2099-01-01T12:00:01Z",
+      tool: { name: "Bash", kind: "shell", label: "Shell", summary: `run ${seq}`, status, ...(output && { output }) } });
+    await tellState(tab, { nextSeq: 903, messages: [said(900, "Select these words."), tool(901, "running"), tool(902, "running"), said(903, "After the tools.")] });
+    await tab.getByText("Select these words.").waitFor();
+    await tab.evaluate(() => {
+      window.words = [...document.querySelectorAll(".message-text")].find((one) => one.textContent.includes("Select these"));
+      getSelection().selectAllChildren(window.words);
+      window.tools = () => [...document.querySelectorAll("details.tools")].at(-1);
+      window.tools().open = true;
+      window.tools().querySelector("summary").focus();
+    });
+    await tellState(tab, { nextSeq: 903, toolUpdates: [tool(901, "ok", "forty passed")] });
+    await tab.getByText("forty passed").waitFor();
+    const after = await tab.evaluate(() => ({
+      kept: window.words.isConnected, selected: String(getSelection()).includes("Select these words"),
+      open: window.tools().open, states: [...window.tools().querySelectorAll(".tool-state")].map((one) => one.textContent).join(),
+      focused: document.activeElement === window.tools().querySelector("summary"),
+    }));
+    expect(after.kept && after.selected, "a finished tool drew the whole conversation again");
+    expect(after.open && after.focused && after.states === "Running", `the tools changed: ${JSON.stringify(after)}`);
+    await close();
+  }
+
+  // Your message stays at the top while the agent works, until you scroll.
+  async function checkScrollKeys() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    await tab.route("**/sessions/*/messages", (route) => route.fulfill({ json: { ok: true } }));
+    await choose(tab, "needle");
+    await tellState(tab, { nextSeq: 900, messages: [said(900, "A long answer.\n\n".repeat(120))] });
+    await tab.locator("#composer").fill("Go on");
+    await tab.locator("#composer").press("Enter");
+    await tab.locator(".turn.user.sent").waitFor();
+    await tab.waitForTimeout(600);
+    const top = () => tab.locator("#chat").evaluate((chat) => chat.scrollTop);
+    const pinned = await top();
+    // A press on the text gives the keys to the conversation, and the send pinned the message again.
+    await tab.evaluate(() => {
+      const chat = document.querySelector("#chat");
+      chat.tabIndex = -1;
+      chat.focus();
+    });
+    await tab.keyboard.press("PageUp");
+    await until(tab, async () => (await top()) < pinned - 200, "PageUp does not scroll");
+    await tab.waitForTimeout(300);
+    const read = await top();
+    await tellState(tab, { nextSeq: 901, messages: [said(901, "More words.")] });
+    await tab.waitForTimeout(600);
+    expect(Math.abs((await top()) - read) < 5, `the page went from ${read} to ${await top()} by itself`);
+    await close();
+  }
+
+  // News of another session draws the list again. The keyboard stays on its row, and the times go on.
+  async function checkListKeeps() {
+    const { tab, close } = await open(DESKTOP, false, "light", DESKTOP, (fresh) => fresh.clock.install());
+    const server = await withAgents(tab);
+    await choose(tab, "needle");
+    await row(tab, "done-5").focus();
+    await server.tell("busy", { title: "Another name" });
+    await row(tab, "busy").filter({ hasText: "Another name" }).waitFor();
+    expect((await tab.evaluate(() => document.activeElement.dataset.session)) === "done-5", "the list lost the keyboard");
+    const time = () => row(tab, "done-5").locator(".thread-time").textContent();
+    const before = await time();
+    await tab.evaluate(() => { window.EventSource = class extends EventTarget { close() {} }; });
+    await tab.evaluate(() => window.dispatchEvent(new Event("online")));
+    await tab.clock.fastForward("03:00:00");
+    await until(tab, async () => (await time()) !== before && /h$/.test(await time()), `after three hours the row still says ${before}`);
+    await close();
+  }
+
+  // Stop presses Escape in the pane of the open session, and never while a prompt is open.
+  async function checkStop() {
+    for (const [viewport, touch] of [[DESKTOP, false], [PHONE, true]]) {
+      const { tab, close } = await open(viewport, touch);
+      const server = await withAgents(tab);
+      const pressed = [];
+      let screen = { text: "working", prompt: "" };
+      await tab.route("**/sessions/*/screen?*", (route) => route.fulfill({ json: screen }));
+      await tab.route("**/sessions/*/keys", (route) => {
+        pressed.push([route.request().url().split("/sessions/")[1], route.request().postDataJSON()]);
+        return route.fulfill({ json: { ok: true } });
+      });
+      const stop = tab.locator("#stop-agent");
+      await choose(tab, "done-1");
+      expect(!(await stop.isVisible()), "an idle session shows Stop");
+      await choose(tab, "busy");
+      await stop.waitFor();
+      const size = await stop.boundingBox();
+      expect(size.x >= 0 && size.x + size.width <= viewport.width && (!touch || size.height >= 44), `Stop is ${JSON.stringify(size)}`);
+      await server.tell("busy", { needsInput: true });
+      await stop.waitFor({ state: "hidden" });
+      await server.tell("busy", { needsInput: false });
+      await stop.click();
+      await until(tab, () => pressed.length === 1, "Stop pressed nothing");
+      const [path, body] = pressed[0];
+      const pane = await tab.evaluate(() => window.lastState.sessions.find((one) => one.id === "busy").paneId);
+      expect(path === "busy/keys" && body.key === "Escape" && body.expectedHost === "Local" && body.expectedPaneId === pane, `Stop sent ${path} ${JSON.stringify(body)}`);
+      expect(await stop.isDisabled(), "a second press can follow at once");
+      await server.tell("busy", { status: "idle", dotState: "interrupted" });
+      await stop.waitFor({ state: "hidden" });
+      await server.tell("busy", { status: "busy", dotState: "working" });
+      await until(tab, () => stop.isEnabled(), "Stop stays off for the next turn");
+      // A prompt can open before the page hears of it. Escape would answer it.
+      screen = { text: "Do you want to proceed?", prompt: "Do you want to proceed?" };
+      await stop.click();
+      await tab.locator("#screen-dialog").waitFor();
+      expect(pressed.length === 1, "Stop answered a prompt");
+      await close();
+    }
+  }
+
+  // A transcript that cannot be read says so, and a failed page of earlier messages says it once.
+  async function checkUnreadable() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    const words = "Could not read the session's transcript.";
+    const pages = [];
+    await tab.route("**/earlier?*", (route) => {
+      pages.push(1);
+      return route.fulfill({ status: 502, json: { error: words, code: "transcript" } });
+    });
+    await choose(tab, "busy");
+    await tab.locator("#chat .turn.user").first().waitFor();
+    const notice = tab.locator("#chat [role=status]", { hasText: words });
+    expect(!(await notice.isVisible()), "a readable transcript shows the notice");
+    const bottom = () => tab.locator("#chat").evaluate((chat) => chat.scrollHeight - chat.clientHeight - chat.scrollTop);
+    await tab.locator("#chat").evaluate((chat) => { chat.scrollTop = chat.scrollHeight; });
+    const tell = (news) => tab.evaluate((change) => {
+      const { selected } = window.lastState;
+      window.tell({ ...selected, messages: [], toolUpdates: [], reset: false, ...change });
+    }, news);
+    await tell({ transcriptError: words });
+    await notice.waitFor();
+    await until(tab, async () => (await bottom()) < 2, "the notice is below the end of the chat");
+    expect((await tab.locator("#chat .turn.user").count()) > 0, "the notice took the messages away");
+    await choose(tab, "done-1");
+    await notice.waitFor({ state: "hidden" });
+    await choose(tab, "busy");
+    expect(!(await notice.isVisible()), "the notice came back from memory");
+
+    // The first page decides if there is more, so this one starts the conversation again.
+    await tab.evaluate(() => {
+      const { selected } = window.lastState;
+      const messages = Array.from({ length: 40 }, (_, index) => ({ seq: 500 + index, role: "assistant", text: `Line ${index}` }));
+      window.tell({ ...selected, messages, toolUpdates: [], reset: true, earliestSeq: 500, nextSeq: 600, hasEarlier: true });
+    });
+    const more = tab.locator("#history-btn");
+    await more.waitFor({ state: "attached" });
+    const toasts = tab.locator("#toast-wrap > *", { hasText: words });
+    await tab.locator("#chat").hover();
+    for (let turn = 0; turn < 5; turn += 1) {
+      await tab.mouse.wheel(0, -4000);
+      await tab.waitForTimeout(200);
+      await tab.mouse.wheel(0, 60);
+      await tab.waitForTimeout(200);
+    }
+    expect(pages.length === 1, `scrolling asked ${pages.length} times`);
+    expect((await toasts.count()) === 1, `${await toasts.count()} toasts for one failure`);
+    expect(await more.isVisible(), "the button went away after a failure");
+    await more.click();
+    await until(tab, () => pages.length === 2, "the button does not try again");
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2702,6 +3036,9 @@ async (page) => {
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
+    await Promise.all([
+      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(), checkScrollKeys(), checkListKeeps(), checkStop(), checkUnreadable(),
+    ]);
     await checkLargeScreen();
     return "";
   }

@@ -22,6 +22,11 @@ async (page) => {
   const count = step === "loaded" ? 1 : 2;
   expect((await dividers.count()) === count, `${await dividers.count()} dividers`);
   expect((await page.locator(".turn.user").count()) === 1, "a summary looks like a message of the person");
+  expect((await page.locator(".msg-rail-tick.user").count()) <= 1, "a summary has its own mark on the rail");
+  expect((await page.locator(".user-meta .read").count()) === 1, "a summary shows Peeked");
+  const named = page.locator('.msg-rail-tick[title^="Made-up"]');
+  expect((await named.count()) === 0, "a mark of the rail shows the words of a summary");
+  expect(!(await page.locator("#jump-user-text").textContent()).includes("Made-up"), "the jump goes to a summary");
   const part = "tools,compacted,message-text";
   const parts = Array(count).fill(part).join(",");
   expect((await order()) === parts, `the reply shows ${await order()}`);
