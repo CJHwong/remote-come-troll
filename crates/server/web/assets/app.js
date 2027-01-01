@@ -88,7 +88,6 @@ const ui = {
   loaded: false,
   selectedThreadId: null,
   chatStructure: "",
-  chatToolState: "",
   scrollBottom: false,
   anchorUser: false,
   railTurns: [],
@@ -1212,7 +1211,6 @@ function showSkeleton() {
   if (ui.renderedSessionKey === null && chatInner.firstElementChild?.className === "skeleton") return;
   chatInner.innerHTML = `<div class="skeleton" aria-label="${escapeHtml(t("Loading the conversation"))}"><i></i><i></i><i></i><i></i></div>`;
   ui.chatStructure = "";
-  ui.chatToolState = "";
   ui.renderedSessionKey = null;
   ui.renderedMessages = [];
   ui.renderedTurnCount = 0;
@@ -1227,7 +1225,6 @@ function renderChat() {
       `<div class="welcome"><h2>${escapeHtml(t("Choose a session"))}</h2><p>${escapeHtml(t("Start Claude Code, Codex or Pi in tmux on this computer or an SSH machine."))}</p><button class="btn welcome-sessions" type="button">${escapeHtml(t("Open sessions"))}</button></div>`;
     chatInner.firstElementChild.prepend(face("asleep"));
     ui.chatStructure = "";
-    ui.chatToolState = "";
     ui.railSignature = "";
     ui.renderedSessionKey = null;
     ui.renderedMessages = [];
@@ -1244,6 +1241,7 @@ function renderChat() {
   const sameSession = ui.renderedSessionKey === sessionKey(session.id, session.host);
   const forced = sameSession && !ui.chatStructure;
   const snapshot = ui.messages.slice();
+  if (sameSession && !forced) updateTools(snapshot);
   const samePrefix = sameSession && snapshot.length >= ui.renderedMessages.length
     && ui.renderedMessages.every((message, index) => sameMessage(message, snapshot[index]));
   const structure = [
@@ -1251,17 +1249,7 @@ function renderChat() {
     hostOffline(session),
     outbox.waiting(selectionKey()).map((entry) => `${entry.id}:${entry.state}`).join(),
   ].join("|");
-  const toolStates = ui.messages
-    .filter((message) => message.kind === "tool" && message.tool)
-    .map((message) => `${message.seq}:${message.tool.status || ""}`)
-    .join(",");
   if (structure === ui.chatStructure && samePrefix && snapshot.length === ui.renderedMessages.length) {
-    let patched = false;
-    if (toolStates !== ui.chatToolState) {
-      ui.chatToolState = toolStates;
-      patchToolStates();
-      patched = true;
-    }
     if (sameSelection(session)) finishSessionLoading();
     if (ui.anchorUser) {
       alignAnchoredUser();
@@ -1269,13 +1257,11 @@ function renderChat() {
       chatEl.scrollTop = chatEl.scrollHeight;
       ui.scrollBottom = false;
     }
-    if (patched) syncMessageRail();
-    else updateMessageRail();
+    updateMessageRail();
     updateJumpUser();
     return;
   }
   ui.chatStructure = structure;
-  ui.chatToolState = toolStates;
   const runtime = session.runtime;
   const openKeys = sameSession
     ? new Set([...chatInner.querySelectorAll("details[open][data-key]")].map((el) => el.dataset.key))
@@ -1339,29 +1325,28 @@ function renderChat() {
   updateJumpUser();
 }
 
-function patchToolStates() {
-  const rows = new Map();
-  for (const row of chatInner.querySelectorAll(".tool-row[data-seq]")) {
-    rows.set(row.dataset.seq, row);
-  }
-  for (const message of ui.messages) {
-    if (message.kind !== "tool" || !message.tool) continue;
-    const row = rows.get(String(message.seq));
-    if (!row) continue;
-    const status = message.tool.status || "";
-    const label = toolState(status);
-    let state = row.querySelector(".tool-state");
-    if (!label) {
-      if (state) state.remove();
-      continue;
-    }
-    if (!state) {
-      state = document.createElement("span");
-      row.appendChild(state);
-    }
-    state.className = `tool-state ${status}`;
-    state.textContent = label;
-  }
+/** A tool that ends changes only its own group. To draw the whole conversation again is slow in a
+    long one, and it drops your selection. Every other change stays for renderChat(). */
+function updateTools(snapshot) {
+  const changed = ui.renderedMessages.flatMap((message, index) => (sameMessage(message, snapshot[index]) ? [] : [index]));
+  const isTool = (index) => snapshot[index]?.kind === "tool" && ui.renderedMessages[index].seq === snapshot[index].seq;
+  if (!changed.length || !changed.every(isTool)) return;
+  const groups = new Map();
+  for (const row of chatInner.querySelectorAll(".tool-row[data-seq]")) groups.set(row.dataset.seq, row.closest("details.tools"));
+  const stale = new Set(changed.map((index) => groups.get(String(snapshot[index].seq))));
+  if (stale.has(undefined)) return;
+  for (const group of stale) redrawTools(group, snapshot.filter((message) => groups.get(String(message.seq)) === group));
+  ui.renderedMessages = snapshot.slice(0, ui.renderedMessages.length);
+}
+
+function redrawTools(group, tools) {
+  const template = document.createElement("template");
+  template.innerHTML = toolDisclosure(tools);
+  const fresh = template.content.firstElementChild;
+  fresh.open = group.open;
+  const focused = group.contains(document.activeElement);
+  group.replaceWith(fresh);
+  if (focused) fresh.querySelector("summary").focus({ preventScroll: true });
 }
 
 /** The last message of yours. One from another agent must not move the text that you read. */
@@ -2269,7 +2254,6 @@ async function loadEarlier() {
         ui.earlierAnchor = captureEarlierAnchor();
         ui.messages = fresh.concat(ui.messages);
         ui.chatStructure = "";
-        ui.chatToolState = "";
       }
     }
     if (typeof data.earliestSeq === "number") ui.earliest = data.earliestSeq;
@@ -5116,7 +5100,6 @@ function setLanguage(choice) {
   // Static nodes already changed. Force the rendered parts to draw again in the new language.
   ui.sessionsSignature = "";
   ui.chatStructure = "";
-  ui.chatToolState = "";
   ui.renderedMessages = [];
   renderSettings();
   renderQuestion(null);
@@ -5325,7 +5308,6 @@ function bind() {
       scheduleFileChecks();
     } else {
       ui.chatStructure = "";
-      ui.chatToolState = "";
       scheduleRender();
     }
   });

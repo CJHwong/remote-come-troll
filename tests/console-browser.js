@@ -2849,6 +2849,34 @@ async (page) => {
     await close();
   }
 
+  // A finished tool changes its own row. The text that you read and select stays.
+  async function checkToolUpdate() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    await choose(tab, "needle");
+    const tool = (seq, status, output) => ({ seq, role: "assistant", kind: "tool", text: "", ts: "2099-01-01T12:00:01Z",
+      tool: { name: "Bash", kind: "shell", label: "Shell", summary: `run ${seq}`, status, ...(output && { output }) } });
+    await tellState(tab, { nextSeq: 903, messages: [said(900, "Select these words."), tool(901, "running"), tool(902, "running"), said(903, "After the tools.")] });
+    await tab.getByText("Select these words.").waitFor();
+    await tab.evaluate(() => {
+      window.words = [...document.querySelectorAll(".message-text")].find((one) => one.textContent.includes("Select these"));
+      getSelection().selectAllChildren(window.words);
+      window.tools = () => [...document.querySelectorAll("details.tools")].at(-1);
+      window.tools().open = true;
+      window.tools().querySelector("summary").focus();
+    });
+    await tellState(tab, { nextSeq: 903, toolUpdates: [tool(901, "ok", "forty passed")] });
+    await tab.getByText("forty passed").waitFor();
+    const after = await tab.evaluate(() => ({
+      kept: window.words.isConnected, selected: String(getSelection()).includes("Select these words"),
+      open: window.tools().open, states: [...window.tools().querySelectorAll(".tool-state")].map((one) => one.textContent).join(),
+      focused: document.activeElement === window.tools().querySelector("summary"),
+    }));
+    expect(after.kept && after.selected, "a finished tool drew the whole conversation again");
+    expect(after.open && after.focused && after.states === "Running", `the tools changed: ${JSON.stringify(after)}`);
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2868,7 +2896,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(),
+      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(),
     ]);
     await checkLargeScreen();
     return "";
