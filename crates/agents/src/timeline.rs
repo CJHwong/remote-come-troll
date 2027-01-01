@@ -613,6 +613,20 @@ mod tests {
         assert_eq!(clean_user_text("plain message"), "plain message");
     }
 
+    /// The client writes the summary as a user message, but no person typed it.
+    #[test]
+    fn a_compaction_summary_is_not_a_message_of_the_person() {
+        let summary = "This session continues. <bash-input>made up</bash-input>";
+        let record = json!({"type":"user","timestamp":"t","isCompactSummary":true,
+            "message":{"role":"user","content":summary}});
+        let mut timeline = Timeline::new(find("claude").unwrap(), String::new());
+        timeline.feed(format!("{record}\n").as_bytes(), 0);
+        let message = &timeline.messages[0];
+        assert_eq!(message["kind"], "compact");
+        assert_eq!(message["role"], "user", "an old client shows it as before");
+        assert_eq!(message["text"], summary);
+    }
+
     #[test]
     fn a_question_is_open_until_its_result_a_new_message_or_the_end_of_the_turn() {
         let input = json!({"questions":[{"question":"Which one?","header":"Pick","options":[{"label":"One","description":""}]}]});

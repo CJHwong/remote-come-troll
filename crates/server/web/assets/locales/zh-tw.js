@@ -58,6 +58,7 @@ export default {
   "Connect": "連線",
   "Connected": "已連線",
   "Connecting": "正在連線",
+  "Context compacted": "已壓縮對話脈絡",
   "Control for next key": "下一個按鍵使用 Ctrl",
   "Copied": "已複製",
   "Copy": "複製",
