@@ -40,6 +40,11 @@ SELECT name, owner, created_at, updated_at FROM accounts WHERE owner IS NOT NULL
 |---|---|
 | accounts | 40,000 |
 
+| Pattern | Centre | Right | Day | Took | Plain | Machine | Recorder | Stream | Notes |
+|:-|:-:|-:|---|---|---|---|---|---|---|
+| `a|b` | yes | one | 2027-01-01 | 8m 40s | 0.20.1 | office | Current | Connected | This text is long enough to need a second line. |
+| x \\| y | no | two | 2027-01-02 | 74s | 0.20.2 | | Missing | Retrying | Short. |
+
 See `docs/notes.md`, `docs/notes.md:9`, `docs/report.html`, `docs/pic.svg`.
 """
 

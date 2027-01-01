@@ -328,17 +328,36 @@ function inlineMarkdown(text, inLabel = false, runCommands = false) {
 }
 
 function isTableSeparator(line) {
-  return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+  return /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(line);
 }
 
+/** A bar splits cells, except one that is escaped or inside inline code. */
 function splitRow(line) {
-  return line
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
+  const cells = [""];
+  for (const [part] of line.trim().matchAll(/(`+)(?!`).*?[^`]\1(?!`)|\\\||\||[^`|\\]+|[\s\S]/g)) {
+    if (part === "|") cells.push("");
+    else cells[cells.length - 1] += part.replaceAll("\\|", "|");
+  }
+  if (!cells[0].trim()) cells.shift();
+  if (cells.length && !cells.at(-1).trim()) cells.pop();
+  return cells.map((cell) => cell.trim());
 }
+
+/** One or more numbers with a short unit: 1,204 or 12.5% or 8m 40s. A date or a version is not one. */
+const QUANTITY = /^([-+−~$]?\d[\d,]*(\.\d+)?\s?(%|[a-zµ]{1,3})?(\s+|$))+$/i;
+
+/** What the separator row asks for. Without that, a column of quantities lines up on the right. */
+function columnAlign(mark, cells, index) {
+  if (/^:-+:$/.test(mark)) return "center";
+  if (/^-+:$/.test(mark)) return "right";
+  const filled = cells.filter(Boolean);
+  return index > 0 && !mark.startsWith(":") && filled.length && filled.every((cell) => QUANTITY.test(cell)) ? "right" : "";
+}
+
+/** Only a long text needs a least width. Short cells may share a narrow screen. */
+const LONG_CELL = 24;
+/** With more columns than this, a table may be wider than the text around it. */
+const TEXT_WIDE_COLUMNS = 5;
 
 function tableHtml(lines, start, runCommands = false) {
   const head = splitRow(lines[start]);
@@ -348,10 +367,18 @@ function tableHtml(lines, start, runCommands = false) {
     rows.push(splitRow(lines[index]));
     index += 1;
   }
+  const marks = splitRow(lines[start + 1]);
+  const aligns = head.map((_, column) =>
+    columnAlign(marks[column] || "", rows.map((row) => row[column] || ""), column));
+  const cellHtml = (tag, cell, column) => {
+    const align = aligns[column] ? ` data-align="${aligns[column]}"` : "";
+    const long = tag === "td" && cell.length > LONG_CELL ? ' class="long"' : "";
+    return `<${tag}${align}${long}>${inlineMarkdown(cell, false, runCommands)}</${tag}>`;
+  };
   const cells = (tag, row) =>
-    row.map((cell) => `<${tag}>${inlineMarkdown(cell, false, runCommands)}</${tag}>`).join("");
+    head.concat(row.slice(head.length)).map((_, column) => cellHtml(tag, row[column] || "", column)).join("");
   return {
-    html: `<div class="table-wrap"><table class="data"><thead><tr>${cells("th", head)}</tr></thead><tbody>${rows
+    html: `<div class="table-wrap${head.length > TEXT_WIDE_COLUMNS ? " wide" : ""}"><table class="data"><thead><tr>${cells("th", head)}</tr></thead><tbody>${rows
       .map((row) => `<tr>${cells("td", row)}</tr>`)
       .join("")}</tbody></table></div>`,
     next: index,

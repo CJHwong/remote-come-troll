@@ -556,6 +556,15 @@ test result: ok. 25 passed; 0 failed</pre>
                     </ul>
                     <p>You can leave both builds running while you reply.</p>
                   </div>
+                  <div class="prose">
+                    <div class="table-wrap"><table class="data">
+                      <thead><tr><th>Check</th><th>State</th><th data-align="right">Time</th></tr></thead>
+                      <tbody>
+                        <tr><td>Linux</td><td>Passed</td><td data-align="right">8m 40s</td></tr>
+                        <tr><td>Phone</td><td class="long">Waiting for a free runner, then it builds the APK</td><td data-align="right">5m 49s</td></tr>
+                      </tbody>
+                    </table></div>
+                  </div>
                   <div class="code-block" data-lang="sql">
                     <div class="code-head"><span class="code-lang">sql</span><button class="code-copy" type="button">Copy</button></div>
                     <pre><code>CREATE VIEW accounts_v1 AS
@@ -578,7 +587,7 @@ test result: ok. 25 passed; 0 failed</pre>
         <div class="design-card">
           <h3>Notes</h3>
           <div class="notice"><svg viewBox="0 0 20 20"><path d="M10 3l7.5 13h-15zM10 8v4M10 14.5v.5"/></svg><span>The session is offline. Live actions are disabled.</span></div>
-          <p style="margin:0;color:var(--muted);font-size:15px;line-height:1.55">A user message is a rounded bubble in <code>--user-bg</code> with its time in <code>.user-meta</code>. Every message the agent received shows <code>.read</code> above the time, and that time is when the agent received it. A pending or unreceived message shows its send time without <code>.read</code>, and a delivery note only for Sending, Queued, late delivery, uncertainty or failure. A reply starts with <code>.response-meta</code> naming the agent, start time and response duration to its latest item, then plain prose with a tool disclosure above it. Code blocks show their language and a Copy button. A warning uses the <code>.notice</code> strip and <code>--warn</code>.</p>
+          <p style="margin:0;color:var(--muted);font-size:15px;line-height:1.55">A user message is a rounded bubble in <code>--user-bg</code> with its time in <code>.user-meta</code>. Every message the agent received shows <code>.read</code> above the time, and that time is when the agent received it. A pending or unreceived message shows its send time without <code>.read</code>, and a delivery note only for Sending, Queued, late delivery, uncertainty or failure. A reply starts with <code>.response-meta</code> naming the agent, start time and response duration to its latest item, then plain prose with a tool disclosure above it. Code blocks show their language and a Copy button. A table is a <code>.table-wrap</code> card with a <code>--surface-2</code> header. Long cells wrap, a table with more than five columns (<code>.wide</code>) may take the free space beside the text, quantities line up on the right, and a table that is still too wide scrolls sideways while its first column stays and a fade marks the hidden side. A warning uses the <code>.notice</code> strip and <code>--warn</code>.</p>
           <h3 style="margin-top:18px">Last message jumper</h3>
           <div style="position:relative;height:var(--bar-two);overflow:hidden;border-radius:10px">
             <button class="jump-user" type="button">
