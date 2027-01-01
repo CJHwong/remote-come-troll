@@ -2,7 +2,7 @@
 
 ## Current state
 
-Releases are manual. The Release workflow is disabled.
+Releases run from the maintainer's Mac with one command, `scripts/ship.sh`. The Release workflow is disabled.
 
 | Item | State |
 | --- | --- |
@@ -30,96 +30,38 @@ All times are UTC.
 Why the manual path exists:
 
 - The repository has one secret, `HOMEBREW_TAP_KEY`. The Release workflow needs the macOS and Android signing secrets in the table below. Without them, `preflight` stops every tag run.
-- `scripts/release.sh` refuses any identity except "Developer ID Application". The maintainer's Mac has only an Apple Development identity, so the script cannot run there.
-- The manual build repeats `scripts/release.sh` with the Apple Development identity and without notarization. Gatekeeper refuses such an app while it carries the download mark. The cask removes the quarantine attribute after install, so installing from the tap is the trust decision.
+- The maintainer's Mac has only an Apple Development identity. `scripts/release.sh` accepts it, without notarization. Gatekeeper refuses such an app while it carries the download mark. The cask removes the quarantine attribute after install, so installing from the tap is the trust decision.
 
-## Publish a release by hand
+## Publish a release
 
-Run these steps on the maintainer's Mac. The Mac needs an Apple Development identity in the login keychain, both Rust targets (`aarch64-apple-darwin` and `x86_64-apple-darwin`), and `gh` signed in with write access to both repositories.
-
-### 1. Prepare the version
-
-1. On a branch, set the version in every place that carries it:
-   - `Cargo.toml`: the workspace version and the path dependency versions.
-   - `crates/config/Cargo.toml`, `crates/macos/Cargo.toml`, `crates/server/Cargo.toml`, `crates/tmux/Cargo.toml`: the path dependency versions. `grep -l 'path = "../' crates/*/Cargo.toml` lists every crate that has one.
-   - `apps/phone/pubspec.yaml`: `X.Y.Z+N`. Increment the build number `N`.
-   - `plugins/remote-come-troll/.claude-plugin/plugin.json` and `plugins/remote-come-troll/package.json`: `version`. Pi reads the second one, and a test compares them.
-2. Run `cargo update --workspace` to refresh `Cargo.lock`.
-3. Move the `[Unreleased]` entries in `CHANGELOG.md` under a new `[X.Y.Z] - YYYY-MM-DD` heading.
-4. Run `bash scripts/check-release.sh vX.Y.Z`. It prints the version when the Rust and Android versions match the tag.
-5. Merge the branch through a pull request, so `Project checks` passes on it.
-
-### 2. Tag the release commit
-
-1. Check out the merged commit on `main`.
-2. Run `git tag -a vX.Y.Z -m "Remote Come Troll X.Y.Z"` and `git push origin vX.Y.Z`. While the workflow is disabled, the push starts no run.
-
-### 3. Build and sign the DMG
-
-Run this from the repository root, on the tagged commit. It does what `scripts/release.sh` does, with the Apple Development identity and no notarization.
+Run this on the maintainer's Mac, from a clean checkout:
 
 ```sh
-set -euo pipefail
-VERSION=$(bash scripts/check-release.sh)
-[ "$(git describe --exact-match --tags HEAD)" = "v$VERSION" ] || { echo "HEAD is not tagged v$VERSION" >&2; exit 1; }
-ID="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development:.*\)"/\1/p' | head -1)"
-[ -n "$ID" ] || { echo "no Apple Development identity" >&2; exit 1; }
-
-for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --release --locked --target "$target" -p rc-troll --bin rc-troll
-    cargo build --release --locked --target "$target" -p rc-troll-pipe --bin rc-troll-pipe
-done
-
-mkdir -p .build/universal
-lipo -create target/{aarch64,x86_64}-apple-darwin/release/rc-troll -output .build/universal/rc-troll
-lipo -create target/{aarch64,x86_64}-apple-darwin/release/rc-troll-pipe -output .build/universal/rc-troll-pipe
-
-APP=".build/Remote Come Troll.app"
-scripts/app-bundle.sh "$APP" "$VERSION" .build/universal/rc-troll .build/universal/rc-troll-pipe "$ID" 1
-
-DMG=".build/Remote Come Troll $VERSION.dmg"
-scripts/make-dmg.sh "$APP" "Remote Come Troll $VERSION" "$DMG"
-codesign --force --sign "$ID" --timestamp "$DMG"
-
-OUT=".build/release-$VERSION"
-mkdir -p "$OUT"
-cp "$DMG" "$OUT/remote-come-troll-$VERSION-macos-universal.dmg"
-(cd "$OUT" && shasum -a 256 "remote-come-troll-$VERSION-macos-universal.dmg" > SHA256SUMS)
+bash scripts/ship.sh X.Y.Z
 ```
 
-Keep the output under `.build/`, which git ignores. A `dist/` folder is not ignored.
+The Mac needs an Apple Development identity in the login keychain, both Rust targets (`aarch64-apple-darwin` and `x86_64-apple-darwin`), and `gh` signed in with write access to both repositories. Write the release notes under `[Unreleased]` in `CHANGELOG.md` first, because an empty section stops the release.
 
-Check the result before you publish:
+| Stage | What it does | How a second run knows it is finished |
+| --- | --- | --- |
+| Prepare | `scripts/bump-version.sh` sets every version and dates the changelog on `chore/release-X.Y.Z`, then the script opens the pull request. | `main` carries the version, or the pull request is open. |
+| Checks | Waits until every check that `main` requires has passed, then merges. | `main` carries the version. |
+| Tag | Shows the release commit and asks. Then it pushes the annotated tag `vX.Y.Z`. | The tag is on GitHub. |
+| Build | Checks out the tag, runs `scripts/release.sh`, and checks the version, both architectures and the signatures. | The tap release exists. |
+| Publish | Uploads the DMG and `SHA256SUMS` to the tap release `remote-come-troll-vX.Y.Z`. | The tap release exists. |
+| Cask | Downloads the release again, checks its checksum, and pushes the cask. It stops if more than the version and the checksum change. | The cask is the same. |
 
-1. `plutil -extract CFBundleShortVersionString raw ".build/Remote Come Troll.app/Contents/Info.plist"` prints the version.
-2. `lipo -archs` on `rc-troll`, `rc-troll-pipe`, `Contents/Helpers/rc-troll-deploy`, `Contents/PlugIns/RcTrollUsage.appex/Contents/MacOS/RcTrollUsage` and `Contents/Frameworks/libRcTrollWidgets.dylib` in the app prints `x86_64 arm64`. The last two exist only when the identity has a team id. The bundle script prints a line when it builds without them.
-3. `codesign --verify --deep --strict` passes on the app, and `codesign --verify --strict` passes on the DMG.
-4. `(cd .build/release-$VERSION && shasum -a 256 -c SHA256SUMS)` passes.
+If a stage fails, fix the cause and run the same command again. At the end the script returns to the branch you were on.
 
-### 4. Publish to the tap
+| Option | Effect |
+| --- | --- |
+| `--yes` | Does not ask before the tag. |
+| `--upgrade` | Also quits the app on this Mac, upgrades it with Homebrew, updates the runtime and opens it again. |
+| `--upgrade-host HOST` | Also updates the `rc-troll` runtime on `HOST` over SSH. Repeat it for more hosts. |
 
-1. Create the tap release from the output folder:
+Set `CODESIGN_IDENTITY` to sign with another identity. Never replace a published tap release or a pushed tag. If a build is wrong, publish a new patch version.
 
-   ```sh
-   cd .build/release-$VERSION
-   gh release create "remote-come-troll-v$VERSION" -R CJHwong/homebrew-tap --target main \
-     --title "Remote Come Troll $VERSION (personal tap)" \
-     --notes "Personal tap build. Universal, signed with an Apple Development certificate, not notarized. The cask removes the quarantine attribute. Source: CJHwong/remote-come-troll vX.Y.Z." \
-     "remote-come-troll-$VERSION-macos-universal.dmg" SHA256SUMS
-   ```
-
-2. Download both files to an empty folder and run `shasum -a 256 -c SHA256SUMS`.
-3. Write the cask. Pass the tap URL as the third argument, because the script's default URL points to this repository's releases:
-
-   ```sh
-   sh scripts/homebrew-cask.sh "$VERSION" "$(awk '{print $1}' SHA256SUMS)" \
-     'https://github.com/CJHwong/homebrew-tap/releases/download/remote-come-troll-v#{version}/remote-come-troll-#{version}-macos-universal.dmg'
-   ```
-
-4. In a clone of `CJHwong/homebrew-tap`, replace `Casks/remote-come-troll.rb` with that output. Compare it with the old cask: only `version` and `sha256` should change. Commit it as `chore(remote-come-troll): update to X.Y.Z` and push.
-5. Run `brew update && brew upgrade --cask remote-come-troll` on a Mac, then start the app and check the version in Settings.
-
-Never replace a published tap release or a pushed tag. If a build is wrong, publish a new patch version.
+The question checks with real clients are not part of this command: `tests/question-probe.py`, `tests/message-probe.py` and `tests/remote-message-probe.py`. Run them when a release changes how messages or answers are sent.
 
 ## Restore the CI release
 
@@ -140,7 +82,7 @@ The Release workflow builds, signs and publishes every platform from a tag push.
 
 Then publish with a tag:
 
-1. Prepare the version as in [Prepare the version](#1-prepare-the-version). Confirm that both signing identities are ready before tagging.
+1. Set the version with `bash scripts/bump-version.sh X.Y.Z` and merge it through a pull request. Confirm that both signing identities are ready before tagging.
 2. Push an annotated tag named `vX.Y.Z` for that tested commit. Only a tag push can publish. Restrict tag creation to release maintainers.
 3. Check the release run. It repeats project checks, signs and verifies the universal macOS DMG and ARM64 APK, and verifies both native Linux archives. The publishing job creates a draft with all four packages and `SHA256SUMS`, then publishes the draft.
 4. Download the packages and `SHA256SUMS` to an empty directory and run `shasum -a 256 -c SHA256SUMS`.
