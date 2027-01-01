@@ -56,6 +56,8 @@ const STORE_BYTES: usize = 256 * 1024 * 1024;
 const TRIM_EVERY: u64 = 8 * 1024 * 1024;
 /// How many windows `earlier()` reads back past records it had to skip.
 const PAGE_ATTEMPTS: u32 = 4;
+/// How far past its end a page looks for the results of its last tool calls.
+const RESULTS_AHEAD: u64 = 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Source {
@@ -189,6 +191,8 @@ struct Tailer {
     inode: Option<u64>,
     older: HashMap<i64, Boundary>,
     older_keys: VecDeque<i64>,
+    /// How the tasks ended that the earlier pages tell about.
+    older_ended: HashMap<String, Value>,
     next_poll: Option<Instant>,
     interval: Duration,
     busy: bool,
@@ -203,6 +207,7 @@ impl Tailer {
             inode: None,
             older: HashMap::new(),
             older_keys: VecDeque::new(),
+            older_ended: HashMap::new(),
             next_poll: None,
             interval: HALF_SECOND,
             busy: false,
@@ -212,6 +217,7 @@ impl Tailer {
         self.timeline = Timeline::new(self.source.agent, self.timeline.title.clone());
         self.older.clear();
         self.older_keys.clear();
+        self.older_ended.clear();
         self.offset = 0;
     }
     async fn poll(&mut self, busy: bool, quiet: Duration, force: bool) {
@@ -308,7 +314,7 @@ fi"#,
     /// Parse the window that ends at `boundary` and return its last `limit`
     /// messages, newest last. A window filled by skipped records yields no
     /// message, so step back a few windows before giving up.
-    async fn page(&self, boundary: Boundary, limit: usize) -> Option<Vec<(Value, Boundary)>> {
+    async fn page(&mut self, boundary: Boundary, limit: usize) -> Option<Vec<(Value, Boundary)>> {
         let chunk = if self.source.remote().is_some() {
             8_000_000
         } else {
@@ -327,19 +333,20 @@ fi"#,
             // A window that starts past zero starts inside a record.
             parser.skipping = start > 0;
             parser.feed_until(&bytes, start, stop);
-            let mut selected: Vec<_> = parser
-                .messages
-                .into_iter()
-                .filter_map(|msg| {
+            let extra = parser.messages.len().saturating_sub(limit);
+            parser.messages.drain(..extra);
+            if parser.messages.iter().any(runs) {
+                let ahead = self.source.range(end, end + RESULTS_AHEAD).await.ok()?;
+                parser.feed_results(&ahead, end);
+            }
+            self.older_ended.extend(std::mem::take(&mut parser.ended));
+            if !parser.messages.is_empty() || start == 0 {
+                let messages = std::mem::take(&mut parser.messages);
+                let selected = messages.into_iter().filter_map(|msg| {
                     let b = *parser.offsets.get(&msg["seq"].as_i64()?)?;
                     Some((msg, b))
-                })
-                .rev()
-                .take(limit)
-                .collect();
-            if !selected.is_empty() || start == 0 {
-                selected.reverse();
-                return Some(selected);
+                });
+                return Some(selected.collect());
             }
             // The next window ends where this one's first complete record
             // began. When that is one oversized record, end at `start`, so the
@@ -354,6 +361,24 @@ fi"#,
             stop = None;
         }
         None
+    }
+    /// A page knows only its own records, so a tool in it can look as if it still runs.
+    fn settle(&self, message: &mut Value) {
+        if !runs(message) {
+            return;
+        }
+        let tool = &mut message["tool"];
+        let known = match tool["taskId"].as_str() {
+            Some(task) => {
+                let ended = self.timeline.ended.get(task);
+                ended.or_else(|| self.older_ended.get(task)).cloned()
+            }
+            None if self.timeline.waits_for(tool["id"].as_str().unwrap_or("")) => None,
+            None => Some("unknown".into()),
+        };
+        if let Some(status) = known {
+            tool["status"] = status;
+        }
     }
     async fn earlier(&mut self, before: i64, limit: usize) -> Value {
         let empty = json!({"messages":[],"earliestSeq":before,"hasEarlier":false});
@@ -379,6 +404,7 @@ fi"#,
         let mut messages = Vec::new();
         for (i, (mut msg, boundary)) in selected.into_iter().enumerate() {
             let seq = base + i as i64;
+            self.settle(&mut msg);
             msg["seq"] = seq.into();
             if self.older.insert(seq, boundary).is_none() {
                 self.older_keys.push_back(seq);
@@ -392,6 +418,10 @@ fi"#,
         }
         json!({"messages":messages,"earliestSeq":base,"hasEarlier":more})
     }
+}
+
+fn runs(message: &Value) -> bool {
+    message["kind"] == "tool" && message["tool"]["status"] == "running"
 }
 
 type SharedTailer = Arc<AsyncMutex<Tailer>>;
@@ -1138,6 +1168,101 @@ mod tests {
             before = next;
         }
         assert_eq!(before, 1);
+    }
+
+    fn record(role: &str, block: Value) -> String {
+        let record = json!({"type":role,"timestamp":"t","message":{"role":role,"content":[block]}});
+        format!("{record}\n")
+    }
+    fn call(id: &str, background: bool) -> String {
+        record(
+            "assistant",
+            json!({"type":"tool_use","id":id,"name":"Bash",
+                "input":{"command":"made up","run_in_background":background}}),
+        )
+    }
+    fn result(id: &str, text: &str, failed: bool) -> String {
+        record(
+            "user",
+            json!({"type":"tool_result","tool_use_id":id,"content":text,"is_error":failed}),
+        )
+    }
+    fn launched(task: &str) -> String {
+        let text = format!(
+            "Command running in background with ID: {task}. Output is being written to: /tmp/{task}.output."
+        );
+        call(task, true) + &result(task, &text, false)
+    }
+    fn notice(task: &str) -> String {
+        line(&format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n</task-notification>"
+        ))
+    }
+    fn statuses(page: &Value) -> Vec<&str> {
+        let messages = page["messages"].as_array().unwrap();
+        let tools = messages.iter().filter(|message| message["kind"] == "tool");
+        tools
+            .map(|message| message["tool"]["status"].as_str().unwrap())
+            .collect()
+    }
+
+    /// A page ends before the records that tell how its last tools ended.
+    #[tokio::test]
+    async fn an_earlier_page_shows_how_its_tools_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tools.jsonl");
+        let many: String = (0..900).map(|index| line(&format!("m{index}"))).collect();
+        let body = [
+            launched("ended"),
+            launched("lives"),
+            call("first", false),
+            call("lost", false),
+            call("second", false),
+            result("first", "no", true),
+            result("second", "yes", false),
+            many,
+            notice("ended"),
+        ];
+        std::fs::write(&path, body.concat()).unwrap();
+        let session = session_for(&path, "tools");
+        let store = Store::default();
+        store
+            .snapshot(&session, 0, 0, false, Duration::ZERO, false)
+            .await
+            .unwrap();
+        // The page ends between two calls that ran side by side.
+        let page = store.earlier(&session, 5, 10).await.unwrap();
+        // The live timeline still waits for the lost result, so that call can really run.
+        assert_eq!(statuses(&page), ["ok", "running", "error", "running"]);
+        assert_eq!(page["messages"].as_array().unwrap().len(), 4);
+        assert_eq!(page["earliestSeq"], 1);
+    }
+
+    /// A conversation on another machine starts in the middle of the file, so only the pages
+    /// read since then know the older notices.
+    #[tokio::test]
+    async fn a_page_remembers_the_tasks_that_ended_in_a_newer_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tail.jsonl");
+        let old = launched("ended") + &launched("lives") + &call("lost", false) + &line("a");
+        let middle = notice("ended") + &line("b");
+        let tail = line("c");
+        std::fs::write(&path, [&*old, &middle, &tail].concat()).unwrap();
+        let source = Source {
+            agent: find("claude").unwrap(),
+            path: path.to_string_lossy().into_owned(),
+            host: "Local".into(),
+            ssh: String::new(),
+        };
+        let mut tailer = Tailer::new(source, "");
+        tailer.timeline.next = 1000;
+        tailer
+            .timeline
+            .feed(tail.as_bytes(), (old.len() + middle.len()) as u64);
+        let newer = tailer.earlier(1000, 1).await;
+        assert_eq!(newer["messages"][0]["text"], "b");
+        let older = tailer.earlier(999, 10).await;
+        assert_eq!(statuses(&older), ["ok", "running", "unknown"]);
     }
 
     #[tokio::test]
