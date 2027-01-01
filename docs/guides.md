@@ -157,7 +157,7 @@ To start a session, select the **+** button in the session list. In the phone ap
 
 The console starts with folder trust on. Claude Code accepts its folder trust prompt, and Codex runs with `--dangerously-bypass-hook-trust` for that start. Project settings and hooks can run, so choose only folders that you trust. The audit log records each start, the starter name, the session id and its trust value. Direct requests to the API still default `trust` to false and can ask for trust first.
 
-Each row shows the agent's logo with its state on the corner. **?** in yellow means that the session needs you, **!** in red that its last turn failed, and a turning ring that it works. Sessions that need you come first. Type in **Find a session** to filter by title, project, machine or agent.
+Each row shows the agent's logo with its state on the corner. **?** in yellow means that the session needs you, **!** in red that its last turn failed, and a turning ring that it works. Sessions that need you come first.
 
 A blue dot marks an unread reply. Open the session to clear it. Press the dot to clear it and stay where you are. Focusing the message box also clears it. A permission prompt and a running task notice stay unread. The session the page opens by itself stays unread until you click it or focus the box. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel and the tmux sidebar.
 
