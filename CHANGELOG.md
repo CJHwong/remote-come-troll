@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.22.0] - 2027-01-02
+
 ### Changed
 
 - The app icon shows the troll in his cave. The game controller is gone.
