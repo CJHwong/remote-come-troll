@@ -1237,6 +1237,45 @@ fn shared_events_keep_unread_markers_and_unknown_rows_have_no_status() {
     );
 }
 
+/// The hook records the start time in the C locale. A launcher in another locale
+/// must read the same words, or every agent loses its status.
+#[test]
+fn status_survives_a_launcher_in_another_language() {
+    let sandbox = Sandbox::new();
+    sandbox.start("source", "sleep 3600");
+    let pane = sandbox.tmux(&["display-message", "-p", "-t", "source", "#{pane_id}"]);
+    let pid = sandbox.tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}"]);
+    let started = success(
+        Command::new("/bin/ps")
+            .env("LC_ALL", "C")
+            .args(["-p", &pid, "-o", "lstart="])
+            .output()
+            .unwrap(),
+    );
+    append_event(
+        &event_file(&sandbox),
+        serde_json::json!({
+            "event": "UserPromptSubmit",
+            "session": "first",
+            "agent": "codex",
+            "agent_pid": pid.parse::<u32>().unwrap(),
+            "agent_start": started.trim(),
+            "tmux": pane,
+            "ts": 1,
+        }),
+    );
+    for variable in ["LC_ALL", "LC_TIME", "LANG"] {
+        let output = sandbox
+            .command("source", "dump")
+            .env_remove("LC_ALL")
+            .env(variable, "zh_TW.UTF-8")
+            .output()
+            .unwrap();
+        let rows: serde_json::Value = serde_json::from_str(&success(output)).unwrap();
+        assert_eq!(rows[0]["state"], "working", "{variable}");
+    }
+}
+
 #[test]
 fn wrapped_agent_recovery_preserves_launcher_model_and_profile() {
     let sandbox = Sandbox::new();
