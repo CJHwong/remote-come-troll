@@ -5972,6 +5972,59 @@ fn monitor_retains_polling_if_the_control_observer_fails() {
     monitor_polling(false);
 }
 
+/// Nobody can press the prefix key in a session without a terminal, so the
+/// shortcut observer must leave the tmux server alone there.
+#[test]
+fn shortcut_observer_rests_until_a_terminal_attaches() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    sandbox.start("quiet", "sleep 3600");
+    let real_tmux = success(Command::new("which").arg("tmux").output().unwrap());
+    let bin = sandbox.root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let log = sandbox.root.join("control-input");
+    fs::write(&log, "").unwrap();
+    let wrapper = bin.join("tmux");
+    let (input, real) = (quote(log.to_str().unwrap()), quote(&real_tmux));
+    fs::write(
+        &wrapper,
+        format!("#!/bin/sh\n[ \"$3\" = -C ] && {{ tee -a {input} | {real} \"$@\"; exit; }}\nexec {real} \"$@\"\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut monitor = sandbox
+        .command("quiet", "monitor")
+        .env("PATH", path)
+        .spawn()
+        .unwrap();
+    let polls = || fs::read_to_string(&log).unwrap().lines().count();
+    let deadline = std::time::Instant::now() + SETTLE;
+    while polls() == 0 {
+        assert!(std::time::Instant::now() < deadline, "No observer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let in_one_second = || {
+        let before = polls();
+        std::thread::sleep(Duration::from_secs(1));
+        polls() - before
+    };
+    let detached = in_one_second();
+    assert!(detached <= 6, "Polls without a terminal: {detached}");
+    let mut client = Client::attach(&sandbox, "quiet");
+    client.drain(Duration::from_millis(500));
+    // A busy machine slows the fast poll, so only its difference counts.
+    let attached = in_one_second();
+    assert!(attached > 12, "Polls with a terminal: {attached}");
+    sandbox.tmux(&["detach-client", "-s", "quiet"]);
+    drop(client);
+    std::thread::sleep(Duration::from_millis(300));
+    let detached = in_one_second();
+    assert!(detached <= 6, "Polls after the detach: {detached}");
+    sandbox.tmux(&["kill-session", "-t", "quiet"]);
+    monitor.wait().unwrap();
+}
+
 fn monitor_polling(control: bool) {
     use std::os::unix::fs::PermissionsExt;
     let sandbox = Sandbox::new();
