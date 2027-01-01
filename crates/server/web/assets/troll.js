@@ -1,5 +1,6 @@
 // The troll from the app icon, in the same shapes. He shows up where there is something
-// to say: he sleeps while no agent needs you, and he holds the question panel.
+// to say: he sleeps while no agent needs you, he holds the question panel, and he digs
+// his way out of the cave while an agent works.
 const SVG = "http://www.w3.org/2000/svg";
 
 const HEAD = `<path fill="#101D16" d="M147 304c43-13 105-7 162 16 24-65 72-103 132-119l-7-34c40 1 71 15 96 35 20-14 44-21 74-20l-7 34c58 18 99 59 118 104 55-28 110-42 162-36-10 103-67 173-153 184-14 80-88 152-212 152S314 548 300 470C222 465 158 394 147 304Z"/>
@@ -11,15 +12,32 @@ const FACES = {
   asleep: `<g fill="none" stroke="#19271A" stroke-width="17" stroke-linecap="round"><path d="M354 396q52 34 104 2M560 396q52 32 106-6"/><path d="M462 500q52 24 104-4"/></g><path fill="#FFF0CD" d="M534 508l12-30 14 26Z"/>`,
   stuck: `<g fill="none" stroke="#19271A" stroke-width="19" stroke-linecap="round"><path d="M372 366l64 48M436 366l-64 48M584 362l64 48M648 362l-64 48"/><path d="M430 512q40-34 80-6t84-10"/></g>`,
 };
-const PAD = `<path fill="#FFF2D4" stroke="#101D16" stroke-width="26" stroke-linejoin="round" d="M372 565c43 0 67 23 100 23h80c33 0 57-23 100-23 52 0 88 29 105 77l35 108c14 45-10 73-44 73-42 0-75-42-111-70-12-9-25-14-40-14H427c-15 0-28 5-40 14-36 28-69 70-111 70-34 0-58-28-44-73l35-108c17-48 53-77 105-77Z"/><path fill="#293D2D" d="M382 608h27q9 0 9 9v24h24q9 0 9 9v27q0 9-9 9h-24v24q0 9-9 9h-27q-9 0-9-9v-24h-24q-9 0-9-9v-27q0-9 9-9h24v-24q0-9 9-9Z"/><circle class="press" cx="612" cy="636" r="30" fill="#2d5a34"/><circle class="press late" cx="684" cy="690" r="30" fill="#bc5a24"/>`;
+// His body, in the small units of the working scene. The head covers his shoulders.
+const TORSO = `<path class="skin" d="M41 37C34 37 32.500 43 30.500 49C27 55 26 63 32 67H50C56 63 55 55 51.500 49C49.500 43 48 37 41 37Z"/>
+<path fill="#D1DCA0" d="M41.500 47C36.500 47 33.500 51.500 33.500 56.500C33.500 61 36.500 64 41.500 64S49.500 61 49.500 56.500C49.500 51.500 46.500 47 41.500 47Z"/>
+<path class="foot" d="M37.500 70.800H27C25 70.800 24.500 68.600 26 67.500C28 66 30 65 33 65C36.500 65 38.500 67 38.500 69.500ZM44.500 70.800H55C57 70.800 57.500 68.600 56 67.500C54 66 52 65 49 65C45.500 65 43.500 67 43.500 69.500Z"/>
+<path class="toes" d="M28.300 70.400V68.800M31.200 70.400V68.500M53.700 70.400V68.800M50.800 70.400V68.500"/>
+<path class="shorts" d="M28.600 58.500C33 61.800 49 61.800 53.400 58.500C55 62.500 54 66 52.500 68H44L41 64.500 38 68H29.500C28 66 27 62.500 28.600 58.500Z"/>
+<path class="stitch" d="M46 63.200 49.500 62.600 50 65.500 46.700 66Z"/>`;
+// One swing takes a sixth of the round. Each hit opens the wall further, up to the daylight.
+const MINE = `<path class="wall" d="M120 72V3L108 1 98 6 91 16 88 30 90 44 85 56 87 72Z"/>
+<path class="wall-light" d="M108 1 98 6 91 16 88 30 95 24 100 12Z"/>
+<path class="crack" d="M89 37 98 33 103 24M98 33 107 40 110 50M98 33 94 50"/>
+<g class="gap"><path class="gap-1" d="M90 42 91 35 97 33 101 39 97 45Z"/><path class="gap-2" d="M90 46 88 38 94 32 101 26 110 31 112 42 107 52 97 55Z"/><path class="gap-3" d="M89 46 86 38 92 31 94 18 103 15 112 17 120 13V66L108 62 97 64 92 56Z"/></g>
+<path class="floor" d="M2 71H88"/>
+<g class="miner">${TORSO}
+<g transform="translate(3.500 1) scale(.098) translate(-130 -170)">${HEAD}${FACES.awake}</g>
+<g class="swing"><path class="handle" d="M52 46.300H84V49.700H52Z"/><path class="pick" d="M78 31C85.500 36 88.500 42 88.500 48S85.500 60 78 65C81.500 58 82.500 53 82.500 48S81.500 38 78 31Z"/>
+<path class="limb-edge" d="M48 46.500Q56 54.500 66.500 49"/><path class="limb" d="M48 46.500Q56 54.500 66.500 49"/><path class="fist" d="M63.500 48C63.500 44.800 65.500 43.600 68 43.600S72.500 45 72.500 48 70.500 52.400 68 52.400 63.500 51.200 63.500 48Z"/><path class="toes" d="M66.800 45.600V47.400M69.600 45.600V47.400"/></g>
+<g class="reach"><path class="limb-edge" d="M34 46.500Q43 57.500 56.500 49"/><path class="limb" d="M34 46.500Q43 57.500 56.500 49"/><path class="fist" d="M53.500 48C53.500 44.800 55.500 43.600 58 43.600S62.500 45 62.500 48 60.500 52.400 58 52.400 53.500 51.200 53.500 48Z"/><path class="toes" d="M56.800 45.600V47.400M59.600 45.600V47.400"/></g></g>
+<path class="chip c1" d="M84 38l5-3 3 5-5 3Z"/>
+<path class="chip c2" d="M84 38l5-3 3 5-5 3Z"/>
+<path class="chip c3" d="M84 38l5-3 3 5-5 3Z"/>`;
 const HAND = `<g fill="#ADC981" stroke="#101D16" stroke-width="14"><rect x="12" y="8" width="40" height="66" rx="20"/><rect x="54" y="8" width="40" height="66" rx="20"/><rect x="96" y="8" width="40" height="66" rx="20"/></g>`;
-const BODY = `
-<path fill="#FFF2D4" stroke="#101D16" stroke-width="22" stroke-linejoin="round" d="M372 565c43 0 67 23 100 23h80c33 0 57-23 100-23 52 0 88 29 105 77l35 108c14 45-10 73-44 73-42 0-75-42-111-70-12-9-25-14-40-14H427c-15 0-28 5-40 14-36 28-69 70-111 70-34 0-58-28-44-73l35-108c17-48 53-77 105-77Z"/>
-<path fill="#293D2D" d="M382 608h27q9 0 9 9v24h24q9 0 9 9v27q0 9-9 9h-24v24q0 9-9 9h-27q-9 0-9-9v-24h-24q-9 0-9-9v-27q0-9 9-9h24v-24q0-9 9-9Z"/>
-<circle cx="620" cy="643" r="22" fill="#293D2D"/>
-<circle cx="673" cy="681" r="24" fill="#925024"/>
-<g class="troll-hand left"><path fill="#ADC981" stroke="#101D16" stroke-width="18" stroke-linejoin="round" d="M256 657c24 1 46 15 51 33 5 16-7 30-26 30h-20c-2 22-12 45-33 45-23 0-32-23-29-49 3-32 25-61 57-59Z"/></g>
-<g class="troll-hand right"><path fill="#ADC981" stroke="#101D16" stroke-width="18" stroke-linejoin="round" d="M768 657c-24 1-46 15-51 33-5 16 7 30 26 30h20c2 22 12 45 33 45 23 0 32-23 29-49-3-32-25-61-57-59Z"/></g>`;
+const BODY = `<g transform="translate(94 160) scale(10.2)">${TORSO}</g>`;
+const ARMS = `<path class="arm-edge" d="M430 640Q330 740 250 674M594 640Q694 740 774 674"/><path class="arm" d="M430 640Q330 740 250 674M594 640Q694 740 774 674"/>
+<g class="troll-hand left"><path fill="#ADC981" stroke="#101D16" stroke-width="18" stroke-linejoin="round" d="M216 634c24 1 46 15 51 33 5 16-7 30-26 30h-20c-2 22-12 45-33 45-23 0-32-23-29-49 3-32 25-61 57-59Z"/></g>
+<g class="troll-hand right"><path fill="#ADC981" stroke="#101D16" stroke-width="18" stroke-linejoin="round" d="M808 634c-24 1-46 15-51 33-5 16 7 30 26 30h20c2 22 12 45 33 45 23 0 32-23 29-49-3-32-25-61-57-59Z"/></g>`;
 
 function drawing(viewBox, shapes) {
   const svg = document.createElementNS(SVG, "svg");
@@ -37,9 +55,9 @@ function piece(className, ...children) {
 }
 
 export const face = (mood) => piece("troll-face", drawing("130 150 764 480", HEAD + FACES[mood]));
-/** The whole troll, with his shell and both hands, for places where he climbs into view. */
-export const figure = (mood) => piece("troll-figure", drawing("130 150 764 740", HEAD + FACES[mood] + BODY));
-export const gamePad = () => piece("game-pad", drawing("215 545 594 295", PAD));
+/** The whole troll, with both hands, for places where he climbs into view. */
+export const figure = (mood) => piece("troll-figure", drawing("130 150 764 740", BODY + HEAD + FACES[mood] + ARMS));
+export const miner = () => piece("mine", drawing("0 0 120 72", MINE));
 
 /** He holds on to the top edge of what he is placed on. A poke makes him flinch. */
 export function peek(mood) {
