@@ -518,7 +518,10 @@ async (page) => {
       await until(tab, async () => (await hidden()) === 0, `the open session is out of sight at the ${last ? "end" : "start"}`);
     }
     await tab.locator("#threads-scroll").hover();
+    // The call returns before the page has the event, and until then the list may move.
+    await tab.evaluate(() => document.querySelector("#threads-scroll").addEventListener("wheel", () => { window.wheeled = true; }, { once: true }));
     await tab.mouse.wheel(0, 5);
+    await tab.waitForFunction(() => window.wheeled);
     await tab.evaluate(() => window.place("done-3", false));
     await tab.waitForTimeout(500);
     expect((await hidden()) > 0, "the list moved while a person scrolled it");
