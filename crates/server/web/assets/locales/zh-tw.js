@@ -76,6 +76,7 @@ export default {
   "Could not read the message that waits.": "無法讀取等待中的訊息。",
   "Could not read the output.": "無法讀取輸出。",
   "Could not read the preview.": "無法讀取預覽。",
+  "Could not read the session's transcript.": "無法讀取這個工作階段的對話紀錄。",
   "Could not read the terminal.": "無法讀取終端機。",
   "Could not read this image. Try PNG or JPEG.": "無法讀取此圖片。請改用 PNG 或 JPEG。",
   "Could not shrink this image to 256 KiB.": "無法將此圖片縮小至 256 KiB。",

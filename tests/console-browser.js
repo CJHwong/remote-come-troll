@@ -2965,6 +2965,59 @@ async (page) => {
     }
   }
 
+  // A transcript that cannot be read says so, and a failed page of earlier messages says it once.
+  async function checkUnreadable() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    const words = "Could not read the session's transcript.";
+    const pages = [];
+    await tab.route("**/earlier?*", (route) => {
+      pages.push(1);
+      return route.fulfill({ status: 502, json: { error: words, code: "transcript" } });
+    });
+    await choose(tab, "busy");
+    await tab.locator("#chat .turn.user").first().waitFor();
+    const notice = tab.locator("#chat [role=status]", { hasText: words });
+    expect(!(await notice.isVisible()), "a readable transcript shows the notice");
+    const bottom = () => tab.locator("#chat").evaluate((chat) => chat.scrollHeight - chat.clientHeight - chat.scrollTop);
+    await tab.locator("#chat").evaluate((chat) => { chat.scrollTop = chat.scrollHeight; });
+    const tell = (news) => tab.evaluate((change) => {
+      const { selected } = window.lastState;
+      window.tell({ ...selected, messages: [], toolUpdates: [], reset: false, ...change });
+    }, news);
+    await tell({ transcriptError: words });
+    await notice.waitFor();
+    await until(tab, async () => (await bottom()) < 2, "the notice is below the end of the chat");
+    expect((await tab.locator("#chat .turn.user").count()) > 0, "the notice took the messages away");
+    await choose(tab, "done-1");
+    await notice.waitFor({ state: "hidden" });
+    await choose(tab, "busy");
+    expect(!(await notice.isVisible()), "the notice came back from memory");
+
+    // The first page decides if there is more, so this one starts the conversation again.
+    await tab.evaluate(() => {
+      const { selected } = window.lastState;
+      const messages = Array.from({ length: 40 }, (_, index) => ({ seq: 500 + index, role: "assistant", text: `Line ${index}` }));
+      window.tell({ ...selected, messages, toolUpdates: [], reset: true, earliestSeq: 500, nextSeq: 600, hasEarlier: true });
+    });
+    const more = tab.locator("#history-btn");
+    await more.waitFor({ state: "attached" });
+    const toasts = tab.locator("#toast-wrap > *", { hasText: words });
+    await tab.locator("#chat").hover();
+    for (let turn = 0; turn < 5; turn += 1) {
+      await tab.mouse.wheel(0, -4000);
+      await tab.waitForTimeout(200);
+      await tab.mouse.wheel(0, 60);
+      await tab.waitForTimeout(200);
+    }
+    expect(pages.length === 1, `scrolling asked ${pages.length} times`);
+    expect((await toasts.count()) === 1, `${await toasts.count()} toasts for one failure`);
+    expect(await more.isVisible(), "the button went away after a failure");
+    await more.click();
+    await until(tab, () => pages.length === 2, "the button does not try again");
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2984,7 +3037,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(), checkScrollKeys(), checkListKeeps(), checkStop(),
+      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(), checkScrollKeys(), checkListKeeps(), checkStop(), checkUnreadable(),
     ]);
     await checkLargeScreen();
     return "";

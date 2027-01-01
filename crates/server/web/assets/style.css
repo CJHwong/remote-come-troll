@@ -6768,6 +6768,11 @@ a:active {
 
 /* Chat history loading */
 
+#transcript-notice {
+  max-width: min(100%, 44rem);
+  margin: 18px auto 0;
+}
+
 .history-more {
   display: flex;
   justify-content: center;

@@ -105,6 +105,8 @@ const ui = {
   earliest: 0,
   hasEarlier: false,
   earlierLoading: false,
+  // After a failure only the button asks again, because each scroll step would repeat the toast.
+  earlierFailed: false,
   renderedSessionKey: null,
   renderedMessages: [],
   renderedTurnCount: 0,
@@ -568,6 +570,7 @@ const taskLine = $("#task-line");
 const stopBtn = $("#stop-agent");
 workingIndicator.prepend(gamePad());
 const msgRail = $("#msg-rail");
+const transcriptNotice = $("#transcript-notice");
 const historyMore = $("#history-more");
 const historyBtn = $("#history-btn");
 const composerEl = $("#composer");
@@ -2345,6 +2348,18 @@ function renderHistoryMore() {
   historyBtn.textContent = ui.earlierLoading ? t("Loading earlier messages") : t("Load earlier messages");
 }
 
+/** The messages on the page stay, so this says that they can be old. */
+function renderTranscriptNotice() {
+  const error = state.selected?.transcriptError || "";
+  const words = error && t(error);
+  const span = transcriptNotice.querySelector("span");
+  if (transcriptNotice.hidden === !error && span.textContent === words) return;
+  const stick = nearBottom();
+  transcriptNotice.hidden = !error;
+  span.textContent = words;
+  if (stick && !ui.anchorUser) chatEl.scrollTop = chatEl.scrollHeight;
+}
+
 async function loadEarlier() {
   if (!ui.selectedId || !ui.hasEarlier || ui.earlierLoading) return;
   ui.anchorUser = false;
@@ -2373,8 +2388,11 @@ async function loadEarlier() {
     }
     if (typeof data.earliestSeq === "number") ui.earliest = data.earliestSeq;
     ui.hasEarlier = Boolean(data.hasEarlier);
+    ui.earlierFailed = false;
   } catch (error) {
-    toast(error.message || t("Could not load earlier messages."), "negative");
+    if (sessionKey(ui.selectedId, ui.selectedHost) !== started) return;
+    ui.earlierFailed = true;
+    toast(t(error.message || "Could not load earlier messages."), "negative");
   } finally {
     ui.earlierLoading = false;
     scheduleRender();
@@ -2396,6 +2414,7 @@ function render() {
   renderThreads();
   renderHeader();
   renderHistoryMore();
+  renderTranscriptNotice();
   renderChat();
   linkSenders();
   updateToolBadges();
@@ -2953,7 +2972,7 @@ function recallConversation() {
   const row = state.sessions.find(sameSelection);
   const kept = recent.get(key);
   // The server gives no profile with a conversation, so the line below the title has none.
-  const known = { title: kept?.selected.title || row?.title, profile: "", reset: false };
+  const known = { title: kept?.selected.title || row?.title, profile: "", transcriptError: null, reset: false };
   state.selected = row ? { ...kept?.selected, ...row, ...known } : null;
   ui.confirmed = false;
   ui.messages = kept?.messages || [];
@@ -2962,6 +2981,7 @@ function recallConversation() {
   ui.since = kept?.since || 0;
   ui.earliest = kept?.earliest || 0;
   ui.hasEarlier = Boolean(kept?.hasEarlier);
+  ui.earlierFailed = false;
   return Boolean(kept);
 }
 
@@ -5459,7 +5479,7 @@ function bind() {
   historyBtn.addEventListener("click", loadEarlier);
   jumpUserBtn.addEventListener("click", jumpToUserTurn);
   chatEl.addEventListener("scroll", () => {
-    if (chatEl.scrollTop < 120 && ui.userScroll && !ui.railDrag) loadEarlier();
+    if (chatEl.scrollTop < 120 && ui.userScroll && !ui.railDrag && !ui.earlierFailed) loadEarlier();
     if (!ui.railFrame) {
       ui.railFrame = requestAnimationFrame(() => {
         ui.railFrame = 0;
