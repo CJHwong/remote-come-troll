@@ -8,20 +8,13 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import 'bridge_seal.dart';
+import 'connection_controls.dart';
 import 'connection_recovery.dart';
 import 'console_state.dart';
 import 'l10n.dart';
 import 'notices.dart';
 import 'palette.dart';
 import 'probe.dart';
-
-/// A saved computer the person can switch to from the console.
-class SavedTarget {
-  const SavedTarget(this.endpoint, this.label);
-
-  final String endpoint;
-  final String label;
-}
 
 class BrowserPage extends StatefulWidget {
   const BrowserPage({
@@ -261,128 +254,12 @@ class _BrowserPageState extends State<BrowserPage> {
     }
   }
 
-  void _showConnection() {
-    final page = context;
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: surface,
-      showDragHandle: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (sheet) {
-        Widget row({
-          required String label,
-          String? meta,
-          Color? color,
-          required VoidCallback onTap,
-        }) {
-          return InkWell(
-            onTap: onTap,
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 15),
-              decoration: const BoxDecoration(
-                border: Border(top: BorderSide(color: line)),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      label,
-                      style: TextStyle(fontSize: 15, color: color ?? ink),
-                    ),
-                  ),
-                  Text(
-                    meta ?? '›',
-                    style: TextStyle(fontSize: 16, color: color ?? ink2),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
-        void closeAnd(String action) {
-          Navigator.of(sheet).pop();
-          Navigator.of(page).pop(action);
-        }
-
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  L10n.t('Connection'),
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: const BoxDecoration(
-                        color: green,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 9),
-                    Text(
-                      L10n.t('Connected'),
-                      style: const TextStyle(fontSize: 14),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      L10n.t('through the relay'),
-                      style: const TextStyle(fontSize: 12, color: ink2),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                row(
-                  label: L10n.t('Reconnect'),
-                  onTap: () => closeAnd('reconnect'),
-                ),
-                row(
-                  label: L10n.t('Scan a new code'),
-                  onTap: () => closeAnd('scan'),
-                ),
-                for (final target in widget.saved)
-                  row(
-                    label: L10n.t('Switch to {label}', {'label': target.label}),
-                    onTap: () => closeAnd('switch:${target.endpoint}'),
-                  ),
-                row(
-                  label: L10n.t('Copy pairing link'),
-                  onTap: () async {
-                    await Clipboard.setData(
-                      ClipboardData(text: widget.pairingUri),
-                    );
-                    if (!page.mounted) return;
-                    Navigator.of(sheet).pop();
-                    ScaffoldMessenger.of(page).showSnackBar(
-                      SnackBar(content: Text(L10n.t('Pairing link copied.'))),
-                    );
-                  },
-                ),
-                row(
-                  label: L10n.t('Remove this computer'),
-                  color: Theme.of(page).colorScheme.error,
-                  onTap: () => closeAnd('disconnect'),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
+  void _showConnection() => showConnectionSheet(
+    context,
+    saved: widget.saved,
+    pairingUri: widget.pairingUri,
+    onAction: (action) => Navigator.of(context).pop(action),
+  );
 
   @override
   void dispose() {
@@ -391,76 +268,6 @@ class _BrowserPageState extends State<BrowserPage> {
       ..removeListener(_sessionChanged)
       ..dispose();
     super.dispose();
-  }
-
-  /// Native controls for a console the page cannot fix by itself. They do
-  /// not depend on the page DOM, so they work whatever the WebView shows.
-  Widget _blocked() {
-    final (title, detail) = switch (_session.state) {
-      ConsoleState.revoked => (
-        L10n.t('This phone is no longer authorized.'),
-        refusalMessage(ConsoleState.revoked),
-      ),
-      ConsoleState.repairRequired => (
-        L10n.t('Pair this phone again.'),
-        L10n.t(
-          'This phone has no working token for this computer. Scan a new pairing code.',
-        ),
-      ),
-      ConsoleState.incompatibleVersion => (
-        L10n.t('This app and the computer do not match.'),
-        L10n.t('Update the app or the computer so both use the same version.'),
-      ),
-      _ => (
-        L10n.t('The console session ended.'),
-        L10n.t("Tap Reconnect to sign in again with this phone's token."),
-      ),
-    };
-    final theme = Theme.of(context);
-    return Container(
-      color: ground.withValues(alpha: 0.96),
-      alignment: Alignment.center,
-      padding: const EdgeInsets.all(28),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(title, style: theme.textTheme.headlineSmall),
-          const SizedBox(height: 10),
-          Text(detail, style: theme.textTheme.bodyMedium),
-          const SizedBox(height: 20),
-          if (_session.state == ConsoleState.authExpired)
-            FilledButton(
-              onPressed: () => unawaited(_session.retry()),
-              child: Text(L10n.t('Reconnect')),
-            )
-          else
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop('scan'),
-              child: Text(L10n.t('Scan a new code')),
-            ),
-          if (_session.state == ConsoleState.authExpired)
-            OutlinedButton(
-              onPressed: () => Navigator.of(context).pop('scan'),
-              child: Text(L10n.t('Scan a new code')),
-            ),
-          for (final target in widget.saved)
-            OutlinedButton(
-              onPressed: () =>
-                  Navigator.of(context).pop('switch:${target.endpoint}'),
-              child: Text(L10n.t('Return to {label}', {'label': target.label})),
-            ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop('reconnect'),
-            child: Text(L10n.t('Restart the connection')),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop('disconnect'),
-            child: Text(L10n.t('Remove this computer')),
-          ),
-        ],
-      ),
-    );
   }
 
   /// The page knows what is open. An older page only has its history. A page that
@@ -541,7 +348,13 @@ class _BrowserPageState extends State<BrowserPage> {
                     ],
                   ),
                 ),
-              if (blockingStates.contains(_session.state)) _blocked(),
+              if (blockingStates.contains(_session.state))
+                BlockedConsole(
+                  state: _session.state,
+                  saved: widget.saved,
+                  onRetry: () => unawaited(_session.retry()),
+                  onAction: (action) => Navigator.of(context).pop(action),
+                ),
               ConnectionRecovery(
                 probe: () => readHealth(widget.port),
                 onHealth: _session.health,

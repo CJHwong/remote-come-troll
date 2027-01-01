@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'browser_page.dart';
+import 'connection_controls.dart';
 import 'connections.dart';
 import 'l10n.dart';
 import 'console_state.dart';
