@@ -372,6 +372,8 @@ async fn events(
         )
             .into_response();
     };
+    // A phone in the background shows no meter, so it must not make the reads more frequent.
+    let page = (!brief).then(|| a.usage.open_page());
     let mut stop = a.stop.clone();
     let mut ticks = a.ticks.clone();
     let host = q.get("host").cloned();
@@ -384,6 +386,7 @@ async fn events(
     let mut trust_changes = a.trust.changes();
     let stream = async_stream::stream! {
        let _permit = permit;
+       let _page = page;
        let mut previous=None;
        let mut refresh=true;
        loop{
@@ -1551,6 +1554,34 @@ pub(crate) mod tests {
         );
         tick.send(3).unwrap();
         assert_eq!(read().await, None);
+    }
+
+    #[tokio::test]
+    async fn only_a_page_with_meters_counts_as_a_watcher_of_plan_usage() {
+        use tower::util::ServiceExt;
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = folder.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(folder.path()).unwrap());
+        let owner = trust.owner_fragment().to_owned();
+        let app = test_app(&config, crate::Discovery::new(config.clone()), trust);
+        let open = async |uri: &str| {
+            let request = axum::http::Request::builder()
+                .uri(uri)
+                .header("host", "127.0.0.1:8788")
+                .header("authorization", format!("Bearer {owner}"))
+                .body(Body::empty())
+                .unwrap();
+            router(app.clone()).oneshot(request).await.unwrap()
+        };
+        let phone = open("/api/events?brief=1").await;
+        assert_eq!(phone.status(), StatusCode::OK);
+        assert!(!app.usage.is_watched(), "a background phone counts");
+        let page = open("/api/events").await;
+        assert!(app.usage.is_watched());
+        drop(page);
+        assert!(!app.usage.is_watched(), "a closed page still counts");
+        drop(phone);
     }
 
     #[test]

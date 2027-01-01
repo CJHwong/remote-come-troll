@@ -80,7 +80,6 @@ impl Desktop {
         self.executor.spawn(crate::usage::run(Reader {
             runtime: self.state.subscribe(),
             usage: self.usage.clone(),
-            streams: self.streams.clone(),
             stop: self.usage_stop.subscribe(),
         }));
         let usage = self.usage.clone();
