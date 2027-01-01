@@ -106,6 +106,17 @@ fn live(s: &Session) -> Result<()> {
     }
     Ok(())
 }
+/// Finish `work` also when the client goes away. hyper drops the handler at that moment, and
+/// half of a tmux operation leaves a draft without its Enter or a window without its cleanup.
+pub(crate) async fn to_the_end<Output: Send + 'static>(
+    work: impl Future<Output = Output> + Send + 'static,
+) -> Output {
+    match tokio::spawn(work).await {
+        Ok(output) => output,
+        // The panic layer of the router answers it, as it does for every other handler.
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
 /// Record the delivery decision after the fact. `unconfirmed` means text may
 /// have reached the draft, so it is neither a clean allow nor a refusal.
 fn audit_terminal(a: &App, context: Context, action: &str, id: &str, result: &Result<Value>) {
@@ -534,7 +545,7 @@ async fn attachment_message(
             _ => return Err(invalid()),
         }
     }
-    let get = |key: &str| fields.get(key).map(String::as_str).ok_or_else(invalid);
+    let mut get = |key: &str| fields.remove(key).ok_or_else(invalid);
     let (text, host, pane) = (get("text")?, get("expectedHost")?, get("expectedPaneId")?);
     if parts.is_empty() || host.is_empty() || pane.is_empty() {
         return Err(invalid());
@@ -556,29 +567,43 @@ async fn attachment_message(
     .await
     .map_err(|_| invalid())?
     .map_err(|message| ApiError::new(400, "attachments", message))?;
-    let request = fields.get("requestId").cloned();
-    let runtime = a.runtime.borrow().clone();
-    let result = terminal::send(
-        &runtime.config,
-        &runtime.discovery,
-        Message {
-            session: &id,
-            text,
-            host: Some(host),
-            pane: Some(pane),
-            parts,
-            request: request.as_deref(),
-        },
-    )
-    .await;
-    audit_terminal(&a, context, "attachments", &id, &result);
-    result.map(Json)
+    let request = fields.remove("requestId");
+    to_the_end(async move {
+        let runtime = a.runtime.borrow().clone();
+        let result = terminal::send(
+            &runtime.config,
+            &runtime.discovery,
+            Message {
+                session: &id,
+                text: &text,
+                host: Some(&host),
+                pane: Some(&pane),
+                parts,
+                request: request.as_deref(),
+            },
+        )
+        .await;
+        audit_terminal(&a, context, "attachments", &id, &result);
+        result.map(Json)
+    })
+    .await
 }
 
 async fn session_post(
     State(a): State<Shared>,
     Path((id, action)): Path<(String, String)>,
     Extension(context): Extension<Context>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>> {
+    to_the_end(session_operation(a, id, action, context, headers, body)).await
+}
+
+async fn session_operation(
+    a: Shared,
+    id: String,
+    action: String,
+    context: Context,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>> {
