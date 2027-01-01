@@ -204,10 +204,10 @@ fn without_reminders(text: &str) -> Cow<'_, str> {
     text
 }
 /// The words of the user or the agent as the page shows them. Tool calls and their output,
-/// and the notices of teammates, are not among them.
+/// the notices of teammates and the note of an interruption are not among them.
 fn words(message: &Value) -> Option<Cow<'_, str>> {
     let text = message["text"].as_str()?;
-    if message["kind"] == "tool" || text.is_empty() {
+    if message["kind"] == "tool" || message["kind"] == "interrupted" || text.is_empty() {
         return None;
     }
     // A summary of a compaction can quote any of the marks that are cut below.

@@ -356,6 +356,15 @@ fn record(timeline: &mut Timeline, rec: &Value, stop: i64) {
         _ => (),
     }
 }
+/// Whether the client wrote this to note that the person stopped the agent. Most records have
+/// no other mark. What a person types into the client is a plain text and not a list.
+fn interrupted(content: &Value, text: &str) -> bool {
+    let notes = [
+        "[Request interrupted by user]",
+        "[Request interrupted by user for tool use]",
+    ];
+    content.is_array() && notes.contains(&text.trim())
+}
 fn user(timeline: &mut Timeline, rec: &Value, content: &Value, ts: &Value) {
     let mut result = false;
     for b in blocks(content)
@@ -381,6 +390,11 @@ fn user(timeline: &mut Timeline, rec: &Value, content: &Value, ts: &Value) {
     if rec["isCompactSummary"] == true {
         timeline.question = None;
         timeline.emit("user", "compact", &raw, ts);
+        return;
+    }
+    if interrupted(content, &raw) {
+        timeline.question = None;
+        timeline.emit("user", "interrupted", &raw, ts);
         return;
     }
     if let Some(command) = bash_input(&raw) {

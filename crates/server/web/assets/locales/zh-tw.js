@@ -348,6 +348,7 @@ export default {
   "Why it waits. ": "等待原因。",
   "Working": "工作中",
   "Wrap long lines": "自動換行",
+  "You interrupted the agent": "你中斷了代理程式",
   "Write to the agent below. Its reply will appear here.": "在下方寫訊息給代理程式。回覆會顯示在這裡。",
   "You": "你",
   "You can attach four text pastes. Remove one or move it into the text field first.": "最多可附加四段貼上的文字。請先移除一段，或將其移入文字欄位。",

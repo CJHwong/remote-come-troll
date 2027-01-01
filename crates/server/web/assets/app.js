@@ -760,9 +760,11 @@ function renderTeammates(notices) {
   return `<details class="teammates" data-key="teammates-${escapeHtml(notices[0].key)}"><summary><span class="teammate-mark" aria-hidden="true">T</span>${escapeHtml(t(count === 1 ? "{count} teammate message" : "{count} teammate messages", { count }))}</summary><div class="teammate-list">${notices.map(renderTeammate).join("")}</div></details>`;
 }
 
-// The agent writes the summary of a compaction as a user message, inside its own reply.
+// The client writes these as user messages, but the person did not say them.
+const NOTE_KINDS = new Set(["compact", "interrupted"]);
+
 function startsTurn(message) {
-  return message.role === "user" && message.kind !== "tool" && message.kind !== "compact";
+  return message.role === "user" && message.kind !== "tool" && !NOTE_KINDS.has(message.kind);
 }
 
 function buildTurns(messages) {
@@ -793,8 +795,8 @@ function buildTurns(messages) {
     if (message.kind === "tool") {
       turn.tools.push(message);
       turn.items.push({ kind: "tool", message });
-    } else if (message.kind === "compact") {
-      turn.items.push({ kind: "compact", message });
+    } else if (NOTE_KINDS.has(message.kind)) {
+      turn.items.push({ kind: message.kind, message });
     } else if (message.role === "assistant") {
       turn.assistant.push(message);
       turn.items.push({ kind: "text", message });
@@ -952,6 +954,9 @@ function syncPeekedMeta(turns) {
 
 function itemHtml(message) {
   const seq = escapeHtml(String(message.seq ?? ""));
+  if (message.kind === "interrupted") {
+    return `<div class="stopped-note" data-seq="${seq}">${escapeHtml(t("You interrupted the agent"))}</div>`;
+  }
   const text = richTextHtml(message.text || "", true);
   if (message.kind !== "compact") return `<div class="message-text" data-seq="${seq}">${text}</div>`;
   return `<details class="compacted" data-key="compact-${seq}"><summary><svg class="chev" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l6 5-6 5"/></svg>${escapeHtml(t("Context compacted"))}</summary><div class="compacted-text">${text}</div></details>`;
@@ -2769,11 +2774,17 @@ function postToPhone(message) {
   sayToPhone(JSON.stringify(message));
 }
 
+/// The app draws the strip behind the status bar of the phone, so it needs this colour.
+function tellBackground() {
+  if (phoneBridge()) postToPhone({ type: "background", color: getComputedStyle(document.body).backgroundColor });
+}
+
 window.rcTrollSay = sayToPhone;
 window.rcTrollSeal = (key) => {
   phoneKey = "";
   sayToPhone(`seal:${key}`);
   phoneKey = key;
+  tellBackground();
 };
 
 let reauthPending = false;
@@ -5306,6 +5317,7 @@ function setTheme(choice) {
     document.documentElement.dataset.theme = choice;
     storage.set("rct-theme", choice);
   }
+  tellBackground();
   renderSettings();
 }
 
@@ -5935,7 +5947,6 @@ async function boot() {
   const canStart = canStartSession();
   newSessionBtn.hidden = !canStart;
   newSessionMobileBtn.hidden = !canStart;
-  applyTheme();
   bind();
   startCushions();
   render();
@@ -5946,6 +5957,9 @@ async function boot() {
   else schedule(0);
 }
 
+applyTheme();
+tellBackground();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", tellBackground);
 // Boot can stop before bind(), and a later launch link must still work then.
 window.addEventListener("hashchange", () => { void followLaunchLink(); });
 void boot();
