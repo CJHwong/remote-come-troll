@@ -3176,6 +3176,7 @@ version = "0.20.1"
 dependencies = [
  "crossterm",
  "libc",
+ "rc-troll-hooks",
  "rc-troll-session",
  "regex",
  "serde",
