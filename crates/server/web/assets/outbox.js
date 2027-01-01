@@ -98,7 +98,7 @@ export function settle(key, messages) {
   const used = consumed.get(key) || new Set();
   // nextSeq is the last visible sequence. The row at that position predates this send.
   const shows = (entry) => messages.find((message) => {
-    if (message.role !== "user" || message.from || !Number.isSafeInteger(message.seq)
+    if (message.role !== "user" || message.kind === "compact" || message.from || !Number.isSafeInteger(message.seq)
         || message.seq <= entry.after || used.has(message.seq)) return false;
     return echoes(entry, message);
   });

@@ -1520,7 +1520,7 @@ function renderMessageRail(turns) {
     const label =
       (isUser
         ? turn.querySelector(".user-text")?.textContent || turn.querySelector(".user-images")?.ariaLabel
-        : turn.querySelector(".prose")?.textContent) ||
+        : turn.querySelector(".prose:not(.compacted-text .prose)")?.textContent) ||
       (isUser ? t("Your message") : t("Agent message"));
     tick.title = label.replace(/\s+/g, " ").trim().slice(0, 120);
     msgRail.append(tick);
