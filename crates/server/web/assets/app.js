@@ -2388,7 +2388,9 @@ function applyMessages(selected) {
     ui.hasEarlier = Boolean(selected.hasEarlier);
     if (selected.nextSeq < ui.after) outbox.restart(key);
   }
-  for (const message of selected.messages || []) ui.messages.push(message);
+  // A poll and the stream can overlap, and then both bring the same message.
+  const known = new Set(ui.messages.map((message) => message.seq));
+  for (const message of selected.messages || []) if (!known.has(message.seq)) ui.messages.push(message);
   for (const update of selected.toolUpdates || []) {
     const index = ui.messages.findIndex((message) => message.seq === update.seq);
     if (index >= 0) ui.messages[index] = update;
@@ -2613,7 +2615,6 @@ window.rcTrollAuthenticate = async (token) => {
   if (calledFor) selectSession(calledFor.id, calledFor.host);
   // Nothing pending is sent again. A send that failed with 401 kept its text.
   startEvents();
-  schedule(0);
   postToPhone({ type: "auth-ok" });
   return true;
 };

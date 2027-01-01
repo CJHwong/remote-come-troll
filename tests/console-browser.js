@@ -2730,6 +2730,27 @@ async (page) => {
     await close();
   }
 
+  // Two answers of the server can hold the same message, and it must show once.
+  async function checkOnce() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    await choose(tab, "needle");
+    const twice = { messages: [said(900, "Only one of me.")], nextSeq: 900 };
+    await tellState(tab, twice);
+    await tellState(tab, twice);
+    await tab.getByText("Only one of me.").first().waitFor();
+    await tab.waitForTimeout(100);
+    expect((await tab.getByText("Only one of me.").count()) === 1, "a repeated message shows twice");
+    // A renewed sign-in opens the stream, and the stream is enough.
+    const polls = [];
+    tab.on("request", (request) => { if (request.url().includes("/api/state")) polls.push(request.url()); });
+    await tab.route("**/api/auth", (route) => route.fulfill({ json: {} }));
+    await tab.evaluate(() => window.rcTrollAuthenticate("made-up"));
+    await tab.waitForTimeout(1500);
+    expect(!polls.length, `the page polls ${polls.length} times beside its stream`);
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2749,7 +2770,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(),
+      checkComposing(), checkOnce(),
     ]);
     await checkLargeScreen();
     return "";
