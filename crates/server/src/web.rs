@@ -805,7 +805,8 @@ async fn connect(
     }
     let mut s = a.sharing.lock().await;
     let outcome = match (method.as_str(), op.as_str()) {
-        ("GET", "status") => Ok(s.connect.status().await),
+        // No audit line: see the guard.
+        ("GET", "status") => return Ok(Json(s.connect.status().await).into_response()),
         ("GET", "qr.svg") => {
             let v = s.connect.status().await;
             match v["pairUri"].as_str().filter(|s| !s.is_empty()) {
@@ -1554,6 +1555,44 @@ pub(crate) mod tests {
         );
         tick.send(3).unwrap();
         assert_eq!(read().await, None);
+    }
+
+    /// An open Connect panel reads the status every few seconds. Those lines pushed the real
+    /// events out of the log.
+    #[tokio::test]
+    async fn the_audit_log_keeps_every_denial_and_change_but_not_a_status_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = folder.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(folder.path()).unwrap());
+        let owner = trust.owner_fragment().to_owned();
+        let phone = {
+            let mut next = trust.snapshot();
+            let token = next.grant(&"d".repeat(64));
+            trust.commit(next).unwrap();
+            token
+        };
+        let app = test_app(&config, crate::Discovery::new(config.clone()), trust);
+        let log = folder.path().join("logs/audit.log");
+        let added = async |method: &str, uri: &str, token: &str| {
+            let before = std::fs::read_to_string(&log).unwrap_or_default().len();
+            call(&app, method, uri, token, "").await;
+            std::fs::read_to_string(&log).unwrap_or_default()[before..].to_owned()
+        };
+        let status = "/api/connect/status";
+        assert_eq!(added("GET", status, &owner).await, "");
+        for (method, uri, token, decision) in [
+            ("GET", status, &phone, "deny"),
+            ("GET", status, &"f".repeat(64), "deny"),
+            ("GET", "/api/connect/qr.svg", &owner, "deny"),
+            ("POST", status, &owner, "deny"),
+            ("POST", "/api/connect/start", &owner, "deny"),
+            ("POST", "/api/connect/stop", &owner, "allow"),
+        ] {
+            let lines = added(method, uri, token).await;
+            let wanted = format!("\"decision\":\"{decision}\"");
+            assert!(lines.contains(&wanted), "{method} {uri}: {lines}");
+        }
     }
 
     #[tokio::test]
