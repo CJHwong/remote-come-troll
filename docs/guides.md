@@ -175,6 +175,8 @@ A permission prompt has no choices here, and neither has a dialog of a Pi extens
 
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 
+You can select the text of messages, commands, output, files, the terminal and errors. Controls, names and times are not selectable, so a copy across several messages holds only their words.
+
 Markdown, SVG and HTML files open in **Preview** (the eye icon). **Raw** (the code icon) shows the text of the open file, and a link to a line always opens the text. An HTML preview starts with its scripts off. **Run scripts** turns them on for that file until you close it. The server copies local stylesheets, pictures, fonts and media that the page references into the preview, up to the session limits, so a page in the session folder shows its styles and pictures. The preview loads nothing from the internet. External files stay blocked.
 
 To find an earlier message, select the magnifying glass at the top of the conversation, or press **Cmd+Shift+F** on a Mac and **Ctrl+Shift+F** elsewhere. On a phone, open the **⋯** menu and choose **Search this conversation**. Type some words and press Enter. The search reads the whole transcript, also the part that the page has not loaded, and ignores the difference between capital and small letters. It lists the newest 50 messages that match, with the writer and the time. A summary that the agent wrote when it compacted its context shows as **Context compacted**, and a jump opens it. Select one to go to it. When the message is far back, the page loads only the messages around it. **Load the messages in between** marks the place where newer messages are missing, and each press loads more of them.

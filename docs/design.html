@@ -72,6 +72,9 @@ body { background: var(--bg); }
 .design-brand-bar { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; }
 .design-brand-bar .brand { border-bottom: 0; }
 .design-list-states { margin-top: 12px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--side); }
+/* The console makes only content selectable. Here the text around the samples is content too. */
+.design-page { -webkit-user-select: text; user-select: text; }
+.design-frame { -webkit-user-select: none; user-select: none; }
 .design-foot { display: flex; flex-wrap: wrap; gap: 8px 18px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
 .design-foot a { color: var(--accent); font-weight: 600; }
 @media (max-width: 599px) {
@@ -511,7 +514,7 @@ test result: ok. 25 passed; 0 failed</pre>
     <section class="design-section" aria-labelledby="chat-title">
       <header>
         <h2 id="chat-title">Conversation</h2>
-        <p>Your message sits on the right with its time to the left. Every message the agent received shows Peeked above the time. The agent reply starts with the agent, start time and response duration above markdown blocks, tools and code. The message box stays at the bottom of the session.</p>
+        <p>Your message sits on the right with its time to the left. Every message the agent received shows Peeked above the time. The agent reply starts with the agent, start time and response duration above markdown blocks, tools and code. The message box stays at the bottom of the session. Only content can be selected: messages, commands, output, files, the terminal and errors. Controls, names and times cannot, so a copy across messages holds only their words.</p>
       </header>
       <div class="design-grid wide">
         <div class="design-frame design-chat-frame">
