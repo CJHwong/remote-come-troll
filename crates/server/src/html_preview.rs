@@ -8,7 +8,7 @@
 use crate::{config::Config, discovery::Session, files};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use html5ever::{
-    Attribute, LocalName, ParseOpts, QualName, namespace_url, ns, parse_document, serialize,
+    Attribute, LocalName, ParseOpts, QualName, ns, parse_document, serialize,
     serialize::SerializeOpts, tendril::StrTendril, tendril::TendrilSink,
 };
 use markup5ever_rcdom::{Handle, Node, NodeData, RcDom, SerializableHandle};
@@ -168,13 +168,13 @@ fn style_element(css: &str, attrs: Vec<Attribute>) -> Handle {
 }
 
 fn style_attr_kept(attr: &Attribute) -> bool {
-    let key = attr.name.local.as_ref();
+    let key = &*attr.name.local;
     matches!(key, "media" | "id" | "class" | "title" | "nonce") || key.starts_with("data-")
 }
 
 fn element_name(node: &Handle) -> Option<&str> {
     match &node.data {
-        NodeData::Element { name, .. } => Some(name.local.as_ref()),
+        NodeData::Element { name, .. } => Some(&*name.local),
         _ => None,
     }
 }
@@ -182,7 +182,7 @@ fn element_name(node: &Handle) -> Option<&str> {
 fn attr_value(attrs: &[Attribute], key: &str) -> Option<String> {
     attrs
         .iter()
-        .find(|attr| attr.name.local.as_ref() == key)
+        .find(|attr| &*attr.name.local == key)
         .map(|attr| attr.value.to_string())
 }
 
@@ -373,7 +373,7 @@ fn find_base_href(node: &Handle) -> Option<String> {
     let mut stack = vec![node.clone()];
     while let Some(node) = stack.pop() {
         if let NodeData::Element { name, attrs, .. } = &node.data
-            && name.local.as_ref() == "base"
+            && &*name.local == "base"
             && let Some(href) = attr_value(&attrs.borrow(), "href")
         {
             return Some(href);
@@ -499,7 +499,7 @@ fn collect_html_refs(node: &Handle, base_dir: &str, root: &str, out: &mut Vec<St
             ..
         } = &node.data
         {
-            let local = name.local.as_ref();
+            let local = &*name.local;
             let html_element = name.ns == ns!(html);
             let attrs = attrs.borrow();
             if let Some(style) = attr_value(&attrs, "style") {
@@ -640,8 +640,7 @@ fn preserve_element_newlines(root: &Handle) {
             ..
         } = &node.data
         {
-            if name.ns == ns!(html) && matches!(name.local.as_ref(), "pre" | "listing" | "textarea")
-            {
+            if name.ns == ns!(html) && matches!(&*name.local, "pre" | "listing" | "textarea") {
                 let first = node.children.borrow().first().cloned();
                 if let Some(first) = first
                     && let NodeData::Text { contents } = &first.data
@@ -787,7 +786,7 @@ fn stylesheet_replacement(
     let NodeData::Element { name, attrs, .. } = &node.data else {
         return None;
     };
-    if name.ns != ns!(html) || name.local.as_ref() != "link" {
+    if name.ns != ns!(html) || &*name.local != "link" {
         return None;
     }
     let attrs = attrs.borrow();
@@ -861,7 +860,7 @@ fn rewrite_node(
         ..
     } = &node.data
     {
-        let tag = name.local.as_ref();
+        let tag = &*name.local;
         let html_element = name.ns == ns!(html);
         let mut list = attrs.borrow_mut();
         let link_icon = html_element
@@ -871,7 +870,7 @@ fn rewrite_node(
                 .split_whitespace()
                 .any(|word| word.eq_ignore_ascii_case("icon"));
         for attr in list.iter_mut() {
-            let key = attr.name.local.as_ref();
+            let key = &*attr.name.local;
             if key == "style" {
                 let value = attr.value.to_string();
                 let limit = MAX_INLINED_OUTPUT.saturating_sub(state.written);
