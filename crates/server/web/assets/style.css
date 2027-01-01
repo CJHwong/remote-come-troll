@@ -2741,6 +2741,22 @@ textarea,
   content: "";
 }
 
+.stopped-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  margin: 14px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.stopped-note::after {
+  flex: 1;
+  border-top: 1px solid var(--line);
+  content: "";
+}
+
 .compacted-text {
   margin-top: 6px;
   border-radius: 9px;

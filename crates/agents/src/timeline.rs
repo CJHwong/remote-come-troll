@@ -628,6 +628,32 @@ mod tests {
     }
 
     #[test]
+    fn an_interruption_is_not_a_message_of_the_person() {
+        let mut timeline = Timeline::new(find("claude").unwrap(), String::new());
+        let note = "[Request interrupted by user]";
+        for content in [
+            json!("Go on"),
+            json!([{"type":"text","text":note}]),
+            json!(note),
+            json!([{"type":"text","text":format!("Why {note}?")}]),
+        ] {
+            let record =
+                json!({"type":"user","timestamp":"t","message":{"role":"user","content":content}});
+            timeline.feed(format!("{record}\n").as_bytes(), 0);
+        }
+        let kinds: Vec<_> = timeline
+            .messages
+            .iter()
+            .map(|m| m["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["text", "interrupted", "text", "text"]);
+        assert_eq!(
+            timeline.messages[1]["text"], note,
+            "an old client shows it as before"
+        );
+    }
+
+    #[test]
     fn a_question_is_open_until_its_result_a_new_message_or_the_end_of_the_turn() {
         let input = json!({"questions":[{"question":"Which one?","header":"Pick","options":[{"label":"One","description":""}]}]});
         let claude = |role: &str, content| json!({"type":role,"timestamp":"t","message":{"role":role,"content":content}});

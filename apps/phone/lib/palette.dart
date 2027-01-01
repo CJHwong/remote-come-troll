@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 const ground = Color(0xFFECEDE5);
 const surface = Color(0xFFFAFAF6);
@@ -7,6 +10,38 @@ const ink2 = Color(0xFF485044);
 const line = Color(0xFFC9CFBF);
 const green = Color(0xFF2D5A34);
 const amber = Color(0xFF7A4300);
+
+/// The system bars show the colour behind them, with icons that stand out from it.
+SystemUiOverlayStyle barsOn(Color color) {
+  final icons = color.computeLuminance() < 0.4
+      ? Brightness.light
+      : Brightness.dark;
+  return SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    systemNavigationBarColor: Colors.transparent,
+    statusBarIconBrightness: icons,
+    systemNavigationBarIconBrightness: icons,
+  );
+}
+
+final _rgb = RegExp(r'^rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)$');
+
+/// The background that the console page reports, or null for any other message.
+Color? pageBackground(String message) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(message);
+  } on FormatException {
+    return null;
+  }
+  if (decoded is! Map || decoded['type'] != 'background') return null;
+  final color = decoded['color'];
+  final parts = color is String ? _rgb.firstMatch(color) : null;
+  if (parts == null) return null;
+  final [red, green, blue] = [for (var i = 1; i < 4; i++) int.parse(parts[i]!)];
+  if (red > 255 || green > 255 || blue > 255) return null;
+  return Color.fromARGB(255, red, green, blue);
+}
 
 ThemeData buildTheme() {
   return ThemeData(

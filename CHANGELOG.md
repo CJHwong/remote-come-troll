@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A session shows that it needs you while a background agent waits for permission, also
+  when the main agent goes on with its work.
+- An interruption shows as a line in the chat, not as a message that you wrote.
+- A change of the time zone no longer makes a running session look closed.
+- The strip behind the status bar of the phone has the colour of the page, also in dark.
+
 ## [0.21.1] - 2027-01-02
 
 ### Changed

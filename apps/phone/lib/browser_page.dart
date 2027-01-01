@@ -72,6 +72,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   );
   bool _loading = true;
   String? _error;
+  Color? _background;
 
   /// Whether the page has its functions. A tap that starts the app comes earlier.
   bool _ready = false;
@@ -136,6 +137,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
           if (text == null) return;
           if (text == 'connection') {
             _showConnection();
+          } else if (pageBackground(text) case final color?) {
+            unawaited(_paint(color));
           } else {
             unawaited(_session.message(text));
           }
@@ -214,6 +217,13 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     } on PlatformException {
       return [];
     }
+  }
+
+  /// The strip behind the status bar takes the colour of the page below it.
+  Future<void> _paint(Color color) async {
+    if (!await _showsConsole() || !mounted) return;
+    setState(() => _background = color);
+    await _controller.setBackgroundColor(color);
   }
 
   Future<void> _installPhoneBridge() async {
@@ -349,6 +359,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final covered = _error != null || blockingStates.contains(_session.state);
+    final behind = covered ? ground : _background ?? ground;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
@@ -357,73 +369,76 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         await _native.invokeMethod<void>('leave');
       },
       child: Scaffold(
-        backgroundColor: ground,
-        body: SafeArea(
-          bottom: false,
-          child: Stack(
-            children: [
-              WebViewWidget(controller: _controller),
-              if (_loading)
-                const Center(
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.6,
-                      color: green,
+        backgroundColor: behind,
+        body: AnnotatedRegion(
+          value: barsOn(behind),
+          child: SafeArea(
+            bottom: false,
+            child: Stack(
+              children: [
+                WebViewWidget(controller: _controller),
+                if (_loading)
+                  const Center(
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.6,
+                        color: green,
+                      ),
                     ),
                   ),
-                ),
-              if (_error != null)
-                Container(
-                  color: ground,
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.all(28),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _error!,
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyLarge,
-                      ),
-                      const SizedBox(height: 20),
-                      OutlinedButton(
-                        onPressed: () {
-                          setState(() {
-                            _error = null;
-                            _loading = true;
-                          });
-                          unawaited(_open());
-                        },
-                        child: Text(L10n.t('Try again')),
-                      ),
-                      const SizedBox(height: 8),
-                      TextButton(
-                        onPressed: _showConnection,
-                        child: Text(L10n.t('Connection options')),
-                      ),
-                    ],
+                if (_error != null)
+                  Container(
+                    color: ground,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.all(28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _error!,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodyLarge,
+                        ),
+                        const SizedBox(height: 20),
+                        OutlinedButton(
+                          onPressed: () {
+                            setState(() {
+                              _error = null;
+                              _loading = true;
+                            });
+                            unawaited(_open());
+                          },
+                          child: Text(L10n.t('Try again')),
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: _showConnection,
+                          child: Text(L10n.t('Connection options')),
+                        ),
+                      ],
+                    ),
                   ),
+                if (blockingStates.contains(_session.state))
+                  BlockedConsole(
+                    state: _session.state,
+                    saved: widget.saved,
+                    onRetry: () => unawaited(_session.retry()),
+                    onAction: (action) => Navigator.of(context).pop(action),
+                  ),
+                ConnectionRecovery(
+                  probe: () => readHealth(widget.port),
+                  onHealth: _session.health,
+                  restart: widget.restart,
+                  reconnecting: L10n.t('Reconnecting'),
+                  offline: L10n.t('Connection unavailable'),
+                  retry: L10n.t('Try again'),
+                  leave: L10n.t('Show options'),
+                  onLeave: () => Navigator.of(context).pop('offline'),
                 ),
-              if (blockingStates.contains(_session.state))
-                BlockedConsole(
-                  state: _session.state,
-                  saved: widget.saved,
-                  onRetry: () => unawaited(_session.retry()),
-                  onAction: (action) => Navigator.of(context).pop(action),
-                ),
-              ConnectionRecovery(
-                probe: () => readHealth(widget.port),
-                onHealth: _session.health,
-                restart: widget.restart,
-                reconnecting: L10n.t('Reconnecting'),
-                offline: L10n.t('Connection unavailable'),
-                retry: L10n.t('Try again'),
-                leave: L10n.t('Show options'),
-                onLeave: () => Navigator.of(context).pop('offline'),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

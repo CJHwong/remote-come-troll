@@ -2935,6 +2935,43 @@ async (page) => {
     await close();
   }
 
+  // The client writes the note of an interruption as a message of the person.
+  async function checkInterrupted() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    await choose(tab, "needle");
+    const count = () => tab.locator(".turn.user").count();
+    const before = await count();
+    await tellState(tab, { nextSeq: 901, messages: [
+      said(900, "Half an answer"),
+      { seq: 901, role: "user", kind: "interrupted", text: "[Request interrupted by user]", ts: "2099-01-01T12:00:01Z" },
+    ] });
+    const note = tab.locator(".stopped-note");
+    await note.waitFor();
+    expect((await note.innerText()).trim() === "You interrupted the agent", `the note says: ${await note.innerText()}`);
+    expect((await count()) === before, "an interruption looks like a message of the person");
+    expect(!(await tab.locator("#chat-inner").innerText()).includes("[Request"), "the page shows the words of the client");
+    await close();
+  }
+
+  // The phone app paints the strip behind the status bar, so the page names its colour.
+  async function checkBackground() {
+    const { tab, close } = await open(PHONE, true, "dark", PHONE, (page) => page.addInitScript(() => {
+      window.heard = [];
+      window.PhoneBridge = { postMessage: (text) => window.heard.push(text) };
+    }));
+    await enterApp(tab);
+    const last = () => tab.evaluate(() => JSON.parse(window.heard.filter((text) => text.includes('"background"')).pop() || "{}").color);
+    expect((await last()) === "rgb(23, 26, 22)", `the dark page says ${await last()}`);
+    await tab.emulateMedia({ colorScheme: "light" });
+    await until(tab, async () => (await last()) === "rgb(236, 237, 229)", "the light page kept the dark colour");
+    await showList(tab);
+    await tab.locator(".side-foot .settings-btn").click();
+    await tab.locator('[data-theme-choice="dark"]').click();
+    expect((await last()) === "rgb(23, 26, 22)", `after the choice the page says ${await last()}`);
+    await close();
+  }
+
   // One machine that does not answer must not stop the file checks of the others.
   async function checkFileChecks() {
     const { tab, close } = await open(DESKTOP, false);
@@ -3152,7 +3189,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(), checkScrollKeys(), checkListKeeps(), checkStop(), checkUnreadable(),
+      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkInterrupted(), checkBackground(), checkToolUpdate(), checkScrollKeys(), checkListKeeps(), checkStop(), checkUnreadable(),
     ]);
     await checkLargeScreen();
     return "";

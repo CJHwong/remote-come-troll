@@ -11,14 +11,6 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   L10n.configure(WidgetsBinding.instance.platformDispatcher.locale);
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      systemNavigationBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.dark,
-      systemNavigationBarIconBrightness: Brightness.dark,
-    ),
-  );
   runApp(const ScreenAwake(child: RemoteComeTrollApp()));
 }
 
@@ -38,6 +30,11 @@ class RemoteComeTrollApp extends StatelessWidget {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
+      // The console page sets its own style, and every other screen has this ground.
+      builder: (_, child) => AnnotatedRegion(
+        value: barsOn(ground),
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: const HomePage(),
     );
   }
