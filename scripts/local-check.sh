@@ -38,7 +38,8 @@ skip() {
 
 [ -n "$sha" ] || skip "no pushed commit was named"
 [ "$sha" = "$(git rev-parse HEAD)" ] || skip "the pushed commit is not the tested HEAD"
-[ -z "$(git status --porcelain --untracked-files=no)" ] || skip "the tree has uncommitted changes"
+# An untracked source file builds here and is missing from the pushed commit.
+[ -z "$(git status --porcelain --untracked-files=normal)" ] || skip "the tree has uncommitted or untracked files"
 [[ "$remote" =~ github\.com[:/]([^/]+)/([^/]+)$ ]] || skip "the remote is not on GitHub"
 repo="${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}"
 command -v gh >/dev/null || skip "gh is not installed"

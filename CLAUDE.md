@@ -11,6 +11,7 @@ changing the code. Keep that split.
 | `crates/macos/Try.command --check` | Exercise the native panel and its controls against an isolated tmux server. |
 | `crates/macos/Try.command --snapshot` | Print the session snapshot from the current event store. |
 | `bash scripts/test.sh` | The unit tests, then the app build. Run it before you claim anything. |
+| `bash scripts/ship.sh X.Y.Z` | Release one version: bump, pull request, checks, merge, tag, DMG and Homebrew tap. It asks before the tag. Run it only when the owner asks for a release. |
 | `cargo test --release --locked -p rc-troll-tmux --test native -- --test-threads=1` | Native terminal checks, including recovery and real pseudo terminal input. Requires tmux. |
 | `cargo clippy --locked -p rc-troll-tmux --all-targets -- -D warnings` | Native terminal lint checks. |
 | `cargo build --release --locked -p rc-troll-tmux` | Build the terminal executable. |
@@ -43,7 +44,7 @@ changing the code. Keep that split.
 
 [Project checks](.github/workflows/project-checks.yml) runs on pull requests, pushes to `main` and manual dispatches. Keep the check names in sync with GitHub’s protection settings for `main`. A push that skips the pre-push hook gets no `native-local` status and cannot merge. The poster logs to `.git/local-check.log`.
 
-The [Release](.github/workflows/release.yml) workflow is disabled in GitHub because the signing secrets are missing. Releases are published by hand to the Homebrew tap. Follow `docs/releasing.md`, and do not push a tag expecting CI to publish.
+The [Release](.github/workflows/release.yml) workflow is disabled in GitHub because the signing secrets are missing. `scripts/ship.sh` publishes releases to the Homebrew tap from the maintainer's Mac. Follow `docs/releasing.md`, and do not push a tag expecting CI to publish.
 
 | Check | Coverage |
 |---|---|
