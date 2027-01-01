@@ -83,8 +83,18 @@ See the [terminal reference](../crates/tmux/docs/reference.md) for supported hos
 Each machine writes its own events under `~/.local/state/rc-troll/hosts`.
 The file name carries the host. The stream helper serves only files for its exact host.
 It never forwards cached events from another machine.
-The app uses `gethostname(2)` and the hook uses `uname -n` to identify the local host.
-Both must produce the same host name for locality checks.
+
+macOS can take a new host name from the network when no fixed one is set. Each machine therefore saves its first name in `~/.local/state/rc-troll/host-names`, and the hook, the app, the web console and the sidebar all use that name.
+The file name is the hardware ID of the Mac, or the machine ID on Linux. A cloned disk or a shared home folder then never gives one machine the name of another.
+Without a machine ID, or when the folder takes no file, the current name of the system counts.
+
+To change the name:
+
+1. Write the new name into the file of this machine in `host-names`. Use letters, digits, dots, hyphens and underscores.
+2. If another machine has a route for the old name, change it there.
+3. Restart the app, or the server.
+
+The panel stops reading logs under the old name. They stay in `hosts`.
 
 Each machine installs its own scripts. Neither events nor scripts require Syncthing.
 The hook writes locally, so a failed network connection cannot delay an agent.

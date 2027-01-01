@@ -376,22 +376,26 @@ fn history(directory: &Path, host: &str, sessions: &mut Sessions) -> io::Result<
     }
     Ok(())
 }
+/// The state folder that the stream serves when its caller names none.
+pub fn state_directory(chosen: Option<PathBuf>) -> io::Result<PathBuf> {
+    if let Some(directory) = chosen {
+        return Ok(directory);
+    }
+    let home = std::env::var_os("HOME").ok_or(invalid("missing HOME"))?;
+    Ok(PathBuf::from(home).join(".local/state/rc-troll"))
+}
 fn stream(opts: Options) -> io::Result<()> {
     let interval =
         Duration::try_from_secs_f64(opts.interval).map_err(|_| invalid("invalid interval"))?;
     let heartbeat =
         Duration::try_from_secs_f64(opts.heartbeat).map_err(|_| invalid("invalid heartbeat"))?;
-    let host = opts.host.unwrap_or_else(crate::hostname);
+    let directory = state_directory(opts.directory)?;
+    let host = opts.host.unwrap_or_else(|| crate::hostname(&directory));
     if host.is_empty() || host.contains('/') || interval.is_zero() || heartbeat.is_zero() {
         return Err(invalid(
             "host must be a name and intervals must be positive",
         ));
     }
-    let directory = match opts.directory {
-        Some(d) => d,
-        None => PathBuf::from(std::env::var_os("HOME").ok_or(invalid("missing HOME"))?)
-            .join(".local/state/rc-troll"),
-    };
     let mut req = request(io::stdin().lock(), &host)?;
     let mut sessions = Sessions::new();
     let mut cursors = BTreeMap::<String, Cursor>::new();

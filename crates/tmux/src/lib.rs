@@ -112,14 +112,7 @@ fn options(args: Vec<String>) -> io::Result<Options> {
     result.event_root = env::var_os("RC_TROLL_DIR")
         .map(PathBuf::from)
         .unwrap_or(runtime::home()?.join(".local/state/rc-troll"));
-    let output = std::process::Command::new("uname").arg("-n").output()?;
-    if !output.status.success() {
-        return Err(io::Error::other("Cannot read host name"));
-    }
-    result.host = String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .trim_end_matches(".local")
-        .into();
+    result.host = rc_troll_hooks::host::read(&result.event_root)?;
     if matches!(result.action.as_str(), "render" | "overlay" | "monitor") {
         let session_target = format!("{}:", result.session);
         let identity = model::tmux(

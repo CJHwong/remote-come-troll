@@ -114,7 +114,7 @@ List the SSH aliases you want the app to monitor in `~/.config/remote-come-troll
 remotes = ["laptop", "office"]
 ```
 
-The app uses your SSH configuration for the connection and reads the event hostname from the remote machine. The menu uses SSH for events and tmux navigation. Configure a custom route if you need a particular terminal tab, attach command, or event source. Existing installations can import their routes with `rc-troll migrate-config`.
+The app uses your SSH configuration for the connection and reads the event hostname from the remote machine. That is the name [saved on that machine](how-it-works.md#one-writer-per-file), or its current host name when its helper is older. The menu uses SSH for events and tmux navigation. Configure a custom route if you need a particular terminal tab, attach command, or event source. Existing installations can import their routes with `rc-troll migrate-config`.
 
 For a local tmux pane, the panel finds its attached client and selects the Ghostty tab with the same terminal identifier.
 If several tabs contain clients, the panel shows a tab picker.

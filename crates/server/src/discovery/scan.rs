@@ -157,6 +157,18 @@ pub(super) fn stamp(rows: &mut [Session], read_at: i64) {
         row.status_read_at = Some(read_at);
     }
 }
+impl Origin<'_> {
+    /// The title that the agent gave the pane. tmux starts a pane with the name that the system
+    /// has at that moment, and the saved name of this machine can be another one.
+    fn title<'a>(&self, pane: &'a Pane) -> &'a str {
+        let title = clean_title(&pane.title, self.hostname);
+        let live = (self.host == "Local").then(rc_troll_hooks::host::live);
+        match live {
+            Some(Ok(live)) => clean_title(title, &live),
+            _ => title,
+        }
+    }
+}
 pub(super) fn claude_rows(
     origin: &Origin,
     panes: &Panes,
@@ -216,14 +228,14 @@ pub(super) fn claude_rows(
         };
         let name = if local {
             first([
-                clean_title(&pane.title, origin.hostname),
+                origin.title(pane),
                 string(meta, "name"),
                 string(row, "name"),
             ])
         } else {
             first([
                 string(row, "name"),
-                clean_title(&pane.title, origin.hostname),
+                origin.title(pane),
                 string(meta, "name"),
             ])
         };
@@ -411,7 +423,7 @@ pub(super) fn event_rows(
             runtime: agent.runtime().into(),
             profile: origin.profile.into(),
             title: if title.is_empty() {
-                clean_title(&pane.title, origin.hostname).to_owned()
+                origin.title(pane).to_owned()
             } else {
                 title.into()
             },
@@ -613,7 +625,7 @@ impl Rollouts {
                     session_id: id.into(),
                     runtime: CODEX.runtime().into(),
                     profile: "codex".into(),
-                    title: first([title, clean_title(&pane.title, origin.hostname)]).into(),
+                    title: first([title, origin.title(pane)]).into(),
                     status: "unknown".into(),
                     cwd: pane.cwd.clone(),
                     pane_id: pane.pane_id.clone(),
@@ -683,6 +695,30 @@ mod tests {
             ("/config", "%1")
         );
         assert!(row.thread_verified && !row.named && !row.status_official);
+    }
+
+    #[test]
+    fn a_pane_named_after_the_live_host_has_no_title() {
+        let live = rc_troll_hooks::host::live().unwrap();
+        let origin = |host| Origin {
+            host,
+            hostname: "first-name",
+            ssh: "",
+            profile: "claude",
+            config: "/config",
+        };
+        let pane = |title: &str| Pane {
+            title: title.into(),
+            ..Default::default()
+        };
+        for title in [live.clone(), format!("{live}.local"), "first-name".into()] {
+            assert_eq!(origin("Local").title(&pane(&title)), "");
+        }
+        assert_eq!(
+            origin("Local").title(&pane("Fix the tests")),
+            "Fix the tests"
+        );
+        assert_eq!(origin("office").title(&pane(&live)), live);
     }
 
     #[test]

@@ -49,7 +49,7 @@ pub enum Outcome {
     },
 }
 
-pub(super) fn hostname(ssh: &str) -> std::result::Result<String, String> {
+pub(super) fn hostname(ssh: &str, command: &str) -> std::result::Result<String, String> {
     Runner::new().run(
         "/usr/bin/ssh",
         &words(&[
@@ -62,7 +62,7 @@ pub(super) fn hostname(ssh: &str) -> std::result::Result<String, String> {
             "ClearAllForwardings=yes",
             "--",
             ssh,
-            "uname -n",
+            command,
         ]),
     )
 }

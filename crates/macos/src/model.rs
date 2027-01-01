@@ -66,7 +66,7 @@ impl Model {
         let settings = crate::settings().expect("menu configuration");
         Self {
             events: settings.events.clone(),
-            local: rc_troll_server::hostname(),
+            local: rc_troll_server::hostname(&settings.events),
             routes: settings.peers.routes(None),
             live_connections: BTreeMap::new(),
             desktop,

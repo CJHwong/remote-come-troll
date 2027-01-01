@@ -68,10 +68,14 @@ The x64 Linux job also runs the connect panel probe against the real pipe, and t
 3. **One writer per file in the events directory, and never truncate.** Each host
    writes its own history. The stream helper serves only that host's files.
    The file name carries the host. Remote caches belong to the receiver.
-4. **The app and the hook must agree on the host name byte for byte.** The app calls
-   `gethostname(2)`; the hook prints `uname -n`. Every locality rule is a string
-   compare between them, so a difference silently turns this machine into a remote
-   one. A test runs `uname -n` and compares.
+4. **Every part must agree on the host name byte for byte.** Every locality rule is a
+   string compare, so a difference silently turns this machine into a remote one. Use
+   `rc_troll_hooks::host`, and never call `gethostname(2)` or `uname -n` for a log or a
+   row. The recorder and the server save the first name in
+   `~/.local/state/rc-troll/host-names/<machine id>` with `host::fix`. All other code
+   reads it with `host::read`. A remote machine answers `rc-troll host-name`, and
+   `uname -n` is only the fallback for an older helper. The live name still counts for
+   a tmux pane title, because tmux takes it from the system.
 5. **Everything the panel hands to tmux must survive a shell.** A route runs the
    command through ssh, and ssh hands the other end to a shell. A space splits an
    argument and a leading `#` starts a comment; both were measured, and a test now

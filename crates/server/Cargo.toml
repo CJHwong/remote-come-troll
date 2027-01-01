@@ -34,6 +34,7 @@ libc = "0.2"
 shellexpand = "3"
 rustix = { version = "1", features = ["fs"] }
 rc-troll-agents = { version = "0.20.1", path = "../agents" }
+rc-troll-hooks = { version = "0.20.1", path = "../hooks" }
 rc-troll-core = { version = "0.20.1", path = "../core" }
 rc-troll-session = { version = "0.20.1", path = "../session" }
 rc-troll-config = { version = "0.20.1", path = "../config" }
