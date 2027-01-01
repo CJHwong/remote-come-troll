@@ -130,6 +130,8 @@ pub(super) async fn run(
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), String> {
     let mut listeners = Listeners::start(socket, app.clone())?;
+    let mut upkeep = JoinSet::new();
+    upkeep.spawn(super::connect::keep_running(app.clone()));
     tokio::pin!(shutdown);
     let mut result = Ok(());
     loop {
@@ -160,6 +162,8 @@ pub(super) async fn run(
         }
     };
     let connect = async {
+        // It can hold the lock in the middle of a start, and it must not start a pipe later.
+        upkeep.shutdown().await;
         app.sharing
             .lock()
             .await
@@ -816,6 +820,108 @@ mod tests {
                 .runs_keys(&cfg.connect.allow)
         );
         drop(listeners);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A pipe that dies comes back with the same settings. It stays off once the owner
+    /// turns remote access off, and the server never runs two pipes.
+    #[tokio::test]
+    async fn a_pipe_that_dies_comes_back_until_the_owner_stops_it() {
+        let root = std::env::temp_dir().join(format!("rct-again-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let identity = root.join("identity");
+        fs::write(&identity, "a".repeat(64)).unwrap();
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
+        let (program, pids) = (root.join("pipe"), root.join("pids"));
+        write_program(
+            &program,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = device-allowlist-version ]; then echo 3; exit 0; fi\necho $$ >> {}\necho endpointfixture\nexec sleep 40\n",
+                pids.display()
+            ),
+        );
+        let started = || -> Vec<i32> {
+            let text = fs::read_to_string(&pids).unwrap_or_default();
+            text.lines().map(|pid| pid.parse().unwrap()).collect()
+        };
+        // SAFETY: signal 0 only asks whether the process exists.
+        let alive = |pid: &i32| unsafe { libc::kill(*pid, 0) } == 0;
+        let running = || started().into_iter().filter(alive).count();
+        let kill_last = || {
+            // SAFETY: the fake pipe is a child of this test.
+            unsafe { libc::kill(*started().last().unwrap(), libc::SIGKILL) };
+        };
+        let file = root.join("settings.toml");
+        let socket = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        fs::write(
+            &file,
+            format!(
+                "version=1\n[agents]\nstate_dir = \"{}\"\nclaude_config_dirs = []\ncodex_home = \"{}\"\n[server]\nport={port}\n[connect]\npipe_path = \"{}\"\npipe_identity = \"{}\"\n",
+                root.display(),
+                root.join("codex").display(),
+                program.display(),
+                identity.display()
+            ),
+        )
+        .unwrap();
+        let args = Args::parse_from(["server", "--config", file.to_str().unwrap()]);
+        let cfg = load(&args).unwrap();
+        let trust = Arc::new(crate::auth::Trust::open(&cfg.agents.state_dir).unwrap());
+        let mut connect = Connect::new(&cfg, true, trust.clone());
+        connect.start().await.unwrap();
+        let (stop, stopping) = watch::channel(false);
+        let app = Arc::new(App {
+            runtime: watch::channel(Arc::new(Runtime {
+                config: cfg.clone(),
+                discovery: crate::Discovery::new(cfg.clone()),
+            }))
+            .0,
+            config_error: watch::channel(String::new()).0,
+            transcripts: Default::default(),
+            sharing: Mutex::new(Sharing::new(connect)),
+            stop: stopping,
+            trust,
+            bound_port: std::sync::atomic::AtomicU16::new(0),
+            streams: Arc::new(tokio::sync::Semaphore::new(4)),
+            ticks: watch::channel(0u64).1,
+            usage: Default::default(),
+            shaman: Default::default(),
+            tasks: Default::default(),
+        });
+        let (_changes, changed) = mpsc::channel(1);
+        let (quit, quitting) = oneshot::channel::<()>();
+        let server = tokio::spawn(run(socket, app.clone(), args, changed, stop, async {
+            let _ = quitting.await;
+        }));
+        let starts = async |count: usize| {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while started().len() < count {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .is_ok()
+        };
+
+        kill_last();
+        assert!(starts(2).await, "the pipe did not come back");
+        // The lock is free only after the whole start.
+        assert!(app.sharing.lock().await.connect.running());
+        assert_eq!(running(), 1, "two pipes run");
+
+        kill_last();
+        app.sharing.lock().await.connect.stop().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(started().len(), 2, "a stopped pipe came back");
+
+        app.sharing.lock().await.connect.start().await.unwrap();
+        kill_last();
+        quit.send(()).unwrap();
+        server.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(started().len(), 3, "a pipe started after the server ended");
+        assert_eq!(running(), 0);
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -32,6 +32,8 @@ use tokio::sync::{Notify, Semaphore, oneshot};
 
 use protocol::{ALPN, HANDSHAKE, Hello, Reply, transport};
 
+/// The reads of the identity file, two seconds apart, that must fail in a row.
+const UNREADABLE_LIMIT: u32 = 3;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_CONCURRENT_STREAMS: usize = 128;
 const MAX_STREAMS_PER_CONNECTION: usize = 32;
@@ -353,14 +355,13 @@ async fn listen(
         shutdown.clone(),
     ));
     let mut ticker = tokio::time::interval(Duration::from_secs(2));
+    let mut unreadable = 0;
     loop {
         let incoming = tokio::select! {
             _ = ticker.tick() => {
                 if let Some(path) = &identity {
-                    let stale = std::fs::read_to_string(path)
-                        .map(|current| current.trim() != text)
-                        .unwrap_or(true);
-                    if stale {
+                    let current = std::fs::read_to_string(path);
+                    if is_replaced(current, &text, &mut unreadable) {
                         break;
                     }
                 }
@@ -598,9 +599,33 @@ async fn main() -> Result<()> {
     }
 }
 
+/// Whether another identity took the place of this one. One failed read proves nothing: a full
+/// table of open files, for example, fails it too. So the file must stay unreadable.
+fn is_replaced(current: std::io::Result<String>, text: &str, unreadable: &mut u32) -> bool {
+    let Ok(current) = current else {
+        *unreadable += 1;
+        return *unreadable >= UNREADABLE_LIMIT;
+    };
+    *unreadable = 0;
+    current.trim() != text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_failed_identity_read_does_not_stop_the_listener() {
+        let missing = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let mut unreadable = 0;
+        assert!(!is_replaced(missing(), "key", &mut unreadable));
+        assert!(!is_replaced(missing(), "key", &mut unreadable));
+        assert!(!is_replaced(Ok("key\n".into()), "key", &mut unreadable));
+        assert!(!is_replaced(missing(), "key", &mut unreadable));
+        assert!(!is_replaced(missing(), "key", &mut unreadable));
+        assert!(is_replaced(missing(), "key", &mut unreadable));
+        assert!(is_replaced(Ok("other".into()), "key", &mut 0));
+    }
 
     /// Start a request, wait until it is registered, then answer it.
     async fn answer_when_waiting(control: Arc<Control>, answer: Answer) {
