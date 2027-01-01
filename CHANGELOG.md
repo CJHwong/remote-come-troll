@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The phone app's own screens, such as the one that connects to the computer, follow
+  the dark mode of the phone.
+
 ### Fixed
 
 - A session shows that it needs you while a background agent waits for permission, also

@@ -122,12 +122,19 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       uri.host == '127.0.0.1' &&
       uri.port == widget.port;
 
+  /// The page reports its own colour later, and an empty page must not flash before that.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_background != null) return;
+    unawaited(_controller.setBackgroundColor(Palette.of(context).ground));
+  }
+
   @override
   void initState() {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(ground)
       ..setVerticalScrollBarEnabled(false)
       ..setHorizontalScrollBarEnabled(false)
       ..addJavaScriptChannel(
@@ -360,7 +367,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final covered = _error != null || blockingStates.contains(_session.state);
-    final behind = covered ? ground : _background ?? ground;
+    final palette = Palette.of(context);
+    final behind = covered ? palette.ground : _background ?? palette.ground;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
@@ -378,19 +386,19 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
               children: [
                 WebViewWidget(controller: _controller),
                 if (_loading)
-                  const Center(
+                  Center(
                     child: SizedBox(
                       width: 18,
                       height: 18,
                       child: CircularProgressIndicator(
                         strokeWidth: 1.6,
-                        color: green,
+                        color: palette.green,
                       ),
                     ),
                   ),
                 if (_error != null)
                   Container(
-                    color: ground,
+                    color: palette.ground,
                     alignment: Alignment.center,
                     padding: const EdgeInsets.all(28),
                     child: Column(
