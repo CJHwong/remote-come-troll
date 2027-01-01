@@ -58,6 +58,7 @@ const TRIM_EVERY: u64 = 8 * 1024 * 1024;
 const PAGE_ATTEMPTS: u32 = 4;
 /// How far past its end a page looks for the results of its last tool calls.
 const RESULTS_AHEAD: u64 = 1024 * 1024;
+const UNREADABLE: &str = "Could not read the session's transcript.";
 
 #[derive(Clone, PartialEq, Eq)]
 struct Source {
@@ -193,6 +194,8 @@ struct Tailer {
     older_keys: VecDeque<i64>,
     /// How the tasks ended that the earlier pages tell about.
     older_ended: HashMap<String, Value>,
+    /// The last read failed, so the messages can be old.
+    failed: bool,
     next_poll: Option<Instant>,
     interval: Duration,
     busy: bool,
@@ -208,6 +211,7 @@ impl Tailer {
             older: HashMap::new(),
             older_keys: VecDeque::new(),
             older_ended: HashMap::new(),
+            failed: false,
             next_poll: None,
             interval: HALF_SECOND,
             busy: false,
@@ -225,7 +229,11 @@ impl Tailer {
             return;
         }
         let before = self.offset;
-        let _ = self.refresh().await;
+        // A new session writes its transcript with its first message, so nothing is wrong before.
+        self.failed = self
+            .refresh()
+            .await
+            .is_err_and(|error| before > 0 || error.kind() != io::ErrorKind::NotFound);
         self.interval = if busy || before != self.offset {
             HALF_SECOND
         } else {
@@ -314,7 +322,11 @@ fi"#,
     /// Parse the window that ends at `boundary` and return its last `limit`
     /// messages, newest last. A window filled by skipped records yields no
     /// message, so step back a few windows before giving up.
-    async fn page(&mut self, boundary: Boundary, limit: usize) -> Option<Vec<(Value, Boundary)>> {
+    async fn page(
+        &mut self,
+        boundary: Boundary,
+        limit: usize,
+    ) -> io::Result<Option<Vec<(Value, Boundary)>>> {
         let chunk = if self.source.remote().is_some() {
             8_000_000
         } else {
@@ -328,7 +340,7 @@ fi"#,
         let mut start = boundary.offset.saturating_sub(chunk);
         let mut stop = Some(boundary);
         for _ in 0..PAGE_ATTEMPTS {
-            let bytes = self.source.range(start, end).await.ok()?;
+            let bytes = self.source.range(start, end).await?;
             let mut parser = Timeline::new(self.source.agent, String::new());
             // A window that starts past zero starts inside a record.
             parser.skipping = start > 0;
@@ -336,7 +348,7 @@ fi"#,
             let extra = parser.messages.len().saturating_sub(limit);
             parser.messages.drain(..extra);
             if parser.messages.iter().any(runs) {
-                let ahead = self.source.range(end, end + RESULTS_AHEAD).await.ok()?;
+                let ahead = self.source.range(end, end + RESULTS_AHEAD).await?;
                 parser.feed_results(&ahead, end);
             }
             self.older_ended.extend(std::mem::take(&mut parser.ended));
@@ -346,7 +358,7 @@ fi"#,
                     let b = *parser.offsets.get(&msg["seq"].as_i64()?)?;
                     Some((msg, b))
                 });
-                return Some(selected.collect());
+                return Ok(Some(selected.collect()));
             }
             // The next window ends where this one's first complete record
             // began. When that is one oversized record, end at `start`, so the
@@ -360,7 +372,7 @@ fi"#,
             start = start.saturating_sub(chunk);
             stop = None;
         }
-        None
+        Ok(None)
     }
     /// A page knows only its own records, so a tool in it can look as if it still runs.
     fn settle(&self, message: &mut Value) {
@@ -380,7 +392,7 @@ fi"#,
             tool["status"] = status;
         }
     }
-    async fn earlier(&mut self, before: i64, limit: usize) -> Value {
+    async fn earlier(&mut self, before: i64, limit: usize) -> io::Result<Value> {
         let empty = json!({"messages":[],"earliestSeq":before,"hasEarlier":false});
         let Some(boundary) = self
             .older
@@ -388,16 +400,19 @@ fi"#,
             .or_else(|| self.timeline.offsets.get(&before))
             .copied()
         else {
-            return empty;
+            return Ok(empty);
         };
         if before <= 1 || boundary.offset == 0 && boundary.ordinal == 0 {
-            return empty;
+            return Ok(empty);
         }
-        let Some(selected) = self.page(boundary, limit.min((before - 1) as usize)).await else {
-            return empty;
+        let Some(selected) = self
+            .page(boundary, limit.min((before - 1) as usize))
+            .await?
+        else {
+            return Ok(empty);
         };
         let Some((_, first)) = selected.first() else {
-            return empty;
+            return Ok(empty);
         };
         let more = first.offset > 0 || first.ordinal > 0;
         let base = before - selected.len() as i64;
@@ -416,7 +431,7 @@ fi"#,
                 self.older.remove(&seq);
             }
         }
-        json!({"messages":messages,"earliestSeq":base,"hasEarlier":more})
+        Ok(json!({"messages":messages,"earliestSeq":base,"hasEarlier":more}))
     }
 }
 
@@ -445,11 +460,7 @@ pub struct Store {
     clock: AtomicU64,
 }
 fn unreadable(_: io::Error) -> Failure {
-    Failure::new(
-        Kind::Broken,
-        "transcript",
-        "Could not read the session's transcript.",
-    )
+    Failure::new(Kind::Broken, "transcript", UNREADABLE)
 }
 impl Store {
     fn key(s: &Session) -> Key {
@@ -531,11 +542,14 @@ impl Store {
         }
         // Let discovery handle SSH retries. An offline selection can still
         // read the cached timeline without waiting on a new SSH connection.
-        if s.connection != "offline" {
+        let online = s.connection != "offline";
+        if online {
             tailer.poll(busy, quiet, force).await;
         }
         self.account(s, &usage, tailer.timeline.bytes());
-        Some(tailer.timeline.snapshot(after, since))
+        let mut view = tailer.timeline.snapshot(after, since);
+        view["transcriptError"] = (online && tailer.failed).then_some(UNREADABLE).into();
+        Some(view)
     }
     /// The open question as the transcript has it now, never from the cache.
     pub async fn question(&self, s: &Session) -> Result<Option<Open>, Failure> {
@@ -570,12 +584,19 @@ impl Store {
         self.account(s, &usage, tailer.timeline.bytes());
         Ok(Some(look(&tailer.timeline)))
     }
-    pub async fn earlier(&self, s: &Session, before: i64, limit: usize) -> Option<Value> {
-        let (entry, usage) = self.tailer(s)?;
+    pub async fn earlier(&self, s: &Session, before: i64, limit: usize) -> Result<Value, Failure> {
+        let (entry, usage) = self.tailer(s).ok_or_else(|| {
+            Failure::new(
+                Kind::Conflict,
+                "transcript",
+                "this session has no transcript",
+            )
+        })?;
         let mut tailer = entry.lock().await;
         let _ = tailer.refresh().await;
         self.account(s, &usage, tailer.timeline.bytes());
-        Some(tailer.earlier(before, limit.clamp(1, 400)).await)
+        let page = tailer.earlier(before, limit.clamp(1, 400)).await;
+        page.map_err(unreadable)
     }
     pub async fn task_output(
         &self,
@@ -1259,10 +1280,36 @@ mod tests {
         tailer
             .timeline
             .feed(tail.as_bytes(), (old.len() + middle.len()) as u64);
-        let newer = tailer.earlier(1000, 1).await;
+        let newer = tailer.earlier(1000, 1).await.unwrap();
         assert_eq!(newer["messages"][0]["text"], "b");
-        let older = tailer.earlier(999, 10).await;
+        let older = tailer.earlier(999, 10).await.unwrap();
         assert_eq!(statuses(&older), ["ok", "running", "unknown"]);
+    }
+
+    /// An empty answer would look like the start of the conversation.
+    #[tokio::test]
+    async fn a_failed_read_is_an_error_and_not_an_empty_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone.jsonl");
+        let session = session_for(&path, "gone");
+        let store = Store::default();
+        let look = || store.snapshot(&session, 0, 0, true, Duration::ZERO, true);
+        assert!(look().await.unwrap()["transcriptError"].is_null(), "new");
+        let body: String = (0..900).map(|index| line(&format!("m{index}"))).collect();
+        std::fs::write(&path, &body).unwrap();
+        assert!(look().await.unwrap()["transcriptError"].is_null());
+        std::fs::remove_file(&path).unwrap();
+        let failed = look().await.unwrap();
+        assert_eq!(failed["transcriptError"], UNREADABLE);
+        assert_eq!(failed["nextSeq"], 900, "the cached messages stay");
+        let before = failed["earliestSeq"].as_i64().unwrap();
+        let error = store.earlier(&session, before, 10).await.unwrap_err();
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            ("transcript", UNREADABLE)
+        );
+        std::fs::write(&path, &body).unwrap();
+        assert!(look().await.unwrap()["transcriptError"].is_null());
     }
 
     #[tokio::test]
