@@ -1637,8 +1637,37 @@ async (page) => {
     return found;
   }
 
+  async function checkTables() {
+    for (const [size, touch] of [[DESKTOP, false], [PHONE, true]]) {
+      const { tab, close } = await open(size, touch);
+      await choose(tab, "done-1");
+      const small = tab.locator(".table-wrap").first();
+      const wide = tab.locator(".table-wrap").nth(1);
+      const cells = await wide.locator("tr").evaluateAll((rows) => rows.slice(1).map((one) => [...one.cells].map((cell) => cell.innerText)));
+      expect(cells.length, "the wide table is not drawn as a table");
+      expect(cells.every((one) => one.length === 10), `a bar split a cell: ${JSON.stringify(cells)}`);
+      expect(cells[0][0] === "a|b" && cells[1][0] === "x | y", `a bar in a cell is wrong: ${JSON.stringify(cells)}`);
+      const aligns = await wide.locator("tbody tr").first().locator("td").evaluateAll((list) => list.map((cell) => getComputedStyle(cell).textAlign.replace("start", "left")));
+      expect(aligns.slice(0, 6).join() === "left,center,right,left,right,left", `columns line up wrong: ${aligns}`);
+      const gap = await small.evaluate((node) => node.scrollWidth - node.clientWidth);
+      expect(gap <= 0, `a small table scrolls by ${gap}px`);
+      const places = await wide.evaluate((node) => {
+        const frame = node.getBoundingClientRect();
+        const lefts = () => [...node.querySelectorAll("tbody td")].slice(0, 2).map((cell) => cell.getBoundingClientRect().left - frame.left);
+        const before = lefts();
+        node.scrollLeft = 60;
+        const [first, second] = lefts();
+        return { moved: node.scrollLeft, first, shifted: before[1] - second, extra: frame.width - node.parentElement.clientWidth };
+      });
+      expect(places.moved === 60, `a wide table does not scroll: ${JSON.stringify(places)}`);
+      expect(places.first >= 0 && places.first < 3 && Math.abs(places.shifted - 60) < 1, `the first column left: ${JSON.stringify(places)}`);
+      expect(touch ? places.extra <= 0 : places.extra > 20, `a wide table ignores the free space: ${JSON.stringify(places)}`);
+      await close();
+    }
+  }
+
   async function checkMessages() {
-    await Promise.all([checkHeld(), checkHeldReason(), checkHeldPlace(), checkNotePlace(), checkHeldShort(), checkLetter(), checkSettled()]);
+    await Promise.all([checkHeld(), checkHeldReason(), checkHeldPlace(), checkNotePlace(), checkHeldShort(), checkLetter(), checkSettled(), checkTables()]);
     const sizes = [[{ width: 320, height: 640 }, true], [PHONE, true], [FOLDABLE, true], [DESKTOP, false]];
     const found = (await Promise.all(sizes.map(checkMessageLooks))).flat();
     expect(!found.length, `${found.length} layout problems:\n${found.join("\n")}`);

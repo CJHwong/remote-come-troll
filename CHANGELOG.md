@@ -24,6 +24,8 @@ All notable changes to this project are recorded here. The format follows
   off.
 - Long chats redraw less, and an open text selection stays.
 - The rotate dialog says that each phone needs a new code.
+- Tables in a message show as cards with a tinted header, and long text wraps. A
+  wide table scrolls with its first column in place.
 
 ### Fixed
 
@@ -48,6 +50,8 @@ All notable changes to this project are recorded here. The format follows
 - The chat says when the conversation cannot be read.
 - A waiting message is no longer marked as delivered because an older message has
   the same words.
+- Table columns follow their alignment, and a bar inside code no longer splits a
+  cell.
 
 ## [0.20.1] - 2027-01-01
 
