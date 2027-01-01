@@ -31,7 +31,7 @@ class ConnectionRecovery extends StatefulWidget {
 
 class _ConnectionRecoveryState extends State<ConnectionRecovery>
     with WidgetsBindingObserver {
-  static const _lastAttempt = 11;
+  static const _offlineAfter = 11;
   Timer? _timer;
   bool _checking = false;
   bool _active = false;
@@ -80,8 +80,9 @@ class _ConnectionRecoveryState extends State<ConnectionRecovery>
       final online = health != null;
       final misses = online ? 0 : _misses + 1;
       if (_misses != misses) setState(() => _misses = misses);
-      // Give a stalled radio time to recover before replacing the forward.
-      if (misses == 3 || misses == 7) {
+      // Give a stalled radio time to recover before replacing the forward. A
+      // replacement can fail too, so a long outage gets a new one now and then.
+      if (misses % 4 == 3) {
         try {
           await widget.restart();
         } on Exception catch (error) {
@@ -94,7 +95,7 @@ class _ConnectionRecoveryState extends State<ConnectionRecovery>
       }
     } finally {
       _checking = false;
-      if (mounted && _active && _misses < _lastAttempt) {
+      if (mounted && _active) {
         _schedule(
           generation != _generation
               ? Duration.zero
@@ -103,7 +104,10 @@ class _ConnectionRecoveryState extends State<ConnectionRecovery>
                       ? 15
                       : _misses < 4
                       ? 4
-                      : 8,
+                      : _misses < _offlineAfter
+                      ? 8
+                      // The computer may sleep for hours and then come back.
+                      : 30,
                 ),
         );
       }
@@ -120,7 +124,7 @@ class _ConnectionRecoveryState extends State<ConnectionRecovery>
   @override
   Widget build(BuildContext context) {
     if (_misses < 2) return const SizedBox.shrink();
-    final exhausted = _misses >= _lastAttempt;
+    final exhausted = _misses >= _offlineAfter;
     return Padding(
       padding: const EdgeInsets.only(top: 64),
       child: Align(

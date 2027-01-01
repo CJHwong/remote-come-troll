@@ -42,13 +42,51 @@ void main() {
       await tester.pump(const Duration(seconds: 20));
     }
     expect(find.text('Retry'), findsOneWidget);
-    expect(restarts, 2);
+    final before = restarts;
     online = true;
     await tester.tap(find.text('Retry'));
     await tester.pump(Duration.zero);
     await tester.pump(Duration.zero);
     expect(find.text('Offline'), findsNothing);
-    expect(restarts, 2);
+    expect(restarts, before);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('a computer that wakes up late clears the offline note', (
+    tester,
+  ) async {
+    var online = false;
+    var restarts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ConnectionRecovery(
+            probe: () async => online ? _up : null,
+            restart: () async {
+              restarts++;
+            },
+            reconnecting: 'Reconnecting',
+            offline: 'Offline',
+            retry: 'Retry',
+            leave: 'Leave',
+          ),
+        ),
+      ),
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(seconds: 30));
+    }
+    expect(find.text('Offline'), findsOneWidget);
+    // A forward that failed to start stays dead until somebody starts it again.
+    final before = restarts;
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(seconds: 30));
+    }
+    expect(restarts, before + 1);
+    online = true;
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pump(Duration.zero);
+    expect(find.text('Offline'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets('ignores a late background miss and checks on resume', (
