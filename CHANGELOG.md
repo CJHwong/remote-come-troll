@@ -11,11 +11,22 @@ All notable changes to this project are recorded here. The format follows
 - The Peeked mark appears as soon as the agent receives a user message, with the
   receipt time, and stays on every message the agent received.
 - The zh-TW response duration reads 出洞穴花了 N 秒, 出洞穴花了 N 分 or 出洞穴花了 N 小時.
+- A compaction summary shows as a closed "Context compacted" divider.
 
 ### Fixed
 
 - A session press in the menu bar switches the open web console window to that
   session. It also brings back a window whose session has ended.
+- A message from a phone is sent even if the phone loses its connection midway.
+- A new session that fails leaves no window behind when the phone disconnects.
+- Remote access starts again by itself after its pipe stops.
+- A phone in the background no longer makes the plan usage reads more frequent.
+- The audit log no longer fills with status reads.
+- Events no longer go missing after travel to an earlier time zone. A remote machine
+  needs the new helper.
+- One damaged log line no longer stops updates.
+- A Claude session stays running while it compacts.
+- Earlier messages show how their tools ended.
 
 ## [0.20.1] - 2027-01-01
 
