@@ -806,6 +806,52 @@ fn installer_has_one_native_runtime_and_preserves_existing_configuration() {
 }
 
 #[test]
+fn installer_writes_through_a_linked_configuration_and_keeps_modes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let share = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+    let sandbox = Sandbox::new();
+    let home = &sandbox.root;
+    let dotfiles = home.join("dotfiles");
+    let settings = home.join(".config/tmux");
+    fs::create_dir_all(&settings).unwrap();
+    fs::create_dir(&dotfiles).unwrap();
+    for folder in [home, &settings, &dotfiles] {
+        share(folder).unwrap();
+    }
+    let target = dotfiles.join("tmux.conf");
+    fs::write(&target, "# Shared configuration\n").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    let link = home.join(".tmux.conf");
+    symlink("dotfiles/tmux.conf", &link).unwrap();
+    let install = || {
+        success(
+            Command::new(binary())
+                .args(["install", "--home", home.to_str().unwrap(), "--apply"])
+                .output()
+                .unwrap(),
+        )
+    };
+    install();
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        Path::new("dotfiles/tmux.conf")
+    );
+    let written = fs::read_to_string(&target).unwrap();
+    assert!(written.starts_with("# Shared configuration\n"));
+    assert_eq!(written.matches("source-file").count(), 1);
+    assert_eq!(mode(&target), 0o644);
+    for folder in [home, &settings, &dotfiles] {
+        assert_eq!(mode(folder), 0o755, "{}", folder.display());
+    }
+    // A link can come before the file it names.
+    fs::remove_file(&target).unwrap();
+    install();
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(fs::read_to_string(&target).unwrap().contains("source-file"));
+}
+
+#[test]
 fn native_commands_keep_numeric_session_targets_and_content_processes() {
     let sandbox = Sandbox::new();
     sandbox.start("0", "sleep 3600");
