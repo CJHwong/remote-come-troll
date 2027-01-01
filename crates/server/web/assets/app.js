@@ -114,7 +114,7 @@ const ui = {
   fileRequest: 0,
   fileChecks: new Map(),
   fileCheckTimer: null,
-  fileCheckAvailable: null,
+  fileCheckFailures: new Map(),
   fileCheckInFlight: false,
   filePrefetching: false,
   filePrefetchSession: null,
@@ -2532,7 +2532,7 @@ function apply(data) {
       .slice(0, 300);
     const token = (ui.filePrefetchToken += 1);
     ui.filePrefetching = false;
-    if (!hostOffline(state.selected) && paths.length && ui.fileCheckAvailable !== false) {
+    if (!hostOffline(state.selected) && paths.length && !fileChecksRest(selectionKey())) {
       ui.filePrefetching = true;
       ui.filePrefetchSession = sessionId;
       fetchFileExistence(sessionId, paths).finally(() => {
@@ -4446,6 +4446,9 @@ function highlightFile(text, path) {
 
 const FILE_CHECK_TTL_MS = 60_000;
 
+/** A machine that did not answer gets no new question for a while. The others still do. */
+const fileChecksRest = (key) => Date.now() - (ui.fileCheckFailures.get(key) ?? 0) < FILE_CHECK_TTL_MS;
+
 function unlinkFile(link) {
   const code = link.querySelector("code");
   if (code) link.replaceWith(code);
@@ -4530,7 +4533,8 @@ function sessionFilePaths() {
 }
 
 async function fetchFileExistence(sessionId, paths, host = sessionHost(sessionId)) {
-  if (ui.fileCheckAvailable === false || !paths.length) return null;
+  const key = sessionKey(sessionId, host);
+  if (fileChecksRest(key) || !paths.length) return null;
   try {
     const response = await fetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/files/exist`,
@@ -4541,22 +4545,22 @@ async function fetchFileExistence(sessionId, paths, host = sessionHost(sessionId
       },
     );
     if (!response.ok) {
-      ui.fileCheckAvailable = false;
+      ui.fileCheckFailures.set(key, Date.now());
       return null;
     }
     const data = await response.json();
     const files = data.files || {};
     const stamp = Date.now();
-    ui.fileCheckAvailable = true;
+    ui.fileCheckFailures.delete(key);
     for (const path of paths) {
-      ui.fileChecks.set(`${sessionKey(sessionId, host)}:${path}`, {
+      ui.fileChecks.set(`${key}:${path}`, {
         exists: Boolean(files[path]),
         at: stamp,
       });
     }
     return files;
   } catch {
-    ui.fileCheckAvailable = false;
+    ui.fileCheckFailures.set(key, Date.now());
     return null;
   }
 }
@@ -4564,7 +4568,7 @@ async function fetchFileExistence(sessionId, paths, host = sessionHost(sessionId
 async function verifyFileLinks() {
   if (hostOffline(state.selected)) return;
   if (!chatInner.querySelector(".file-link")) return;
-  if (ui.fileCheckAvailable === false) {
+  if (fileChecksRest(selectionKey())) {
     unpendFileLinks();
     return;
   }
@@ -4770,7 +4774,7 @@ function renderFiles() {
     return !checked || now - checked.at >= FILE_CHECK_TTL_MS;
   });
   let empty = t("No files in this session.");
-  if (unchecked.length) empty = ui.fileCheckAvailable === false ? t("Could not verify session files.") : t("Checking files");
+  if (unchecked.length) empty = fileChecksRest(selectionKey()) ? t("Could not verify session files.") : t("Checking files");
   const signature = JSON.stringify([sessionId, known, known.length ? "" : empty]);
   if (signature !== fileListSignature) {
     const focusedPath = filesList.contains(document.activeElement) ? document.activeElement.dataset.path : null;
@@ -4792,7 +4796,7 @@ function renderFiles() {
     row.setAttribute("aria-current", String(panelRoute?.view === "preview" && row.dataset.path === panelRoute.path));
   }
   const listKey = selectionKey();
-  if (!unchecked.length || ui.fileCheckAvailable === false || checkingListSession === listKey) return;
+  if (!unchecked.length || fileChecksRest(listKey) || checkingListSession === listKey) return;
   checkingListSession = listKey;
   fetchFileExistence(sessionId, unchecked.slice(0, 300)).finally(() => {
     if (checkingListSession !== listKey) return;
@@ -4830,7 +4834,7 @@ function paintBadge(badge, count) {
 // way. Checks run in the background and the cache serves both views.
 function checkBadgeFiles(sessionId, host, paths) {
   const key = sessionKey(sessionId, host);
-  if (badgeCheckInFlight.has(key) || ui.fileCheckAvailable === false || !paths.length) return;
+  if (badgeCheckInFlight.has(key) || fileChecksRest(key) || !paths.length) return;
   const now = Date.now();
   const unchecked = paths.filter((path) => {
     const checked = ui.fileChecks.get(`${key}:${path}`);

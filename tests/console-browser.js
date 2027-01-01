@@ -2820,6 +2820,35 @@ async (page) => {
     await close();
   }
 
+  // One machine that does not answer must not stop the file checks of the others.
+  async function checkFileChecks() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    const asked = [];
+    let broken = "needle";
+    await tab.route("**/files/exist", (route) => {
+      const id = route.request().url().split("/sessions/")[1].split("/")[0];
+      const { paths } = route.request().postDataJSON();
+      asked.push([id, ...paths].join());
+      if (id === broken) return route.fulfill({ status: 502, json: { error: "office did not answer." } });
+      return route.fulfill({ json: { files: Object.fromEntries(paths.map((path) => [path, true])) } });
+    });
+    const wrote = (seq, file) => tellState(tab, { messages: [said(seq, `Wrote \`${file}\`.`)], nextSeq: seq });
+    const askedFor = (id, file) => asked.some((one) => one.startsWith(id) && one.includes(file));
+    await choose(tab, "needle");
+    await until(tab, () => askedFor("needle", ".md"), "the files of the reply were not checked");
+    await tab.waitForTimeout(200);
+    await choose(tab, "done-4");
+    await wrote(900, "healthy.md");
+    await until(tab, () => askedFor("done-4", "healthy.md"), "one failed check stopped the checks of another session");
+    broken = "";
+    await choose(tab, "needle");
+    await tab.evaluate(() => { const now = Date.now; Date.now = () => now() + 61000; });
+    await wrote(901, "second.md");
+    await until(tab, () => askedFor("needle", "second.md"), "the checks did not start again");
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2839,7 +2868,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(), checkOnce(), checkUnsent(),
+      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(),
     ]);
     await checkLargeScreen();
     return "";
