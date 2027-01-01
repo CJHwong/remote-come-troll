@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The Peeked mark appears as soon as the agent receives a user message, with the
+  receipt time, and stays on every message the agent received.
+- The zh-TW response duration reads 出洞穴花了 N 秒, 出洞穴花了 N 分 or 出洞穴花了 N 小時.
+
 ## [0.20.1] - 2027-01-01
 
 ### Changed

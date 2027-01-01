@@ -205,6 +205,38 @@ impl Timeline {
         }
         Some(seq)
     }
+    /// Mark the oldest unreceived queued message with this text as received.
+    /// The queue entry stays until the attachment record that follows takes it.
+    pub(crate) fn received_queued(&mut self, text: &str, ts: &Value) -> Option<i64> {
+        let text = text.trim();
+        let seq = {
+            let queue = self.queued.get(text)?;
+            queue.iter().copied().find(|seq| {
+                self.messages
+                    .iter()
+                    .find(|message| message["seq"].as_i64() == Some(*seq))
+                    .is_some_and(|message| message.get("receivedAt").is_none())
+            })?
+        };
+        self.mark_received(seq, ts);
+        Some(seq)
+    }
+    pub(crate) fn mark_received(&mut self, seq: i64, ts: &Value) {
+        let Some(received) = ts.as_str().filter(|value| !value.is_empty()) else {
+            return;
+        };
+        let Some(message) = self
+            .messages
+            .iter_mut()
+            .find(|message| message["seq"].as_i64() == Some(seq))
+        else {
+            return;
+        };
+        if message.get("receivedAt").is_none() {
+            message["receivedAt"] = json!(received);
+            message["updatedAt"] = self.stamp.into();
+        }
+    }
     pub fn feed(&mut self, data: &[u8], start: u64) {
         self.feed_until(data, start, None);
     }
@@ -471,10 +503,14 @@ impl Timeline {
         }
         // An interrupted question gets no result. The next message shows it is over.
         self.question = None;
-        let msg = self.user_text(text, ts);
-        if !urls.is_empty() {
-            msg["images"] = json!(urls);
-        }
+        let seq = {
+            let msg = self.user_text(text, ts);
+            if !urls.is_empty() {
+                msg["images"] = json!(urls);
+            }
+            msg["seq"].as_i64().unwrap_or(0)
+        };
+        self.mark_received(seq, ts);
     }
     pub fn task_path(&self, id: &str) -> Option<&str> {
         self.tasks.get(id)?.1["outputPath"].as_str()
@@ -499,7 +535,10 @@ impl Timeline {
                 since > 0
                     && !reset
                     && after > 0
-                    && (m["kind"] == "tool" || m["kind"] == "shell" || m["images"].is_array())
+                    && (m["kind"] == "tool"
+                        || m["kind"] == "shell"
+                        || m["images"].is_array()
+                        || m["receivedAt"].is_string())
                     && m["seq"].as_i64().unwrap_or(0) <= after
                     && m["updatedAt"].as_i64().unwrap_or(0) >= since
             })
@@ -650,18 +689,70 @@ mod tests {
     fn every_other_message_stays_as_it_is() {
         let quoted = "See this: [rc-troll 00000007, step 1 of 4: from agent session";
         for text in ["  Hello\n\n there ", quoted, "[rc-troll 00000007] Hello"] {
-            for (agent, record) in [
-                ("claude", user(text)),
-                ("claude", enqueue(text)),
-                ("codex", codex_user(text)),
+            for (agent, record, received) in [
+                ("claude", user(text), true),
+                ("claude", enqueue(text), false),
+                ("codex", codex_user(text), true),
             ] {
                 let mut timeline = Timeline::new(find(agent).unwrap(), String::new());
                 timeline.feed(record.as_bytes(), 0);
                 let stamp = timeline.messages[0]["updatedAt"].clone();
-                let message = json!({"seq":1,"role":"user","kind":"text","text":text,"ts":"t","updatedAt":stamp});
+                let message = if received {
+                    json!({"seq":1,"role":"user","kind":"text","text":text,"ts":"t","updatedAt":stamp,"receivedAt":"t"})
+                } else {
+                    json!({"seq":1,"role":"user","kind":"text","text":text,"ts":"t","updatedAt":stamp})
+                };
                 assert_eq!(timeline.messages[0].to_string(), message.to_string());
             }
         }
+    }
+
+    #[test]
+    fn a_queued_message_is_received_when_claude_absorbs_it() {
+        let mut timeline = Timeline::new(find("claude").unwrap(), String::new());
+        timeline.feed(enqueue("hello").as_bytes(), 0);
+        assert_eq!(timeline.messages[0]["ts"].as_str(), Some("t"));
+        assert!(timeline.messages[0].get("receivedAt").is_none());
+        let first = timeline.snapshot(0, 0);
+        let after = first["nextSeq"].as_i64().unwrap();
+        let since = timeline.messages[0]["updatedAt"].as_i64().unwrap();
+        let remove = json!({"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","content":"hello","timestamp":"later"});
+        timeline.feed(format!("{remove}\n").as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 1);
+        assert_eq!(timeline.messages[0]["ts"].as_str(), Some("t"));
+        assert_eq!(timeline.messages[0]["receivedAt"].as_str(), Some("later"));
+        let next = timeline.snapshot(after, since);
+        assert!(next["messages"].as_array().unwrap().is_empty());
+        assert!(
+            next["toolUpdates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["seq"] == 1 && message["receivedAt"] == "later")
+        );
+        let attachment = json!({"type":"attachment","timestamp":"t","attachment":{"type":"queued_command","prompt":"hello"}});
+        timeline.feed(format!("{attachment}\n").as_bytes(), 0);
+        assert_eq!(timeline.messages.len(), 1);
+        assert_eq!(timeline.messages[0]["receivedAt"].as_str(), Some("later"));
+    }
+
+    #[test]
+    fn identical_absorbed_messages_are_received_in_order() {
+        let mut timeline = Timeline::new(find("claude").unwrap(), String::new());
+        let first = json!({"type":"queue-operation","operation":"enqueue","content":"same","timestamp":"one"});
+        let second = json!({"type":"queue-operation","operation":"enqueue","content":"same","timestamp":"two"});
+        timeline.feed(format!("{first}\n{second}\n").as_bytes(), 0);
+        let absorbed = |at: &str| {
+            format!(
+                "{}\n",
+                json!({"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","content":"same","timestamp":at})
+            )
+        };
+        timeline.feed(absorbed("three").as_bytes(), 0);
+        assert_eq!(timeline.messages[0]["receivedAt"].as_str(), Some("three"));
+        assert!(timeline.messages[1].get("receivedAt").is_none());
+        timeline.feed(absorbed("four").as_bytes(), 0);
+        assert_eq!(timeline.messages[1]["receivedAt"].as_str(), Some("four"));
     }
 
     #[test]
