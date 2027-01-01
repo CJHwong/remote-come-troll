@@ -5557,30 +5557,59 @@ function unauthorized(message) {
   document.body.replaceChildren(box);
 }
 
-async function authenticate() {
+function takeLaunchHash() {
   let token = "";
+  let session = "";
+  let host = "";
   try {
     const params = new URLSearchParams(location.hash.replace(/^#/, ""));
     token = params.get("token") || "";
-    launchSelection.session = params.get("session") || "";
-    launchSelection.host = params.get("host") || "";
+    session = params.get("session") || "";
+    host = params.get("host") || "";
   } catch {
     token = "";
   }
-  if (token) {
-    history.replaceState(null, "", location.pathname + location.search);
-    const response = await fetch("/api/auth", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token }),
-    });
-    if (!response.ok) {
-      const error = new Error(t("The pairing link has expired."));
-      error.status = response.status;
-      error.refused = true;
-      throw error;
-    }
+  if (token) history.replaceState(null, "", location.pathname + location.search);
+  return { token, session, host };
+}
+
+async function login(token) {
+  const response = await fetch("/api/auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  if (!response.ok) {
+    const error = new Error(t("The pairing link has expired."));
+    error.status = response.status;
+    error.refused = true;
+    throw error;
   }
+}
+
+async function followLaunchLink() {
+  // A refused or ended page has no console left to update. A reload keeps the
+  // launch link in the URL, so boot reads it.
+  if (!booted || sessionEnded) {
+    location.reload();
+    return;
+  }
+  const launch = takeLaunchHash();
+  if (!launch.token && !launch.session) return;
+  try {
+    if (launch.token) await login(launch.token);
+  } catch (error) {
+    toast(error.message || t("This page is not authorized."), "negative");
+    return;
+  }
+  if (launch.session) selectSession(launch.session, launch.host);
+}
+
+async function authenticate() {
+  const launch = takeLaunchHash();
+  launchSelection.session = launch.session;
+  launchSelection.host = launch.host;
+  if (launch.token) await login(launch.token);
   const response = await fetch("/api/session", { cache: "no-store" });
   if (!response.ok) {
     const error = new Error(
@@ -5632,4 +5661,6 @@ async function boot() {
   else schedule(0);
 }
 
+// Boot can stop before bind(), and a later launch link must still work then.
+window.addEventListener("hashchange", () => { void followLaunchLink(); });
 void boot();

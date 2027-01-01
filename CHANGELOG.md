@@ -12,6 +12,11 @@ All notable changes to this project are recorded here. The format follows
   receipt time, and stays on every message the agent received.
 - The zh-TW response duration reads 出洞穴花了 N 秒, 出洞穴花了 N 分 or 出洞穴花了 N 小時.
 
+### Fixed
+
+- A session press in the menu bar switches the open web console window to that
+  session. It also brings back a window whose session has ended.
+
 ## [0.20.1] - 2027-01-01
 
 ### Changed
