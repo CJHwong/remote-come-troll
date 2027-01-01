@@ -501,6 +501,11 @@ impl Server {
     /// The console URL for the app window, with a fresh one-time launch code.
     pub(super) fn open_url(&mut self, target: Option<(String, String)>) -> Result<String, String> {
         let status = self.status()?;
+        if status == Status::Off {
+            return Err(
+                t("The web server is stopped. Right-click the menu bar icon to start it.").into(),
+            );
+        }
         if !matches!(status, Status::Owned | Status::External) || self.probe() != Status::External {
             return Err("The web server is unavailable.".into());
         }
@@ -697,6 +702,8 @@ pub(super) enum Action {
     OpenSession {
         session: String,
         host: String,
+        /// Why the jump to a terminal failed, or empty. An error of the server joins it.
+        reason: String,
     },
 }
 
@@ -771,8 +778,14 @@ impl Control {
                         Action::Open => server
                             .open_url(None)
                             .map(|url| super::on_main(move |c| c.open_console_window(url))),
-                        Action::OpenSession { session, host } => server
+                        Action::OpenSession {
+                            session,
+                            host,
+                            reason,
+                        } => server
                             .open_url(Some((session, host)))
+                            // The reason of the jump stays above the reason of the server.
+                            .map_err(|error| format!("{reason}\n{error}").trim_start().to_owned())
                             .map(|url| super::on_main(move |c| c.open_console_window(url))),
                     };
                     if refresh && let Ok(state) = server.status() {

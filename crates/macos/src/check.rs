@@ -128,6 +128,39 @@ fn console_window() -> Option<(usize, u64, bool)> {
     .flatten()
 }
 
+/// A jump finds no tab while the web server is off. The panel must keep the reason of the
+/// jump beside the reason of the server, and a later look must not show either again.
+fn check_failed_jump() -> Result<(), String> {
+    const REASON: &str = "no tab for the check";
+    let status = || main_call(|c| c.state().status.borrow().clone()).flatten();
+    until(
+        || {
+            main_call(|c| {
+                let row = {
+                    let snapshot = c.state().snapshot.borrow();
+                    snapshot.as_ref()?.groups.first()?.rows.first()?.clone()
+                };
+                c.open();
+                c.jump_failed(row, REASON.into());
+                Some(())
+            })
+            .flatten()
+            .is_some()
+        },
+        "a session row",
+    )?;
+    let stopped =
+        crate::i18n::t("The web server is stopped. Right-click the menu bar icon to start it.");
+    until(
+        || status().is_some_and(|text| text.contains(REASON) && text.contains(stopped)),
+        "both reasons of the failed jump",
+    )?;
+    main_call(|c| c.close());
+    assert_eq!(status(), None, "the next look shows an old failure");
+    println!("Verified the message of a failed jump without a web server.");
+    Ok(())
+}
+
 /// Open the console twice and verify that WebKit loads one reused window.
 fn check_console_window() -> Result<(), String> {
     on_main(|c| c.server_action(server::Action::Open));
@@ -144,6 +177,7 @@ fn check_console_window() -> Result<(), String> {
         c.server_action(server::Action::OpenSession {
             session: "panel-check".into(),
             host: "Local".into(),
+            reason: String::new(),
         })
     });
     until(
@@ -215,6 +249,7 @@ fn check_server_ownership(options: MenuOptions) -> Result<(), String> {
     check_console_window()?;
     click_menu(Status::Owned, crate::i18n::t("Stop Server"));
     wait_server(&mut observer, Status::Off)?;
+    check_failed_jump()?;
     on_main(|c| {
         let external = c.build_menu(Status::External);
         let edit = external

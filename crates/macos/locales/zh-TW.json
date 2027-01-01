@@ -370,6 +370,7 @@
   "The server sent no launch code. {guidance}": "伺服器沒有傳送啟動碼。{guidance}",
   "The server state is unknown. Refresh to check again.": "伺服器狀態不明。重新整理以再次檢查。",
   "The web server did not answer. Its state is unknown, so it is not shown as stopped.": "網頁伺服器沒有回應。狀態不明，因此不顯示為已停止。",
+  "The web server is stopped. Right-click the menu bar icon to start it.": "網頁伺服器已停止。在選單列圖示上按右鍵即可啟動。",
   "They can ask any session and read its reply. Saves now.": "代理程式可以詢問任何工作階段並讀取回覆。立即儲存。",
   "They can ask any session. The server has not applied this yet.": "代理程式可以詢問任何工作階段。伺服器尚未套用。",
   "They can be archived after those clients exit.": "那些用戶端結束後，即可封存這些檔案。",

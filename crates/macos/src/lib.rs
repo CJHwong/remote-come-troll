@@ -266,7 +266,10 @@ impl Controller {
     }
     /// Show the web console in the app's one console window.
     fn open_console_window(&self, url: String) {
+        // A failed jump opens the console in its place, so nobody read its reason yet.
+        let unread = self.state().status.take();
         self.close();
+        self.state().status.replace(unread);
         let console = self.console();
         if let Err(error) = console.show(&url) {
             self.open();
@@ -388,6 +391,10 @@ impl Controller {
     }
     fn open(&self) {
         let state = self.state();
+        // An error can ask for a panel that is open. One more monitor would never go away.
+        if state.anchor.get().is_some() {
+            return;
+        }
         let Some(window) = state.item.button(self.mtm()).and_then(|b| b.window()) else {
             return;
         };
@@ -412,6 +419,8 @@ impl Controller {
             return;
         }
         s.panel.orderOut(None);
+        // The next look starts clean. An old failure says nothing about the present.
+        s.status.take();
         if let Some(monitor) = s.monitor.take() {
             // SAFETY: The monitor came from addGlobalMonitorForEvents and is removed once.
             unsafe {
@@ -453,12 +462,13 @@ impl Controller {
     /// A terminal jump found no target. Open the same session in the web console.
     fn jump_failed(&self, row: Row, message: String) {
         let s = self.state();
-        s.status.replace(Some(message));
+        s.status.replace(Some(message.clone()));
         s.picker.replace(None);
         self.draw();
         self.server_action(server::Action::OpenSession {
             session: row.id,
             host: row.web_host,
+            reason: message,
         });
     }
     fn config_error(&self, error: Option<String>) {
