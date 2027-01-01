@@ -6995,6 +6995,7 @@ a:active {
    that reports one window draws one full-width bar, never an empty column.
    A tap expands the row in place, so a phone never covers the list. */
 .usage {
+  container: usage / inline-size;
   padding: 6px calc(var(--gutter) - 2px);
   border-top: 1px solid var(--line);
   font-size: 13px;
@@ -7085,6 +7086,34 @@ a:active {
 /* The Chinese hour and day labels need more room than the short English units. */
 html[lang="zh-TW"] .usage-row {
   grid-template-columns: 16px minmax(0, 1fr) 84px 84px;
+}
+
+/* A narrow sidebar has no room for the name, so the icon stands alone. The name stays
+   in the row for a screen reader. */
+@container usage (max-width: 238px) {
+  .usage-row {
+    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .usage-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+
+@container usage (max-width: 266px) {
+  html[lang="zh-TW"] .usage-row {
+    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  html[lang="zh-TW"] .usage-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
 }
 
 .meter b,

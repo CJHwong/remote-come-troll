@@ -69,7 +69,9 @@ function row(machine, reading) {
   const id = key(machine.host, reading.provider);
   button.setAttribute("aria-expanded", String(selected === id));
   button.addEventListener("click", () => toggle(machine.host, reading.provider));
-  button.append(logo(reading.provider), el("span", "usage-name", NAMES[reading.provider] || reading.provider));
+  const name = NAMES[reading.provider] || reading.provider;
+  button.title = name;
+  button.append(logo(reading.provider), el("span", "usage-name", name));
   if (reading.state !== "working") {
     button.append(el("span", "usage-note", t("Not working")));
     return button;

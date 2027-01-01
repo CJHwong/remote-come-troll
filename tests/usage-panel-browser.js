@@ -50,6 +50,36 @@ async (page) => {
   await codex.click();
   await detail.waitFor({ state: "detached" });
 
+  // A narrow sidebar shows the icon alone, and a wide one the whole name. No width cuts
+  // a name or a number, and the row always keeps its name for a screen reader.
+  for (const lang of ["en", "zh-TW"]) {
+    const seen = await page.evaluate((lang) => {
+      const strip = document.querySelector("#usage");
+      const row = strip.querySelector(".usage-row");
+      const name = row.querySelector(".usage-name");
+      const before = [document.documentElement.lang, name.textContent];
+      document.documentElement.lang = lang;
+      name.textContent = "Ollama";
+      const states = new Set();
+      const faults = [];
+      for (let width = 210; width <= 340; width += 2) {
+        strip.style.width = `${width}px`;
+        const hidden = name.offsetWidth <= 1;
+        states.add(hidden ? "icon" : "name");
+        if (!hidden && name.scrollWidth > name.clientWidth) faults.push(`${width}px cuts the name`);
+        for (const meter of row.querySelectorAll(".meter")) {
+          if (meter.scrollWidth > meter.clientWidth) faults.push(`${width}px cuts a number`);
+        }
+      }
+      if (getComputedStyle(name).display === "none") faults.push("a screen reader gets no name");
+      strip.style.width = "";
+      [document.documentElement.lang, name.textContent] = before;
+      return { states: [...states].join(), faults };
+    }, lang);
+    expect(!seen.faults.length, `${lang}: ${seen.faults.join(", ")}`);
+    expect(seen.states === "icon,name", `${lang}: the strip shows ${seen.states}`);
+  }
+
   // On a phone the strip sits in the drawer, and a tap expands a row there.
   await page.setViewportSize({ width: 393, height: 659 });
   await page.waitForTimeout(200);
