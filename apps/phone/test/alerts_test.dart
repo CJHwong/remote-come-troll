@@ -9,6 +9,7 @@ SessionState session(
   String host = 'Local',
   String mark = 'one',
   String detail = '',
+  String said = '',
 }) => SessionState(
   id: id,
   host: host,
@@ -16,6 +17,7 @@ SessionState session(
   paneId: '%1',
   kind: kind,
   detail: detail,
+  said: said,
   mark: mark,
 );
 
@@ -41,6 +43,22 @@ void main() {
     expect(calls([session('a', Kind.finished, mark: 'three')]), [
       'Task a: Finished',
     ]);
+  });
+
+  test('a finish shows the reply, and a locked phone only the state', () {
+    final read = alerts.read([
+      session('a', Kind.finished, said: 'The tests pass.'),
+      session('b', Kind.failed, said: 'API Error: 529'),
+      session('c', Kind.needs, detail: 'permission prompt'),
+    ], watching: false).alerts;
+    expect(
+      [for (final alert in read) alert.text],
+      ['The tests pass.', 'Failed: API Error: 529', 'Asks for permission'],
+    );
+    expect(
+      [for (final alert in read) alert.state],
+      ['Finished', 'Failed', 'Asks for permission'],
+    );
   });
 
   test('a message from another agent that waits says so', () {

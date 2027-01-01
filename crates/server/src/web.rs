@@ -175,8 +175,18 @@ fn asked(session: &Session) -> Value {
     }
 }
 
-/// What a phone in a pocket has to know about one session. It names the state only.
-/// No message text is in here, so none can reach a lock screen.
+/// The start of the reply that calls, or nothing when the log does not hold it.
+fn said(session: &Session) -> String {
+    match &session.history {
+        Some(event) if !session.superseded(event) => {
+            crate::excerpt::plain(event.reply().unwrap_or_default())
+        }
+        _ => String::new(),
+    }
+}
+
+/// What a phone in a pocket has to know about one session. Of the conversation it holds only
+/// the start of a finished reply, and the phone keeps that from a lock screen that hides content.
 fn brief(session: &Session, now_seconds: i64) -> Value {
     let mark = asked(session);
     // A remote clock can run ahead. Its reply then calls at once instead of never.
@@ -192,6 +202,7 @@ fn brief(session: &Session, now_seconds: i64) -> Value {
     let calls = matches!(kind, "needs" | "failed" | "finished");
     json!({"id":session.session_id,"host":session.host,"title":session.title,"paneId":session.pane_id,
         "kind":kind,"detail":if kind == "needs" { session.status_detail.as_str() } else { "" },
+        "said":if matches!(kind, "finished" | "failed") { said(session) } else { String::new() },
         "mark":if calls { mark } else { Value::Null }})
 }
 impl App {
@@ -1546,7 +1557,7 @@ pub(crate) mod tests {
         assert_eq!(
             first["sessions"][0],
             json!({"id":"run","host":"Local","title":"Fix the lamp","paneId":"%1",
-                "kind":"working","detail":"","mark":null})
+                "kind":"working","detail":"","said":"","mark":null})
         );
         assert_eq!(first.as_object().unwrap().len(), 2, "{first}");
 
@@ -1555,9 +1566,14 @@ pub(crate) mod tests {
         tick.send(1).unwrap();
         assert_eq!(read().await, None);
 
-        event("Stop", 2, json!({"turn":"t"}));
+        event(
+            "Stop",
+            2,
+            json!({"turn":"t","message":"**Fixed.** See `lamp.rs`."}),
+        );
         tick.send(2).unwrap();
         let done = read().await.expect("the finished state");
+        assert_eq!(done["sessions"][0]["said"], "Fixed. See lamp.rs.");
         assert_eq!(done["sessions"][0]["kind"], "finished", "{done}");
         assert_eq!(done["sessions"][0]["mark"]["at"], start + 2);
 
