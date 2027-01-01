@@ -1096,7 +1096,9 @@ pub(crate) async fn guard(
         );
         return forbidden("Only the desktop owner can manage remote access.");
     }
-    if secure || path.starts_with("/api/connect/") {
+    // An open panel reads the status every few seconds, and that read changes nothing.
+    let is_audited = path.starts_with("/api/connect/") && path != "/api/connect/status";
+    if secure || is_audited {
         a.trust.record(
             Context {
                 role,
