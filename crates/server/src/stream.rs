@@ -122,30 +122,30 @@ struct Session {
 }
 type Sessions = HashMap<String, Session>;
 
-fn remember(line: &[u8], sessions: &mut Sessions) -> io::Result<()> {
-    let row: Value =
-        serde_json::from_slice(line).map_err(|_| invalid("source contains invalid JSON"))?;
-    if !row.is_object() {
-        return Err(invalid("source record must be an object"));
-    }
+/// A crash or a full disk can leave a damaged line. The receiver still gets its bytes, and each
+/// reader skips it. An error here would stop the stream until the day leaves the window.
+fn remember(line: &[u8], sessions: &mut Sessions) {
+    let Ok(row) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
     let (Some(id), Some(ts)) = (
         row["session"].as_str().filter(|s| !s.is_empty()),
         row["ts"].as_f64(),
     ) else {
-        return Ok(());
+        return;
     };
     let prior = sessions.get_mut(id);
     if prior.as_ref().is_some_and(|p| p.ts > ts) {
-        return Ok(());
+        return;
     }
     if row["agent_id"].as_str().is_some_and(|s| !s.is_empty()) {
         if let Some(p) = prior {
             p.ts = ts
         }
-        return Ok(());
+        return;
     }
     if prior.is_none() && row["event"] == "RunEnd" {
-        return Ok(());
+        return;
     }
     let entry = sessions.entry(id.into()).or_default();
     let pid = row["agent_pid"].as_u64().filter(|p| *p > 0).or(entry.pid);
@@ -154,7 +154,6 @@ fn remember(line: &[u8], sessions: &mut Sessions) -> io::Result<()> {
     }
     entry.ts = ts;
     entry.pid = pid;
-    Ok(())
 }
 fn normalize(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -286,7 +285,7 @@ impl Cursor {
                 if line.len() > CHUNK || line.last() != Some(&b'\n') {
                     return Err(invalid("source contains an invalid historical record"));
                 }
-                remember(&line, sessions)?;
+                remember(&line, sessions);
                 self.offset += line.len() as u64;
                 progress()?;
             }
@@ -309,7 +308,7 @@ impl Cursor {
                 self.flush(name, &chunk, &mut send)?;
                 chunk.clear();
             }
-            remember(&line, sessions)?;
+            remember(&line, sessions);
             chunk.extend_from_slice(&line);
             next += line.len() as u64;
         }
@@ -372,7 +371,7 @@ fn history(directory: &Path, host: &str, sessions: &mut Sessions) -> io::Result<
             if line.len() > CHUNK || line.last() != Some(&b'\n') {
                 break;
             }
-            remember(&line, sessions)?;
+            remember(&line, sessions);
         }
     }
     Ok(())

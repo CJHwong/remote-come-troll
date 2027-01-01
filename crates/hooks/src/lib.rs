@@ -7,7 +7,7 @@ use std::{
     ffi::CStr,
     fs::{DirBuilder, File, OpenOptions},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -124,6 +124,7 @@ fn append(root: &Path, host: &str, day: &str, record: &Value) -> io::Result<()> 
         .mode(0o700)
         .create(&hosts)?;
     let mut file = OpenOptions::new()
+        .read(true)
         .append(true)
         .create(true)
         .mode(0o600)
@@ -132,7 +133,13 @@ fn append(root: &Path, host: &str, day: &str, record: &Value) -> io::Result<()> 
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("event log is not a regular file"));
     }
-    let mut bytes = serde_json::to_vec(record)?;
+    // A crash or a full disk can cut the last line. Close it, or it takes this record with it.
+    let mut bytes = if ends_inside_a_line(&file)? {
+        vec![b'\n']
+    } else {
+        Vec::new()
+    };
+    serde_json::to_writer(&mut bytes, record)?;
     bytes.push(b'\n');
     // One O_APPEND write keeps this JSON line together beside independent hook processes.
     if file.write(&bytes)? != bytes.len() {
@@ -142,6 +149,15 @@ fn append(root: &Path, host: &str, day: &str, record: &Value) -> io::Result<()> 
         ));
     }
     Ok(())
+}
+
+fn ends_inside_a_line(file: &File) -> io::Result<bool> {
+    let size = file.metadata()?.len();
+    let mut last = [b'\n'];
+    if size > 0 {
+        file.read_exact_at(&mut last, size - 1)?;
+    }
+    Ok(last[0] != b'\n')
 }
 
 fn save(ts: i64, record: &Value) -> io::Result<()> {

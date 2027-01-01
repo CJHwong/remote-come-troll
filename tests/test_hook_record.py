@@ -117,6 +117,16 @@ class HookRecordTests(unittest.TestCase):
         day = datetime.now(ZoneInfo("Pacific/Kiritimati")).date()
         self.assertTrue(path.name.endswith(f"-{day}.jsonl"), path.name)
 
+    def test_a_line_cut_by_a_crash_does_not_take_the_next_event(self):
+        self.event()
+        [path] = self.files()
+        with path.open("ab") as log:
+            log.write(b'{"v":1,"ts"')
+        self.event(tool_name="Bash")
+        lines = self.lines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(json.loads(lines[2])["tool"], "Bash")
+
     def test_only_a_new_session_in_a_pane_reads_the_note_while_the_switch_is_on(self):
         config = self.directory / ".config/remote-come-troll/config.toml"
         config.parent.mkdir(parents=True)
