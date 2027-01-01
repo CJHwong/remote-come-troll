@@ -32,6 +32,9 @@ fi
 bash scripts/release.sh
 codesign --verify --deep --strict ".build/Remote Come Troll.app"
 codesign --verify --strict ".build/Remote Come Troll $version.dmg"
-lipo -verify_arch arm64 x86_64 ".build/Remote Come Troll.app/Contents/Helpers/rc-troll-deploy"
+# lipo on macOS 27 refuses more than one architecture in one call.
+for arch in arm64 x86_64; do
+    lipo ".build/Remote Come Troll.app/Contents/Helpers/rc-troll-deploy" -verify_arch "$arch"
+done
 mkdir -p dist
 mv ".build/Remote Come Troll $version.dmg" "dist/remote-come-troll-$version-macos-universal.dmg"
