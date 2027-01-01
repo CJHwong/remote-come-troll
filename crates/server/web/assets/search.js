@@ -218,6 +218,7 @@ export function conversationSearch(api) {
     ui.gapAfter = part.at(-1).seq < first - 1 ? part.at(-1).seq : null;
     ui.earliest = data.earliestSeq;
     ui.hasEarlier = Boolean(data.hasEarlier);
+    ui.earlierFailed = false;
   }
 
   function reveal(seq) {

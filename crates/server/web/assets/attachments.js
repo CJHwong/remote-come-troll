@@ -139,8 +139,8 @@ export function attachmentDrafts({ input, session, update, edited, error, format
   let writes = Promise.resolve();
   let reviewing = null;
 
-  function storedRecords(id) {
-    return (drafts.get(id) || [])
+  function storedRecords(list) {
+    return list
       .filter((item) => item.kind === "paste" || (item.kind === "image" && item.blob))
       .map((item) => item.kind === "paste"
         ? { kind: "paste", text: item.text }
@@ -150,7 +150,22 @@ export function attachmentDrafts({ input, session, update, edited, error, format
   function persist(id) {
     if (!id) return;
     loaded.add(id);
-    writes = writes.then(() => writeAttachments(id, storedRecords(id))).catch(() => {});
+    writes = writes.then(() => writeAttachments(id, storedRecords(drafts.get(id) || []))).catch(() => {});
+  }
+
+  /** Makes an item for the tray from its stored record. `id` is the draft that it can go back to. */
+  function revive(id, record) {
+    if (record?.kind === "paste" && typeof record.text === "string") {
+      const item = dress(id, pasteItem(record.text), pasteLabel(record.text));
+      item.tile.prepend(item.review);
+      return item;
+    }
+    if (record?.kind !== "image" || !(record.blob instanceof Blob)) return null;
+    const name = typeof record.name === "string" ? record.name : t("Attached image");
+    const item = { kind: "image", blob: record.blob, name, width: record.width || 0, height: record.height || 0 };
+    dress(id, item, name || t("image"));
+    item.tile.prepend(imageReview(item, name, item.width, item.height));
+    return item;
   }
 
   function restore(id) {
@@ -163,23 +178,9 @@ export function attachmentDrafts({ input, session, update, edited, error, format
       loading.delete(id);
       loaded.add(id);
       if (!Array.isArray(records) || !records.length) return;
-      const before = drafts.get(id) || [];
-      const restored = [];
-      for (const record of records) {
-        if (record?.kind === "paste" && typeof record.text === "string") {
-          const item = pasteItem(record.text);
-          place(id, item, pasteLabel(record.text));
-          item.tile.prepend(item.review);
-          restored.push(item);
-        } else if (record?.kind === "image" && record.blob instanceof Blob) {
-          const item = { kind: "image", blob: record.blob, name: typeof record.name === "string" ? record.name : t("Attached image"), width: record.width || 0, height: record.height || 0 };
-          place(id, item, item.name || t("image"));
-          item.tile.prepend(imageReview(item, item.name, item.width, item.height));
-          restored.push(item);
-        }
-      }
+      const restored = records.map((record) => revive(id, record)).filter(Boolean);
       if (!restored.length) return;
-      if (before.length) drafts.set(id, [...restored, ...before]);
+      drafts.set(id, [...restored, ...(drafts.get(id) || [])]);
       if (session() === id) update();
     }).catch(() => {
       loading.delete(id);
@@ -213,10 +214,12 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     if (item.url) releasePreview(item.url);
     persist(id);
   }
-  /** Moves the items out of the draft, for a message on its way. */
-  function take(id) {
+  /** Moves the items out of the draft, for a message on its way. Their copy gets the name
+      `message`, and it is there before the draft is gone. */
+  function take(id, message) {
     const list = drafts.get(id) || [];
     drafts.delete(id);
+    if (list.length) writes = writes.then(() => writeAttachments(message, storedRecords(list)));
     persist(id);
     return list;
   }
@@ -225,10 +228,18 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     drafts.set(id, [...list, ...(drafts.get(id) || [])]);
     persist(id);
   }
+  /** The items of a message that the last page sent. */
+  async function kept(id, message) {
+    await writes;
+    return (await readAttachments(message)).map((record) => revive(id, record)).filter(Boolean);
+  }
+  function forget(message) {
+    writes = writes.then(() => writeAttachments(message, []));
+  }
   function release(list) {
     for (const item of list) if (item.url) releasePreview(item.url);
   }
-  function place(id, item, label) {
+  function dress(id, item, label) {
     const tile = document.createElement("div");
     tile.className = "attachment attachment-" + item.kind;
     const remove = document.createElement("button");
@@ -238,7 +249,10 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     remove.setAttribute("aria-label", t("Remove {label}", { label }));
     remove.onclick = () => { discard(id, item); edited(); update(); input.focus(); };
     tile.append(remove);
-    Object.assign(item, { tile, remove });
+    return Object.assign(item, { tile, remove });
+  }
+  function place(id, item, label) {
+    dress(id, item, label);
     const list = drafts.get(id) || [];
     list.push(item);
     drafts.set(id, list);
@@ -448,5 +462,5 @@ export function attachmentDrafts({ input, session, update, edited, error, format
     }
     return data;
   }
-  return { render, restore, busy, take, putBack, release, body, count: () => items().length };
+  return { render, restore, busy, take, kept, forget, putBack, release, body, count: () => items().length };
 }

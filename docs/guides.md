@@ -161,7 +161,9 @@ Each row shows the agent's logo with its state on the corner. **?** in yellow me
 
 A blue dot marks an unread reply. Open the session to clear it. Press the dot to clear it and stay where you are. Focusing the message box also clears it. A permission prompt and a running task notice stay unread. The session the page opens by itself stays unread until you click it or focus the box. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel and the tmux sidebar.
 
-Your messages show their time to the left of the bubble. Every message the agent received shows Peeked above the time, and that time is when the agent received it. A pending or unreceived message shows its send time without Peeked. Each agent reply starts with the agent, start time and response duration up to its latest item. The page shows a delivery note only for sending, queued, late, unconfirmed or failed delivery.
+Your messages show their time to the left of the bubble. Every message the agent received shows Peeked above the time, and that time is when the agent received it. A pending or unreceived message shows its send time without Peeked. Each agent reply starts with the agent, start time and response duration up to its latest item. The page shows a delivery note only for sending, queued, late, unconfirmed or failed delivery. An unconfirmed or failed message stays after you close the page: **Edit** puts it back in the message box, and **Discard** removes it. The page never sends it again by itself.
+
+While an agent works, **Stop** is beside Working at the end of the chat. It presses Escape in the terminal of that session, and the agent ends its turn. A message that waits in the queue of the agent can then start the next turn. The button is hidden while the agent waits for an answer or a permission, because Escape would answer it. If a prompt opens at the same moment, the page does not press Escape and opens **Terminal**.
 
 #### Answer a question
 

@@ -125,6 +125,30 @@ async fn only_the_words_of_the_user_and_the_agent_are_searched_newest_first() {
     assert_eq!(results[1]["ts"], "2099-01-01T10:00:00Z");
 }
 
+/// A tool near the end of the window gets its state from the live timeline, like an earlier page.
+#[tokio::test]
+async fn a_jump_does_not_show_a_lost_tool_as_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let call = |id: &str| {
+        claude(
+            "assistant",
+            json!([{"type":"tool_use","id":id,"name":"Bash","input":{"command":"ls"}}]),
+        )
+    };
+    let result = claude(
+        "user",
+        json!([{"type":"tool_result","tool_use_id":"late","content":"ok"}]),
+    );
+    let mut records = vec![claude("user", text("needle")), call("late")];
+    records.extend((0..1_000).map(|index| record("claude", index)));
+    records.push(result);
+    std::fs::write(&path, lines(&records)).unwrap();
+    let (store, session) = (Store::default(), session(&path, "claude"));
+    let near = store.around(&session, 1).await.unwrap();
+    assert_eq!(near["messages"][1]["tool"]["status"], "unknown");
+}
+
 #[tokio::test]
 async fn the_result_list_is_capped_at_the_newest_and_counts_the_rest() {
     let dir = tempfile::tempdir().unwrap();

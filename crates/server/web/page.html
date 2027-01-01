@@ -181,7 +181,11 @@
             <button class="btn history-btn" id="history-btn" type="button">Load earlier messages</button>
           </div>
           <div class="chat-inner" id="chat-inner"></div>
-          <div class="working-indicator" id="working-indicator" role="status" hidden><span>Working</span></div>
+          <div class="notice" id="transcript-notice" role="status" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l7.5 13h-15zM10 8v4M10 14.5v.5"/></svg>
+            <span></span>
+          </div>
+          <div class="working-indicator" id="working-indicator" hidden><span role="status">Working</span><button class="btn" id="stop-agent" type="button" title="Press Escape in the terminal of this session" hidden>Stop</button></div>
           <button class="task-line" id="task-line" type="button" title="Open the tasks" hidden><i aria-hidden="true"></i><b></b><span></span></button>
         </div>
         <nav class="msg-rail" id="msg-rail" aria-label="Your messages" hidden></nav>
@@ -531,7 +535,7 @@
       <header class="dialog-head">
         <div>
           <h2 id="rotate-title">Rotate the address?</h2>
-          <p class="dialog-note">Every client using the old address is disconnected. Paired phones scan a new code from Pair New Device. Their saved pairing stays.</p>
+          <p class="dialog-note">Every client using the old address is disconnected. Each paired phone needs a new code from Pair New Device.</p>
         </div>
         <button class="icon-btn" type="button" data-close="rotate" aria-label="Close">
           <svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>

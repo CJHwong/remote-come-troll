@@ -17,10 +17,12 @@ pub const ACKNOWLEDGED: &str = "Acknowledged";
 /// `attention` is the covered position, `<file name>:<offset>`. The panel compares
 /// it with the position of the last ask, so a later ask still shows as unread.
 pub fn acknowledge(root: &Path, host: &str, session: &str, attention: &str) -> io::Result<()> {
-    let line = acknowledgement(session, attention, epoch_seconds())?;
-    let path = root
-        .join("hosts")
-        .join(format!("{host}-{}.jsonl", local_day()?));
+    let now = epoch_seconds();
+    let line = acknowledgement(session, attention, now)?;
+    let hosts = root.join("hosts");
+    // The hook picks the same file, so a clear never comes before the reply that it covers.
+    let day = rc_troll_hooks::log_day(&hosts, host, now)?;
+    let path = hosts.join(format!("{host}-{day}.jsonl"));
     // One write call keeps the line whole beside concurrent hook appends.
     fs::OpenOptions::new()
         .append(true)
@@ -47,23 +49,6 @@ fn epoch_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
-}
-
-/// The local date, the same day the hook gets from `date +%Y-%m-%d`.
-fn local_day() -> io::Result<String> {
-    let now = epoch_seconds() as libc::time_t;
-    // SAFETY: libc::tm is plain data, and localtime_r overwrites the zeroed value.
-    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: parts is writable storage for one tm and now is a valid time_t.
-    if unsafe { libc::localtime_r(&now, &mut parts) }.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(format!(
-        "{:04}-{:02}-{:02}",
-        parts.tm_year + 1900,
-        parts.tm_mon + 1,
-        parts.tm_mday
-    ))
 }
 
 /// One session of this machine. The shared reducer owns every rule about its state, so the
@@ -433,10 +418,8 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("rc-troll-ack-{}-{stamp}", std::process::id()));
         fs::create_dir_all(root.join("hosts")).expect("test directory");
-        let path = root.join(format!(
-            "hosts/test-{}.jsonl",
-            local_day().expect("local day")
-        ));
+        let day = rc_troll_hooks::log_day(&root, "test", epoch_seconds()).expect("local day");
+        let path = root.join(format!("hosts/test-{day}.jsonl"));
         fs::write(
             &path,
             b"{\"session\":\"s\",\"ts\":1,\"event\":\"PermissionRequest\"}\n",

@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 
 AGENTS = """
-import json, os, socket, sys, time, uuid
+import json, os, shutil, socket, sys, time, uuid
 from pathlib import Path
 agent = Path(sys.argv[0]).name
 if agent == "claude" and "--json" in sys.argv:
@@ -92,7 +92,25 @@ if agent == "claude":
     sys.exit(0)
 session = str(uuid.uuid4())
 write_event(agent, session, f"Fake {agent}")
+if agent == "pi":
+    # The server verifies the process name before it types. A line reaches the file only
+    # after its Enter.
+    home = Path(os.environ["HOME"])
+    named = home / "pi"
+    if not named.exists():
+        named.symlink_to(shutil.which("tee"))
+    os.execv(named, ["pi", "-a", str(home / "pi-lines")])
 time.sleep(300)
+"""
+
+# The real tmux, which answers late after a paste while the file `slow-paste` exists.
+SLOW_TMUX = """#!/bin/sh
+"{tmux}" "$@"
+code=$?
+case "$*" in
+*paste-buffer*) if [ -e "{root}/slow-paste" ]; then touch "{root}/pasted"; sleep 2; fi ;;
+esac
+exit $code
 """
 
 
@@ -112,6 +130,7 @@ def wait_for(what, ready, seconds=15):
     raise AssertionError(f"timed out: {what}")
 
 
+SLOW_STARTERS = ("claude-slow", "claude-slow-expired")
 APP = "io.github.cjhwong.remotecometroll"
 JOB = f"{APP}.tmux."
 
@@ -168,12 +187,24 @@ def check(binary):
         "#!/bin/sh\nprintf 'claude-expired: credential expired\\n' >&2\nexit 11\n"
     )
     failing.chmod(0o755)
+    # Both give the client time to go away before the agent starts or fails.
+    for name, then in zip(SLOW_STARTERS, ("claude", "claude-expired")):
+        script = bin_dir / name
+        script.write_text(f'#!/bin/sh\nsleep 3\nexec "$(dirname "$0")/{then}" "$@"\n')
+        script.chmod(0o755)
+    slow_tmux = bin_dir / "tmux"
+    slow_tmux.write_text(SLOW_TMUX.format(tmux=shutil.which("tmux"), root=root))
+    slow_tmux.chmod(0o755)
     has_zsh = shutil.which("zsh") is not None
     starters = [
         '[[starter]]\nname="claude-extra"\nruntime="claude"\ncommand="claude-extra"\n',
         '[[starter]]\nname="claude-expired"\nruntime="claude"\ncommand="claude-expired"\n',
         '[[starter]]\nname="claude-office"\nruntime="claude"\ncommand="claude-extra"\n'
         'hosts=["office"]\n',
+        *(
+            f'[[starter]]\nname="{name}"\nruntime="claude"\ncommand="{name}"\n'
+            for name in SLOW_STARTERS
+        ),
     ]
     if has_zsh:
         (home / ".zshrc").write_text(
@@ -399,6 +430,10 @@ def check(binary):
                 "runtime": "claude",
                 "hosts": ["office"],
             },
+            *(
+                {"name": name, "label": "", "runtime": "claude", "hosts": []}
+                for name in SLOW_STARTERS
+            ),
         ]
         if has_zsh:
             expected.append(
@@ -481,6 +516,7 @@ def check(binary):
         assert (status, answer.get("code")) == (502, "agent_start"), (status, answer)
         assert "credential expired" in answer.get("detail", ""), answer
         assert tmux_windows(env) == before_fail, tmux_windows(env)
+        check_lost_client(env, root, port, owner, pi)
         print("ok     enrolled phone lists folders and starts Pi")
         print("ok     new session starts Claude, Codex and Pi with explicit trust")
         print("ok     a configured starter runs its wrapper in the same tmux session")
@@ -494,6 +530,79 @@ def check(binary):
         log.close()
         subprocess.run(["tmux", "kill-server"], env=env, capture_output=True)
         shutil.rmtree(root)
+
+
+def check_lost_client(env, root, port, owner, pi):
+    """A phone that sleeps closes its connection. What it asked for must still end."""
+    home = Path(env["HOME"])
+    audit = home / ".local/state/rc-troll/logs/audit.log"
+
+    def leave_after(path, body, ready):
+        """Send one request and close the connection when `ready` is true."""
+        text = json.dumps(body)
+        head = (
+            f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {owner}\r\n"
+            f"Content-Type: application/json\r\nContent-Length: {len(text)}\r\n\r\n"
+        )
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            client.sendall((head + text).encode())
+            wait_for(f"the work of {path}", ready)
+
+    def recorded(*words):
+        lines = audit.read_text().splitlines()
+        return any(all(word in line for word in words) for line in lines)
+
+    slow = root / "slow-paste"
+    slow.touch()
+    target = {"expectedHost": "Local", "expectedPaneId": pi["paneId"]}
+    leave_after(
+        f"/api/sessions/{pi['id']}/messages",
+        {"text": "deploy it", "requestId": "lost", **target},
+        (root / "pasted").exists,
+    )
+    slow.unlink()
+    lines = home / "pi-lines"
+    wait_for(
+        "the Enter of a lost client",
+        lambda: lines.exists() and "deploy it\n" in lines.read_text(),
+    )
+    wait_for(
+        "the audit line of a lost message",
+        lambda: recorded("terminal.messages", pi["id"], "code=ok"),
+    )
+    print("ok     a message is submitted after its client went away")
+
+    def start(starter):
+        before = tmux_windows(env)
+        body = {
+            "host": "Local",
+            "runtime": "claude",
+            "starter": starter,
+            "cwd": str(root / "project"),
+            "trust": True,
+        }
+        leave_after("/api/sessions", body, lambda: tmux_windows(env) != before)
+        return before
+
+    before = start("claude-slow")
+    wait_for(
+        "the audit line of a lost start",
+        lambda: recorded("session.start", "starter=claude-slow "),
+        seconds=30,
+    )
+    assert len(tmux_windows(env)) == len(before) + 1, tmux_windows(env)
+    kept = subprocess.check_output(
+        ["tmux", "list-windows", "-a", "-F", "#{remain-on-exit}"], env=env, text=True
+    )
+    assert "on" not in kept.split(), f"a started window keeps its dead pane: {kept}"
+    before = start("claude-slow-expired")
+    wait_for(
+        "the end of a lost failed start",
+        lambda: tmux_windows(env) == before,
+        seconds=30,
+    )
+    print("ok     a start ends cleanly after its client went away")
 
 
 def health(port):

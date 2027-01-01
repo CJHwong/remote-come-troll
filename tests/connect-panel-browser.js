@@ -41,5 +41,24 @@ async (page) => {
   );
   const device = page.locator("#connect-body .device");
   expect((await device.count()) === 0, "a device row appeared before any phone paired");
+
+  // The pipe died and the server starts it again. Turn off must end the tries. The probe still
+  // needs the live pairing, so the answers are made up and the real pipe stays on.
+  const stopped = "Remote access stopped unexpectedly. The server is starting it again.";
+  let answer = { running: false, restarting: true, error: stopped };
+  const answered = async (route) => {
+    const real = await (await page.request.get("ORIGIN/api/connect/status")).json();
+    await route.fulfill({ json: { ...real, ...answer } });
+  };
+  await page.route("**/api/connect/status", answered);
+  await page.route("**/api/connect/stop", (route) => {
+    answer = { running: false, restarting: false, error: "" };
+    return answered(route);
+  });
+  await page.locator("#connect-body .error-box", { hasText: stopped }).waitFor({ timeout: 8000 });
+  const buttons = await page.locator("#connect-body button").allInnerTexts();
+  expect(buttons.join() === "Turn off remote access", `a restart offers ${buttons.join()}`);
+  await page.locator("#connect-body button", { hasText: "Turn off remote access" }).click();
+  await page.locator("#connect-body button", { hasText: "Turn on remote access" }).waitFor({ timeout: 8000 });
   return "Connect panel: explicit pairing, countdown, and replacement passed";
 }

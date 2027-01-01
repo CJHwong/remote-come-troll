@@ -119,5 +119,46 @@ async (page) => {
     await row(other).locator(".thread-title").click();
     await dot(other, "ready").waitFor();
   }
+  if (step === "draft") {
+    // The phone app gives back a reply that did not arrive. True lets it delete its copy.
+    const give = (id, host, text) => page.evaluate((words) => window.rcTrollDraft?.(...words), [id, host, text]);
+    const box = page.locator("#composer");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(400);
+    const opened = await selected();
+    const other = opened === "first" ? "second" : "first";
+    const text = 'A "quoted" line\nand </script> 第二行';
+    expect((await give("gone", "Local", text)) === false, "an unlisted session took the reply");
+    expect((await give(opened, "server", text)) === false, "another host took the reply");
+    expect((await give(other, "Local", text)) === true, "a listed session refused the reply");
+    expect((await box.inputValue()) === "", "the reply reached the open session");
+    await row(other).locator(".thread-title").click();
+    await page.waitForFunction((words) => document.querySelector("#composer").value === words, text);
+    expect((await give(other, "Local", text)) === true, "a repeat was refused");
+    expect((await box.inputValue()) === text, "a repeat doubled the reply");
+    await box.fill("");
+    await page.locator("#send:disabled").waitFor();
+    // Nothing else redraws the box here, so the reply itself must turn Send on.
+    const live = await page.evaluate(([id, words]) => {
+      window.rcTrollDraft(id, "Local", words);
+      return !document.querySelector("#send").disabled;
+    }, [other, "late"]);
+    expect(live, "the reply cannot be sent");
+    await box.fill("my draft");
+    expect((await give(other, "Local", "late")) === true, "a session with a draft refused the reply");
+    expect((await box.inputValue()) === "my draft\nlate", "the draft and the reply did not join");
+    // A full storage cannot keep the reply, so the phone must keep its copy.
+    const refused = await page.evaluate((id) => {
+      const real = Storage.prototype.setItem;
+      Storage.prototype.setItem = () => { throw new DOMException("Full.", "QuotaExceededError"); };
+      const answer = window.rcTrollDraft(id, "Local", "no room");
+      Storage.prototype.setItem = real;
+      return answer;
+    }, other);
+    expect(refused === false, "the page took a reply that it cannot keep");
+    expect((await box.inputValue()) === "my draft\nlate", "a refused reply changed the box");
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#composer").value === "my draft\nlate");
+  }
   return `Status clear step ${step} passed.`;
 }

@@ -424,7 +424,8 @@ impl Tailer {
         let known = self.older.get(&seq);
         let known = known.or_else(|| self.timeline.offsets.get(&seq));
         let target = known.copied().ok_or_else(moved)?;
-        let before = self.page(target, AROUND_BEFORE).await.unwrap_or_default();
+        let before = self.page(target, AROUND_BEFORE).await;
+        let before = before.map_err(unreadable)?.unwrap_or_default();
         let first = before.first().map_or(target, |(_, boundary)| *boundary);
         let messages = self.window(first, target, seq).await?;
         let earliest = messages.first().map_or(seq, |(seq, _, _)| *seq);
@@ -442,7 +443,7 @@ impl Tailer {
     }
     /// Read from `first` past `target`, with one parser so a tool call meets its result.
     async fn window(
-        &self,
+        &mut self,
         first: Boundary,
         target: Boundary,
         seq: i64,
@@ -467,6 +468,7 @@ impl Tailer {
             at += length;
         }
         let shift = seq - own.ok_or_else(moved)?;
+        self.older_ended.extend(std::mem::take(&mut parser.ended));
         let last = (seq + AROUND_AFTER as i64).min(self.timeline.next - 1);
         let mut messages = Vec::new();
         for mut message in std::mem::take(&mut parser.messages) {
@@ -481,6 +483,7 @@ impl Tailer {
             if precedes || seq < 1 || seq > last {
                 continue;
             }
+            self.settle(&mut message);
             message["seq"] = seq.into();
             messages.push((seq, boundary, message));
         }

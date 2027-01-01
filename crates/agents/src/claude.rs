@@ -377,6 +377,12 @@ fn user(timeline: &mut Timeline, rec: &Value, content: &Value, ts: &Value) {
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| join(content, &["text"]));
+    // The client wrote this, not the person. An old console still shows it as a user message.
+    if rec["isCompactSummary"] == true {
+        timeline.question = None;
+        timeline.emit("user", "compact", &raw, ts);
+        return;
+    }
     if let Some(command) = bash_input(&raw) {
         let seq = {
             let message = timeline.emit("user", "shell", &command, ts);

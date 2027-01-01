@@ -1991,6 +1991,17 @@ body::-webkit-scrollbar,
   font-weight: 550;
 }
 
+.working-indicator .btn {
+  margin-left: 8px;
+  padding: 5px 14px;
+}
+
+@media (pointer: coarse) {
+  .working-indicator .btn {
+    min-height: 44px;
+  }
+}
+
 .task-line {
   display: flex;
   align-items: center;
@@ -2653,8 +2664,42 @@ body::-webkit-scrollbar,
   transition: transform 0.15s ease;
 }
 
-.tools[open] .chev {
+.tools[open] .chev,
+.compacted[open] .chev {
   transform: rotate(90deg);
+}
+
+.compacted {
+  margin: 14px 0;
+}
+
+.compacted summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  color: var(--muted);
+  font-size: 13px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.compacted summary::-webkit-details-marker {
+  display: none;
+}
+
+.compacted summary::after {
+  flex: 1;
+  border-top: 1px solid var(--line);
+  content: "";
+}
+
+.compacted-text {
+  margin-top: 6px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  padding: 10px;
 }
 
 .tool-list {
@@ -6722,6 +6767,11 @@ a:active {
 }
 
 /* Chat history loading */
+
+#transcript-notice {
+  max-width: min(100%, 44rem);
+  margin: 18px auto 0;
+}
 
 .history-more {
   display: flex;
