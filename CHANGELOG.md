@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.20.2] - 2027-01-01
+
 ### Changed
 
 - The Peeked mark appears as soon as the agent receives a user message, with the
