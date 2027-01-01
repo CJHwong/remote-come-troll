@@ -19,6 +19,8 @@ const MESSAGE_OVERHEAD: usize = 256;
 /// Bounds the sparse page index; older pages beyond this are no longer
 /// addressable but the live window still works.
 const MAX_OFFSETS: usize = 50_000;
+/// Small enough that one chunk holds fewer messages than a page leaves free.
+const RESULT_CHUNK: usize = 16 * 1024;
 const MAX_PENDING: usize = 2_048;
 const MAX_TASKS: usize = 1_024;
 pub(crate) const MAX_QUEUED: usize = 1_024;
@@ -136,6 +138,8 @@ pub struct Timeline {
     pub skipping: bool,
     pending: HashMap<String, (i64, Value)>,
     tasks: HashMap<String, (i64, Value)>,
+    /// How each task ended, also when its start is not in this part of the transcript.
+    pub ended: HashMap<String, Value>,
     /// One queue per identical text. A mid-turn duplicate is a second
     /// occurrence, not the same message seen twice.
     pub(crate) queued: HashMap<String, VecDeque<i64>>,
@@ -168,6 +172,7 @@ impl Timeline {
             skipping: false,
             pending: Default::default(),
             tasks: Default::default(),
+            ended: Default::default(),
             queued: Default::default(),
             queued_total: 0,
             pending_bash: None,
@@ -406,6 +411,12 @@ impl Timeline {
         }
     }
     pub(crate) fn change_task(&mut self, id: &str, key: &str, value: Value) {
+        if key == "status" {
+            if self.ended.len() >= MAX_TASKS {
+                self.ended.clear();
+            }
+            self.ended.insert(id.into(), value.clone());
+        }
         if let Some((seq, tool)) = self.tasks.get_mut(id) {
             tool[key] = value;
             let (seq, tool) = (*seq, tool.clone());
@@ -511,6 +522,19 @@ impl Timeline {
             msg["seq"].as_i64().unwrap_or(0)
         };
         self.mark_received(seq, ts);
+    }
+    /// Whether the result of this tool call has not arrived.
+    pub fn waits_for(&self, id: &str) -> bool {
+        self.pending.contains_key(id)
+    }
+    /// Feed records that follow the messages, only for what they tell about these messages.
+    pub fn feed_results(&mut self, data: &[u8], start: u64) {
+        let kept = self.messages.len();
+        for (number, chunk) in data.chunks(RESULT_CHUNK).enumerate() {
+            self.feed(chunk, start + (number * RESULT_CHUNK) as u64);
+            // A full timeline drops its oldest message, so remove the new ones early.
+            self.messages.truncate(kept);
+        }
     }
     pub fn task_path(&self, id: &str) -> Option<&str> {
         self.tasks.get(id)?.1["outputPath"].as_str()
