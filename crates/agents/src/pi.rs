@@ -139,7 +139,7 @@ fn record(timeline: &mut Timeline, record: &Value, stop: i64) {
         ("message", "bashExecution") => shell(timeline, message, ts),
         ("compaction", _) => {
             let summary = str_at(record, "summary");
-            timeline.emit("user", "text", &format!("{COMPACTED}\n\n{summary}"), ts);
+            timeline.emit("user", "compact", &format!("{COMPACTED}\n\n{summary}"), ts);
         }
         _ => (),
     }
@@ -438,6 +438,7 @@ mod tests {
         assert_eq!(shown[1], ("assistant", "text", "Error: 529 busy"));
         assert_eq!(shown.len(), 3);
         assert!(shown[2].2.ends_with("summary:\n\nThey talked."));
+        assert_eq!((shown[2].0, shown[2].1), ("user", "compact"));
     }
 
     #[test]
