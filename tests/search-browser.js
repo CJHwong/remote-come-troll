@@ -62,7 +62,7 @@ async (page) => {
     await find(tab, "nowhere at all");
     await says(tab, "No message has “nowhere at all”.");
     await find(tab, "message NUMBER");
-    await says(tab, "The newest 50 of 2999 messages");
+    await says(tab, "The newest 50 of 2997 messages");
     const first = tab.locator(".chat-search-result").first();
     expect((await first.innerText()).includes("number 3000."), `${name} the newest result is not first`);
     expect((await first.locator("mark").textContent()) === "Message number", `${name} the match is not marked`);
@@ -116,6 +116,70 @@ async (page) => {
     expect(!(await tab.locator("#chat-search").isVisible()), `${name} the search stays open for another session`);
     await choose(tab, "long");
     expect((await tab.locator(".chat-gap").count()) === 1, `${name} the gap is lost after a switch`);
+    await close();
+  }
+
+  /** The summary of a compaction is closed, and a jump must open it. */
+  async function checkCompaction() {
+    const { tab, close } = await open(PHONE, true);
+    await tab.locator("#tools-toggle").click();
+    await tab.locator("#search-item").click();
+    for (const seq of [2950, 300]) {
+      await find(tab, `Summary ${seq}: the migration PLAN`);
+      await says(tab, "1 message");
+      const result = tab.locator(".chat-search-result");
+      const writer = await result.locator("strong").textContent();
+      expect(writer === "Context compacted", `the summary names "${writer}" as its writer`);
+      await result.click();
+      const divider = tab.locator(`.compacted.search-hit[data-key="compact-${seq}"]`);
+      await divider.waitFor();
+      expect(await divider.evaluate((node) => node.open), "the summary stays closed");
+      await tab.waitForTimeout(600);
+      const words = await tab.locator(`[data-key="compact-${seq}"] .compacted-text`).boundingBox();
+      const chat = await tab.locator("#chat").boundingBox();
+      expect(words.y >= chat.y && words.y < chat.y + 200, `the summary is at ${words.y}, the conversation at ${chat.y}`);
+    }
+    await close();
+  }
+
+  /** Tools and replies arrive below the gap, and the gap closes without a double or a hole. */
+  async function checkLive() {
+    const { tab, close } = await open(DESKTOP, false);
+    await choose(tab, "grows");
+    await tab.locator("#search-btn").click();
+    await find(tab, "number NEAR.");
+    await tab.locator(".chat-search-result").click();
+    const target = tab.locator('.message-text[data-seq="NEAR"]');
+    await target.waitFor();
+    await tab.waitForTimeout(900);
+    const before = await target.boundingBox();
+    const live = () => tab.evaluate(() => [...document.querySelectorAll(".message-text")].filter((node) => node.textContent.startsWith("Live")).length);
+    const failed = () => tab.locator(".tool-state.error").count();
+    const [replies, failures] = [await live(), await failed()];
+    const end = Date.now() + 20000;
+    while ((await live()) < replies + 2 || (await failed()) < failures + 2) {
+      expect(Date.now() < end, `below the gap: ${await live()} replies, ${await failed()} failed tools`);
+      await tab.waitForTimeout(100);
+    }
+    expect((await tab.locator(".chat-gap").count()) === 1, "live messages removed the gap");
+    expect(Math.abs((await target.boundingBox()).y - before.y) < 3, "live messages moved the page");
+
+    // The scroll keys belong to the reader, and the jump must not pull the page back.
+    await target.click();
+    await tab.keyboard.press("PageDown");
+    await tab.waitForTimeout(600);
+    expect((await target.boundingBox()).y < before.y - 50, "the scroll keys do not leave the message");
+
+    for (let press = 0; press < 6 && (await tab.locator("[data-gap]").count()); press += 1) {
+      const first = await tab.evaluate(() => document.querySelectorAll("#chat-inner [data-seq]").length);
+      await tab.locator("[data-gap]").evaluate((button) => button.click());
+      await tab.waitForFunction((count) => document.querySelectorAll("#chat-inner [data-seq]").length > count, first);
+    }
+    expect((await tab.locator("[data-gap]").count()) === 0, "the gap does not close");
+    const seqs = await tab.evaluate(() => [...document.querySelectorAll("#chat-inner :is(.turn.user, .message-text, .tool-row, .compacted)")]
+      .map((node) => Number(node.dataset.seq || node.dataset.key.split("-")[1])));
+    const wrong = seqs.findIndex((seq, index) => index && seq !== seqs[index - 1] + 1);
+    expect(wrong < 0, `a hole or a double at ${seqs.slice(wrong - 2, wrong + 2)}`);
     await close();
   }
 
@@ -199,6 +263,8 @@ async (page) => {
 
   await checkJump(DESKTOP, false);
   await checkJump(PHONE, true);
+  await checkCompaction();
+  await checkLive();
   await checkStates();
   await checkOffline();
   await checkChinese();

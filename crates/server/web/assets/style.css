@@ -7193,6 +7193,7 @@ html[lang="zh-TW"] .usage-detail .reset {
 }
 
 .message-text.search-hit,
+.compacted.search-hit,
 .turn.user.search-hit .bubble {
   border-radius: 12px;
   outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent);

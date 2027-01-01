@@ -125,6 +125,21 @@ async fn only_the_words_of_the_user_and_the_agent_are_searched_newest_first() {
     assert_eq!(results[1]["ts"], "2099-01-01T10:00:00Z");
 }
 
+#[tokio::test]
+async fn a_compaction_summary_is_found_and_says_what_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let mut summary = claude("user", json!("It quotes <teammate-message> and the needle"));
+    summary["isCompactSummary"] = true.into();
+    std::fs::write(&path, lines(&[summary, claude("user", text("needle"))])).unwrap();
+    let found = Store::default()
+        .search(&session(&path, "claude"), "needle", "")
+        .await
+        .unwrap();
+    let kinds = [&found["results"][0]["kind"], &found["results"][1]["kind"]];
+    assert_eq!(kinds, [&json!("text"), &json!("compact")]);
+}
+
 /// A tool near the end of the window gets its state from the live timeline, like an earlier page.
 #[tokio::test]
 async fn a_jump_does_not_show_a_lost_tool_as_running() {

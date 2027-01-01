@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -27,10 +28,18 @@ shared = console.shared
 MESSAGES = 3000
 # The number of the message with the decision, far before the newest 800.
 DECISION = 400
+# The summaries of a compaction, one far back and one in the newest messages.
+COMPACTED = (300, 2950)
+# In the session that grows, near enough to close the gap with a few presses.
+NEAR = 2100
 PASSED = "Search checks passed."
 
 
 def said(number):
+    if number in COMPACTED:
+        return (
+            f"Summary {number}: the migration plan is final. <teammate-message> stays."
+        )
     if number == DECISION:
         return "We keep the OLD table name. 我們決定保留舊的資料表。 <img src=x onerror=alert(1)>"
     return f"Message number {number}."
@@ -44,8 +53,33 @@ def transcript(name):
     for number in range(1, MESSAGES + 1):
         role = "user" if number % 2 else "assistant"
         text = {"type": "text", "text": said(number)}
-        records.append(console.json.dumps(console.message(role, text)) + "\n")
+        record = console.message(role, text)
+        if number in COMPACTED:
+            record = dict(console.message("user", text), isCompactSummary=True)
+        records.append(console.json.dumps(record) + "\n")
     return "".join(records)
+
+
+def grow(path, stop):
+    """A tool that runs and then fails, and a reply, again and again below the gap."""
+    for number in range(1000):
+        call = console.tool("Bash", f"live-{number}", {"command": "make"})
+        result = {
+            "type": "tool_result",
+            "tool_use_id": f"live-{number}",
+            "content": "no",
+            "is_error": True,
+        }
+        reply = {"type": "text", "text": f"Live {number}"}
+        for role, content in (
+            ("assistant", call),
+            ("user", result),
+            ("assistant", reply),
+        ):
+            if stop.wait(0.8):
+                return
+            with path.open("a") as stream:
+                stream.write(console.json.dumps(console.message(role, content)) + "\n")
 
 
 def drive(root, origin, token):
@@ -56,6 +90,7 @@ def drive(root, origin, token):
         ("ORIGIN", origin),
         ("TOKEN", token),
         ("DECISION", str(DECISION)),
+        ("NEAR", str(NEAR)),
     ):
         source = source.replace(name, value)
     script.write_text(source)
@@ -82,12 +117,13 @@ def check(binary, root):
         command = ["tmux", "-f", "/dev/null", *args]
         return subprocess.check_output(command, env=env, text=True).strip()
 
-    console.SESSIONS = {name: {"event": "Stop"} for name in ("long", "other")}
+    console.SESSIONS = {name: {"event": "Stop"} for name in ("long", "other", "grows")}
     console.transcript = transcript
     port = shared.free_port()
     config = root / "config.toml"
     config.write_text(f"version=1\n[server]\nport={port}\n[usage]\nproviders=[]\n")
     server = None
+    stop = threading.Event()
     try:
         host = os.uname().nodename.removesuffix(".local")
         console.start(tmux, home, events / f"{host}-2099-01-01.jsonl")
@@ -98,8 +134,11 @@ def check(binary, root):
         )
         token = shared.wait_for_token(home)
         shared.wait_for_listener(port)
+        path = home / ".claude/projects/work/grows.jsonl"
+        threading.Thread(target=grow, args=(path, stop), daemon=True).start()
         drive(root, f"http://127.0.0.1:{port}", token)
     finally:
+        stop.set()
         if server:
             server.terminate()
             server.wait(timeout=10)

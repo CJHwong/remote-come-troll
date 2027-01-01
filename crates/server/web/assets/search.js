@@ -2,6 +2,7 @@
 // above the loaded messages loads only the messages around it. A gap then stands between
 // those and the newer ones, until you fill it.
 import { t } from "./i18n.js";
+import { isComposing } from "./question.js";
 
 const MARK_MS = 2000;
 /** The jump bar lies over the top of the conversation and must not cover the message. */
@@ -147,6 +148,7 @@ export function conversationSearch(api) {
   }
 
   function writer(result) {
+    if (result.kind === "compact") return t("Context compacted");
     if (result.from) return result.from;
     return result.role === "user" ? t("You") : api.agentName(api.session()?.runtime);
   }
@@ -228,8 +230,12 @@ export function conversationSearch(api) {
     // The match can be in the folded part of a long message.
     ui.expandedUsers.add(`user-${ui.selectedId}-${seq}`);
     redraw();
-    const find = () => chat.querySelector(`.turn.user[data-seq="${seq}"], .message-text[data-seq="${seq}"]`);
+    const find = () => chat.querySelector(
+      `.turn.user[data-seq="${seq}"], .message-text[data-seq="${seq}"], .compacted[data-key="compact-${seq}"]`,
+    );
     if (!find()) return false;
+    // The page keeps an open part open when it draws the conversation again.
+    if (find().matches("details")) find().open = true;
     const align = (first) => {
       const node = find();
       if (!node || (!first && ui.userScroll)) return;
@@ -306,7 +312,7 @@ export function conversationSearch(api) {
     open();
   });
   root.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || event.isComposing) return;
+    if (event.key !== "Escape" || isComposing(event)) return;
     event.preventDefault();
     event.stopPropagation();
     close();

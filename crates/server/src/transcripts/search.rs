@@ -210,7 +210,9 @@ fn words(message: &Value) -> Option<Cow<'_, str>> {
     if message["kind"] == "tool" || text.is_empty() {
         return None;
     }
-    if message["role"] != "user" || message["from"].is_object() {
+    // A summary of a compaction can quote any of the marks that are cut below.
+    let whole = message["role"] != "user" || message["kind"] == "compact";
+    if whole || message["from"].is_object() {
         return Some(Cow::Borrowed(text));
     }
     (!text.contains("<teammate-message")).then(|| without_reminders(text))
@@ -273,6 +275,7 @@ impl Scan {
             };
             let mut shown = snippet(&text, &found);
             shown["role"] = message["role"].clone();
+            shown["kind"] = message["kind"].clone();
             shown["ts"] = message["ts"].clone();
             shown["from"] = message["from"]["title"].clone();
             self.total += 1;
