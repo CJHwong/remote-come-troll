@@ -117,6 +117,32 @@ fn pressed(event: &NSEvent) {
     });
 }
 
+/// The top edge of a screen belongs to it, and the pointer stops there over the menu bar.
+fn covers(area: NSRect, point: NSPoint) -> bool {
+    let (left, bottom) = (area.origin.x, area.origin.y);
+    (left..left + area.size.width).contains(&point.x)
+        && point.y > bottom
+        && point.y <= bottom + area.size.height
+}
+
+/// Whether a press is on the icon. Another process draws the menu bar, so a global monitor
+/// reports that press too. Each display shows the icon, but the button has one window. The
+/// icons count from the right, so that distance finds the icon on the display of the press.
+fn icon_covers(icon: NSRect, screens: &[NSRect], point: NSPoint) -> bool {
+    let corner = |at: NSPoint| {
+        let screen = screens.iter().find(|screen| covers(**screen, at))?;
+        Some(screen.max())
+    };
+    let (Some(home), Some(pressed)) = (corner(icon.mid()), corner(point)) else {
+        return covers(icon, point);
+    };
+    let moved = NSPoint::new(
+        icon.origin.x + pressed.x - home.x,
+        icon.origin.y + pressed.y - home.y,
+    );
+    covers(NSRect::new(moved, icon.size), point)
+}
+
 const WIDTH: f64 = 380.;
 fn panel_x(item: NSRect, visible: NSRect) -> f64 {
     let right = visible.origin.x + visible.size.width - 8.;
@@ -444,12 +470,24 @@ impl Controller {
             .extend(others.into_iter().chain(own));
     }
     /// A press outside the panel closes it.
-    fn press(&self, window: Option<&NSWindow>, _point: NSPoint) {
-        if window.is_some_and(|window| self.in_panel(window)) {
+    fn press(&self, window: Option<&NSWindow>, point: NSPoint) {
+        // The release of this press runs toggle:. A panel that closed now would open again.
+        if window.is_some_and(|window| self.in_panel(window)) || self.on_icon(point) {
             return;
         }
         // AppKit must not lose a monitor while the monitor runs.
         on_main(|controller| controller.close());
+    }
+    fn on_icon(&self, point: NSPoint) -> bool {
+        let button = self.state().item.button(self.mtm());
+        let Some(window) = button.and_then(|button| button.window()) else {
+            return false;
+        };
+        let screens: Vec<NSRect> = NSScreen::screens(self.mtm())
+            .iter()
+            .map(|screen| screen.frame())
+            .collect();
+        icon_covers(window.frame(), &screens, point)
     }
     /// The panel, or a window that it opened above itself.
     fn in_panel(&self, window: &NSWindow) -> bool {
@@ -814,4 +852,27 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
     });
     app.run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_press_on_the_icon_counts_on_every_display() {
+        let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        // The second display stands left of the first one and is taller.
+        let screens = [rect(0., 0., 1512., 982.), rect(-1920., 0., 1920., 1080.)];
+        let icon = rect(1077., 949., 34., 33.);
+        let hit = |x, y| icon_covers(icon, &screens, NSPoint::new(x, y));
+        assert!(hit(1090., 960.));
+        assert!(hit(1090., 982.), "the pointer rests on the top edge");
+        assert!(!hit(1076., 960.), "the icon of another app");
+        assert!(!hit(1112., 960.), "the icon of another app");
+        assert!(!hit(1090., 940.), "the panel or a window below the icon");
+        // 435 points left of the right edge, as on the first display.
+        assert!(hit(-430., 1070.));
+        assert!(!hit(-440., 1070.));
+        assert!(!hit(-430., 1040.));
+    }
 }

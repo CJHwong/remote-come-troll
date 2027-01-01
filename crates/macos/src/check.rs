@@ -190,6 +190,44 @@ fn check_console_press() -> Result<(), String> {
     Ok(())
 }
 
+/// Press and release the icon as macOS reports it: first a press in another process, which
+/// owns the menu bar, then the action of the button. A real press would move the pointer of
+/// the owner, so this check calls the two entry points itself.
+fn check_icon_press() -> Result<(), String> {
+    let icon = |c: &Controller| {
+        let button = c.state().item.button(c.mtm()).expect("status bar button");
+        let window = button.window().expect("status bar window");
+        (button, window.frame())
+    };
+    main_call(|c| c.open());
+    until(panel_open, "the panel before the icon press")?;
+    main_call(move |c| {
+        let (_, frame) = icon(c);
+        c.press(None, NSPoint::new(frame.mid().x, frame.mid().y));
+    });
+    main_call(move |c| {
+        // SAFETY: The button is live and its action takes any sender.
+        unsafe { icon(c).0.performClick(None) };
+    });
+    thread::sleep(Duration::from_millis(600));
+    assert!(
+        !panel_open(),
+        "a second press of the icon left the panel open"
+    );
+    main_call(|c| c.open());
+    until(panel_open, "the panel before a press beside the icon")?;
+    main_call(move |c| {
+        let (_, frame) = icon(c);
+        c.press(None, NSPoint::new(frame.origin.x - 4., frame.mid().y));
+    });
+    until(
+        || !panel_open(),
+        "a press beside the icon to close the panel",
+    )?;
+    println!("Verified that a second press of the icon closes the panel.");
+    Ok(())
+}
+
 /// A jump finds no tab while the web server is off. The panel must keep the reason of the
 /// jump beside the reason of the server, and a later look must not show either again.
 fn check_failed_jump() -> Result<(), String> {
@@ -312,6 +350,7 @@ fn check_server_ownership(options: MenuOptions) -> Result<(), String> {
     check_console_window()?;
     click_menu(Status::Owned, crate::i18n::t("Stop Server"));
     wait_server(&mut observer, Status::Off)?;
+    check_icon_press()?;
     check_failed_jump()?;
     on_main(|c| {
         let external = c.build_menu(Status::External);
