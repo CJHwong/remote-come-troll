@@ -565,7 +565,7 @@ textarea,
 .peek svg,
 .troll-face svg,
 .troll-figure svg,
-.game-pad svg {
+.mine svg {
   display: block;
   width: 100%;
 }
@@ -1024,9 +1024,12 @@ textarea,
   .light b::after,
   .peek svg,
   .eyes,
-  .game-pad,
-  .game-pad .press {
+  .mine * {
     animation: none !important;
+  }
+
+  .mine :is(.gap-3, .chip) {
+    opacity: 0;
   }
 
   .light b::before {
@@ -2085,28 +2088,155 @@ textarea,
   white-space: pre;
 }
 
-.game-pad {
+/* The troll digs his way out of the cave. Six swings of 0.8 seconds make one round: a
+   crack, three holes that grow, and then the wall is whole again. */
+.mine {
   flex: none;
-  width: 40px;
-  margin-right: 5px;
-  animation: pad-shake 0.5s ease-in-out infinite alternate;
+  width: 58px;
+  margin-right: 7px;
 }
 
-.game-pad .press {
-  animation: pad-press 0.5s steps(2, jump-none) infinite alternate;
+.mine .wall {
+  fill: #6b786e;
+  stroke: #101d16;
+  stroke-width: 2.6;
+  stroke-linejoin: round;
 }
 
-.game-pad .press.late {
-  animation-direction: alternate-reverse;
+.mine .wall-light {
+  fill: #a9b3a5;
 }
 
-@keyframes pad-shake {
-  from { transform: rotate(-5deg); }
-  to { transform: rotate(5deg); }
+.mine .gap path {
+  fill: #ffdd86;
+  stroke: #101d16;
+  stroke-width: 2.2;
+  stroke-linejoin: round;
 }
 
-@keyframes pad-press {
-  to { opacity: 0.25; }
+.mine .crack {
+  fill: none;
+  stroke: #101d16;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mine .floor {
+  stroke: #8d9a90;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+/* His body, also on the connecting page. */
+:is(.mine, .troll-figure) :is(.skin, .foot, .fist, .shorts, .handle, .pick) {
+  fill: #a3ba73;
+  stroke: #101d16;
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+}
+
+:is(.mine, .troll-figure) .skin { fill: #93ab68; }
+:is(.mine, .troll-figure) .shorts { fill: #8f5f38; }
+:is(.mine, .troll-figure) .stitch { fill: #c08a55; }
+.mine .handle { fill: #a8713c; }
+.mine .pick { fill: #dde3dc; }
+
+:is(.mine, .troll-figure) :is(.toes, .limb, .limb-edge, .arm, .arm-edge) {
+  fill: none;
+  stroke: #101d16;
+  stroke-linecap: round;
+  stroke-width: 1.1;
+}
+
+.mine .limb-edge { stroke-width: 9; }
+.mine .limb { stroke: #a3ba73; stroke-width: 4.8; }
+.troll-figure .arm-edge { stroke-width: 88; }
+.troll-figure .arm { stroke: #a3ba73; stroke-width: 46; }
+
+.mine .miner {
+  transform-origin: 40px 70px;
+  animation: mine-lean 0.8s infinite;
+}
+
+.mine .swing {
+  transform-origin: 48px 48px;
+  animation: mine-swing 0.8s infinite;
+}
+
+/* The far arm turns around its own shoulder and keeps its hand on the handle. */
+.mine .reach {
+  transform-origin: 34px 47px;
+  animation: mine-reach 0.8s infinite;
+}
+
+.mine .chip {
+  fill: #a9b3a5;
+  stroke: #101d16;
+  stroke-width: 1.2;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mine-chip 0.8s infinite;
+}
+
+.mine .c1 { --x: -16px; --y: -16px; }
+.mine .c2 { --x: -22px; --y: -4px; }
+.mine .c3 { --x: -10px; --y: 16px; }
+
+.mine .crack { animation: mine-crack 4.8s infinite; }
+.mine .gap-1 { animation: mine-gap-1 4.8s infinite; }
+.mine .gap-2 { animation: mine-gap-2 4.8s infinite; }
+.mine .gap-3 { animation: mine-gap-3 4.8s infinite; }
+
+@keyframes mine-swing {
+  0%, 100% { transform: rotate(-25deg); animation-timing-function: ease-out; }
+  45% { transform: rotate(-58deg); animation-timing-function: cubic-bezier(0.7, 0, 1, 0.6); }
+  65% { transform: rotate(-5deg); }
+  74% { transform: rotate(-11deg); }
+}
+
+@keyframes mine-reach {
+  0%, 100% { transform: rotate(-10.3deg) scaleX(0.97); animation-timing-function: ease-out; }
+  45% { transform: rotate(-23.6deg) scaleX(0.86); animation-timing-function: cubic-bezier(0.7, 0, 1, 0.6); }
+  65% { transform: rotate(-2.1deg); }
+  74% { transform: rotate(-4.6deg); }
+}
+
+@keyframes mine-lean {
+  0%, 100% { transform: rotate(0deg); }
+  45% { transform: rotate(-5deg); }
+  65% { transform: rotate(5deg); }
+}
+
+@keyframes mine-chip {
+  0%, 62% { opacity: 0; transform: none; }
+  66% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(120deg); }
+}
+
+@keyframes mine-crack {
+  0%, 10.7% { opacity: 0; }
+  10.8%, 94% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes mine-gap-1 {
+  0%, 27.4% { opacity: 0; }
+  27.5%, 94% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes mine-gap-2 {
+  0%, 44.1% { opacity: 0; }
+  44.2%, 94% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes mine-gap-3 {
+  0%, 60.7% { opacity: 0; }
+  60.8%, 94% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 .turn {

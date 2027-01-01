@@ -15,7 +15,7 @@ import { heldPanel, LAST_STEP } from "./held.js";
 import { sessionName } from "./session-name.js";
 import { conversationSearch, gapHtml, turnsAroundGap } from "./search.js";
 import { besideFile, fileView } from "./file-view.js";
-import { face, figure, gamePad, peek } from "./troll.js";
+import { face, figure, miner, peek } from "./troll.js";
 import { currentLanguage, initLanguage, languagePreference, setLanguagePreference, t } from "./i18n.js";
 
 initLanguage();
@@ -600,7 +600,7 @@ const chatInner = $("#chat-inner");
 const workingIndicator = $("#working-indicator");
 const taskLine = $("#task-line");
 const stopBtn = $("#stop-agent");
-workingIndicator.prepend(gamePad());
+workingIndicator.prepend(miner());
 const msgRail = $("#msg-rail");
 const transcriptNotice = $("#transcript-notice");
 const historyMore = $("#history-more");

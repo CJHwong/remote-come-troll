@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The app icon shows the troll in his cave. The game controller is gone.
+- While an agent works, the troll digs his way out of the cave with a pickaxe.
+- The plan usage in a narrow sidebar shows only the icon of each tool, so no name is cut.
+
 ## [0.21.2] - 2027-01-02
 
 ### Added
