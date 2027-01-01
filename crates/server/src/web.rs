@@ -106,6 +106,17 @@ fn live(s: &Session) -> Result<()> {
     }
     Ok(())
 }
+/// Finish `work` also when the client goes away. hyper drops the handler at that moment, and
+/// half of a tmux operation leaves a draft without its Enter or a window without its cleanup.
+pub(crate) async fn to_the_end<Output: Send + 'static>(
+    work: impl Future<Output = Output> + Send + 'static,
+) -> Output {
+    match tokio::spawn(work).await {
+        Ok(output) => output,
+        // The panic layer of the router answers it, as it does for every other handler.
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
 /// Record the delivery decision after the fact. `unconfirmed` means text may
 /// have reached the draft, so it is neither a clean allow nor a refusal.
 fn audit_terminal(a: &App, context: Context, action: &str, id: &str, result: &Result<Value>) {
@@ -361,6 +372,8 @@ async fn events(
         )
             .into_response();
     };
+    // A phone in the background shows no meter, so it must not make the reads more frequent.
+    let page = (!brief).then(|| a.usage.open_page());
     let mut stop = a.stop.clone();
     let mut ticks = a.ticks.clone();
     let host = q.get("host").cloned();
@@ -373,6 +386,7 @@ async fn events(
     let mut trust_changes = a.trust.changes();
     let stream = async_stream::stream! {
        let _permit = permit;
+       let _page = page;
        let mut previous=None;
        let mut refresh=true;
        loop{
@@ -534,7 +548,7 @@ async fn attachment_message(
             _ => return Err(invalid()),
         }
     }
-    let get = |key: &str| fields.get(key).map(String::as_str).ok_or_else(invalid);
+    let mut get = |key: &str| fields.remove(key).ok_or_else(invalid);
     let (text, host, pane) = (get("text")?, get("expectedHost")?, get("expectedPaneId")?);
     if parts.is_empty() || host.is_empty() || pane.is_empty() {
         return Err(invalid());
@@ -556,29 +570,43 @@ async fn attachment_message(
     .await
     .map_err(|_| invalid())?
     .map_err(|message| ApiError::new(400, "attachments", message))?;
-    let request = fields.get("requestId").cloned();
-    let runtime = a.runtime.borrow().clone();
-    let result = terminal::send(
-        &runtime.config,
-        &runtime.discovery,
-        Message {
-            session: &id,
-            text,
-            host: Some(host),
-            pane: Some(pane),
-            parts,
-            request: request.as_deref(),
-        },
-    )
-    .await;
-    audit_terminal(&a, context, "attachments", &id, &result);
-    result.map(Json)
+    let request = fields.remove("requestId");
+    to_the_end(async move {
+        let runtime = a.runtime.borrow().clone();
+        let result = terminal::send(
+            &runtime.config,
+            &runtime.discovery,
+            Message {
+                session: &id,
+                text: &text,
+                host: Some(&host),
+                pane: Some(&pane),
+                parts,
+                request: request.as_deref(),
+            },
+        )
+        .await;
+        audit_terminal(&a, context, "attachments", &id, &result);
+        result.map(Json)
+    })
+    .await
 }
 
 async fn session_post(
     State(a): State<Shared>,
     Path((id, action)): Path<(String, String)>,
     Extension(context): Extension<Context>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>> {
+    to_the_end(session_operation(a, id, action, context, headers, body)).await
+}
+
+async fn session_operation(
+    a: Shared,
+    id: String,
+    action: String,
+    context: Context,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>> {
@@ -777,7 +805,8 @@ async fn connect(
     }
     let mut s = a.sharing.lock().await;
     let outcome = match (method.as_str(), op.as_str()) {
-        ("GET", "status") => Ok(s.connect.status().await),
+        // No audit line: see the guard.
+        ("GET", "status") => return Ok(Json(s.connect.status().await).into_response()),
         ("GET", "qr.svg") => {
             let v = s.connect.status().await;
             match v["pairUri"].as_str().filter(|s| !s.is_empty()) {
@@ -1526,6 +1555,72 @@ pub(crate) mod tests {
         );
         tick.send(3).unwrap();
         assert_eq!(read().await, None);
+    }
+
+    /// An open Connect panel reads the status every few seconds. Those lines pushed the real
+    /// events out of the log.
+    #[tokio::test]
+    async fn the_audit_log_keeps_every_denial_and_change_but_not_a_status_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = folder.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(folder.path()).unwrap());
+        let owner = trust.owner_fragment().to_owned();
+        let phone = {
+            let mut next = trust.snapshot();
+            let token = next.grant(&"d".repeat(64));
+            trust.commit(next).unwrap();
+            token
+        };
+        let app = test_app(&config, crate::Discovery::new(config.clone()), trust);
+        let log = folder.path().join("logs/audit.log");
+        let added = async |method: &str, uri: &str, token: &str| {
+            let before = std::fs::read_to_string(&log).unwrap_or_default().len();
+            call(&app, method, uri, token, "").await;
+            std::fs::read_to_string(&log).unwrap_or_default()[before..].to_owned()
+        };
+        let status = "/api/connect/status";
+        assert_eq!(added("GET", status, &owner).await, "");
+        for (method, uri, token, decision) in [
+            ("GET", status, &phone, "deny"),
+            ("GET", status, &"f".repeat(64), "deny"),
+            ("GET", "/api/connect/qr.svg", &owner, "deny"),
+            ("POST", status, &owner, "deny"),
+            ("POST", "/api/connect/start", &owner, "deny"),
+            ("POST", "/api/connect/stop", &owner, "allow"),
+        ] {
+            let lines = added(method, uri, token).await;
+            let wanted = format!("\"decision\":\"{decision}\"");
+            assert!(lines.contains(&wanted), "{method} {uri}: {lines}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_page_with_meters_counts_as_a_watcher_of_plan_usage() {
+        use tower::util::ServiceExt;
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.agents.state_dir = folder.path().into();
+        let trust = Arc::new(crate::auth::Trust::open(folder.path()).unwrap());
+        let owner = trust.owner_fragment().to_owned();
+        let app = test_app(&config, crate::Discovery::new(config.clone()), trust);
+        let open = async |uri: &str| {
+            let request = axum::http::Request::builder()
+                .uri(uri)
+                .header("host", "127.0.0.1:8788")
+                .header("authorization", format!("Bearer {owner}"))
+                .body(Body::empty())
+                .unwrap();
+            router(app.clone()).oneshot(request).await.unwrap()
+        };
+        let phone = open("/api/events?brief=1").await;
+        assert_eq!(phone.status(), StatusCode::OK);
+        assert!(!app.usage.is_watched(), "a background phone counts");
+        let page = open("/api/events").await;
+        assert!(app.usage.is_watched());
+        drop(page);
+        assert!(!app.usage.is_watched(), "a closed page still counts");
+        drop(phone);
     }
 
     #[test]

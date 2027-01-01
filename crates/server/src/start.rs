@@ -8,7 +8,7 @@ use crate::{
     error::ApiError,
     tmux_job,
     transport::{Host, quote},
-    web::App,
+    web::{App, to_the_end},
 };
 use axum::{
     Extension, Json,
@@ -818,7 +818,9 @@ pub async fn start(
     Extension(context): Extension<Context>,
     body: Bytes,
 ) -> Response {
-    match run(&app, context, &body).await {
+    // A lost client must not stop the start between the window and its cleanup.
+    let work = to_the_end(async move { run(&app, context, &body).await });
+    match work.await {
         Ok(value) => Json(value).into_response(),
         Err(error) => error.into_response(),
     }

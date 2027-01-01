@@ -4,7 +4,7 @@
 //! about ten seconds.
 use crate::{
     transport::{Host, local_path},
-    web::{Runtime, STREAMS},
+    web::Runtime,
 };
 use rc_troll_config::Config;
 use rc_troll_usage::{Probe, Reading};
@@ -13,11 +13,11 @@ use std::{
     collections::{BTreeMap, HashSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Notify, Semaphore, watch};
+use tokio::sync::{Notify, watch};
 
 /// The host name the session rows use for this machine.
 pub const LOCAL: &str = "Local";
@@ -34,7 +34,7 @@ const REMOTE_SECONDS: u64 = 90;
 pub struct Activity {
     /// A session on this machine is working.
     pub working: bool,
-    /// A page has a live connection to the server.
+    /// A page that shows the meters has a live connection to the server.
     pub watched: bool,
 }
 
@@ -115,6 +115,16 @@ pub struct Usage {
     /// Set by the first plan. An app that starts with nothing tracked must
     /// still clear the numbers an earlier run left for the widget.
     planned: AtomicBool,
+    /// The live pages that show the meters.
+    pages: AtomicUsize,
+}
+
+/// One live page. Its drop ends the watch, also when the connection just goes away.
+pub(crate) struct Page(Arc<Usage>);
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.0.pages.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Default for Usage {
@@ -124,6 +134,7 @@ impl Default for Usage {
             wake: Notify::new(),
             changed: watch::Sender::new(0),
             planned: AtomicBool::new(false),
+            pages: AtomicUsize::new(0),
         }
     }
 }
@@ -131,6 +142,15 @@ impl Default for Usage {
 impl Usage {
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
+    }
+
+    pub(crate) fn open_page(self: &Arc<Self>) -> Page {
+        self.pages.fetch_add(1, Ordering::Relaxed);
+        Page(self.clone())
+    }
+
+    pub(crate) fn is_watched(&self) -> bool {
+        self.pages.load(Ordering::Relaxed) > 0
     }
 
     fn announce(&self) {
@@ -237,8 +257,6 @@ fn hosts(config: &Config) -> Vec<String> {
 pub struct Reader {
     pub runtime: watch::Receiver<Arc<Runtime>>,
     pub usage: Arc<Usage>,
-    /// The live page connections. Any taken permit means a page is watching.
-    pub streams: Arc<Semaphore>,
     /// The loop ends when this turns true or its sender goes away.
     pub stop: watch::Receiver<bool>,
 }
@@ -268,7 +286,7 @@ async fn schedule(reader: &Reader) {
         .filter(|row| row.dot() == "working")
         .map(|row| row.host.clone())
         .collect();
-    let watched = reader.streams.available_permits() < STREAMS;
+    let watched = reader.usage.is_watched();
     for host in reader
         .usage
         .plan(&hosts(config), &working, watched, SystemTime::now())
