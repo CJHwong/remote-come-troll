@@ -21,7 +21,6 @@ class BrowserPage extends StatefulWidget {
     super.key,
     required this.port,
     required this.restart,
-    required this.pairingUri,
     required this.token,
     this.saved = const [],
     this.refusal,
@@ -33,7 +32,6 @@ class BrowserPage extends StatefulWidget {
   /// The session of a tapped notification. The page opens it and clears this.
   final ValueNotifier<OpenTarget?>? opened;
   final Future<void> Function() restart;
-  final String pairingUri;
 
   /// The stored device token for this computer. It is read on each use, so a
   /// token replaced by a new pairing is the one the page gets. Null before a
@@ -257,7 +255,6 @@ class _BrowserPageState extends State<BrowserPage> {
   void _showConnection() => showConnectionSheet(
     context,
     saved: widget.saved,
-    pairingUri: widget.pairingUri,
     onAction: (action) => Navigator.of(context).pop(action),
   );
 

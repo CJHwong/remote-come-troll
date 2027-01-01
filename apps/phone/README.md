@@ -22,7 +22,7 @@ Use the debug build in an emulator only. On a real phone, install the [release b
 1. Start the desktop web server, open **Connect**, and turn on remote access. Choose **Pair New Device**. The QR code holds a reachability ticket and a single-use code. The code expires after ten minutes, and the panel shows the time left.
 2. Scan the private QR code in the Android app. Keep the code out of logs and screenshots. The phone exchanges the code for a device token and stores it in secure storage.
 3. Confirm the phone and web console show the same tmux sessions. Standalone terminal tabs stay in the Mac menu. Background and reopen the app, change networks and verify the saved token reconnects. A disconnected SSH machine should leave local sessions usable.
-4. To revoke one device, press **Revoke** on its row in **Connect**. Press **Revoke all devices** to clear the list. A revoked device loses its session immediately and must scan a fresh code to return. **Rotate address** replaces the host identity and ticket; enrolled devices need the new QR ticket, but keep their saved token.
+4. To revoke one device, press **Revoke** on its row in **Connect**. Press **Revoke all devices** to clear the list. A revoked device loses its session immediately and must scan a fresh code to return. **Rotate address** replaces the host identity and ticket. Each phone then needs a new code from **Pair New Device**. After the scan, the app offers to replace the old entry of that computer.
 
 ## Notifications
 

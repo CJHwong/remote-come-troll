@@ -282,6 +282,51 @@ void main() {
     expect(find.text('console switch Office-Mac (bbbbbbbb)'), findsOneWidget);
   });
 
+  /// Scan computer B, which reports the same name as the saved computer A. Rotate
+  /// address does this: the same Mac, with a new endpoint id.
+  Future<Harness> rotated(WidgetTester tester, MemoryStore memory) async {
+    await savedA(memory);
+    final harness = Harness(memory);
+    harness.hosts['token-a'] = 'Office-Mac.local';
+    await harness.start(tester);
+    harness.transport.issues['b'] = 'token-b';
+    harness.hosts['token-b'] = 'Office-Mac.local';
+    harness.nextScan = link('b', code: 'c' * 32);
+    await tester.tap(find.text('console scan'));
+    // The spinner behind the question never settles.
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('Replace the old entry?'), findsOneWidget);
+    expect(find.textContaining('Office-Mac (aaaaaaaa)'), findsOneWidget);
+    return harness;
+  }
+
+  testWidgets('a rotated computer can replace its old entry', (tester) async {
+    final harness = await rotated(tester, MemoryStore());
+    await tester.tap(find.text('Replace'));
+    await tester.pumpAndSettle();
+    expect(find.text('console open'), findsOneWidget);
+    final saved = await harness.saved();
+    expect(saved.entries.keys, [endpointFor('b')]);
+    expect(saved.active, endpointFor('b'));
+    expect(harness.console!.saved, isEmpty);
+  });
+
+  testWidgets('two computers with one name can both stay', (tester) async {
+    final harness = await rotated(tester, MemoryStore());
+    await tester.tap(find.text('Keep both'));
+    await tester.pumpAndSettle();
+    expect(find.text('console open'), findsOneWidget);
+    expect((await harness.saved()).entries.length, 2);
+
+    // Only a new pairing asks. Opening a saved computer does not.
+    await tester.tap(find.text('console switch Office-Mac (aaaaaaaa)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Replace the old entry?'), findsNothing);
+    expect(find.text('console open'), findsOneWidget);
+  });
+
   testWidgets('an older install opens its migrated pairing', (tester) async {
     final memory = MemoryStore({
       ConnectionStore.legacyPairingKey:

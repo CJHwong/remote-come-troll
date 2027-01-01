@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'console_state.dart';
 import 'l10n.dart';
@@ -18,7 +17,6 @@ class SavedTarget {
 void showConnectionSheet(
   BuildContext page, {
   required List<SavedTarget> saved,
-  required String pairingUri,
   required void Function(String action) onAction,
 }) {
   showModalBottomSheet<void>(
@@ -120,17 +118,6 @@ void showConnectionSheet(
                   label: L10n.t('Switch to {label}', {'label': target.label}),
                   onTap: () => closeAnd('switch:${target.endpoint}'),
                 ),
-              row(
-                label: L10n.t('Copy pairing link'),
-                onTap: () async {
-                  await Clipboard.setData(ClipboardData(text: pairingUri));
-                  if (!page.mounted) return;
-                  Navigator.of(sheet).pop();
-                  ScaffoldMessenger.of(page).showSnackBar(
-                    SnackBar(content: Text(L10n.t('Pairing link copied.'))),
-                  );
-                },
-              ),
               row(
                 label: L10n.t('Remove this computer'),
                 color: Theme.of(page).colorScheme.error,

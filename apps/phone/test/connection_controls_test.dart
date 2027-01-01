@@ -30,7 +30,6 @@ void main() {
             onPressed: () => showConnectionSheet(
               page,
               saved: _saved,
-              pairingUri: '',
               onAction: (action) => chosen = action,
             ),
             child: const Text('open'),
