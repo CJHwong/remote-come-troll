@@ -142,6 +142,32 @@ async (page) => {
     await close();
   }
 
+  /** An old message with the same words is no proof that a new one arrived. */
+  async function checkOutbox() {
+    const words = "Message number 401.";
+    const { tab, close } = await open(DESKTOP, false, (one) => one.addInitScript((text) => {
+      const copy = { requestId: "sent-1", text, shown: text, after: 0, state: "unsure", reason: "", ts: "2099-01-01T11:00:00Z", parts: 0 };
+      if (!sessionStorage.seeded) localStorage.setItem(`rct.unsent.${encodeURIComponent("Local\nlong")}/sent-1`, JSON.stringify(copy));
+      sessionStorage.seeded = "1";
+    }, words));
+    const waiting = tab.locator(".turn.user.pending");
+    await waiting.waitFor();
+    await tab.locator("#search-btn").click();
+    await find(tab, "table name");
+    await tab.locator(".chat-search-result").click();
+    await tab.locator('.turn.user[data-seq="401"]').waitFor();
+    await tab.locator("[data-gap]").evaluate((button) => button.click());
+    await tab.locator('.turn.user[data-seq="461"]').waitFor();
+    // A switch and a return settle the messages again.
+    await choose(tab, "other");
+    await choose(tab, "long");
+    await tab.locator("[data-gap]").waitFor({ state: "attached" });
+    await tab.waitForTimeout(1500);
+    expect((await waiting.count()) === 1, "a jump confirmed a message that never arrived");
+    expect(await tab.evaluate(() => Object.keys(localStorage).some((key) => key.startsWith("rct.unsent."))), "a jump removed the copy of an unconfirmed message");
+    await close();
+  }
+
   /** Tools and replies arrive below the gap, and the gap closes without a double or a hole. */
   async function checkLive() {
     const { tab, close } = await open(DESKTOP, false);
@@ -264,6 +290,7 @@ async (page) => {
   await checkJump(DESKTOP, false);
   await checkJump(PHONE, true);
   await checkCompaction();
+  await checkOutbox();
   await checkLive();
   await checkStates();
   await checkOffline();
