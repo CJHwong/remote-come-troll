@@ -565,6 +565,7 @@ const chatEl = $("#chat");
 const chatInner = $("#chat-inner");
 const workingIndicator = $("#working-indicator");
 const taskLine = $("#task-line");
+const stopBtn = $("#stop-agent");
 workingIndicator.prepend(gamePad());
 const msgRail = $("#msg-rail");
 const historyMore = $("#history-more");
@@ -1962,6 +1963,75 @@ function renderTaskLine(session) {
   taskLine.querySelector("span").textContent = started ? t(" for {time}", { time: started }) : "";
 }
 
+/** Escape stops the turn in Claude Code, Codex and Pi. In a prompt it would answer, and in an
+    idle agent a second one opens the older messages, so Stop needs a turn that runs. */
+function stoppable() {
+  const row = state.sessions.find(sameSelection);
+  const works = row && ui.confirmed && dotState(row) === "working" && !needsTerminalInput(row);
+  return works && row.paneId && agentKind(row.runtime) && !hostOffline(row) ? row : null;
+}
+
+/** The agent needs a moment to stop. Until then a second Escape could reach it while idle. */
+const STOPS_IN = 6000;
+const stopping = { key: "", timer: 0 };
+
+function renderStop() {
+  const row = stoppable();
+  if (!row && stopping.key === selectionKey()) stopping.key = "";
+  const waits = stopping.key === selectionKey();
+  stopBtn.hidden = !row;
+  stopBtn.disabled = waits || terminalOffline;
+  const label = waits ? t("Stopping") : t("Stop");
+  if (stopBtn.textContent !== label) stopBtn.textContent = label;
+}
+
+async function stopAgent() {
+  const row = stoppable();
+  if (!row || stopBtn.disabled) return;
+  const key = selectionKey();
+  const free = () => {
+    if (stopping.key === key) stopping.key = "";
+    renderStop();
+  };
+  clearTimeout(stopping.timer);
+  stopping.key = key;
+  renderStop();
+  try {
+    if (await pressStop(row)) stopping.timer = setTimeout(free, STOPS_IN);
+    else free();
+  } catch (error) {
+    free();
+    const lost = !error.message || error instanceof TypeError || error instanceof DOMException;
+    toast(lost ? t("The stop may not have arrived. Check the terminal.") : error.message, "negative");
+  }
+}
+
+/** True when the terminal of this session got the key. */
+async function pressStop(row) {
+  // The news of a prompt can be late, so look at the terminal before the key.
+  const prompt = await promptIn(row);
+  const now = stoppable();
+  const same = now && ["id", "host", "runtime", "paneId"].every((name) => now[name] === row[name]);
+  if (!same) return false;
+  if (prompt) {
+    toast(t("The agent waits for an answer now, so nothing was stopped."), "negative");
+    openScreen();
+    return false;
+  }
+  const { response, reply } = await sessionRequest(row, "keys", { key: "Escape" }, 15000);
+  if (!response.ok || reply?.ok !== true) throw new Error(reply?.error);
+  return true;
+}
+
+/** The words of an open prompt in the terminal of a session, or nothing. */
+async function promptIn(session) {
+  const query = new URLSearchParams({ host: session.host, expectedPaneId: session.paneId });
+  const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}/screen?${query}`, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+  const screen = await response.json();
+  if (!response.ok) throw new Error(screen.error);
+  return screen.prompt;
+}
+
 function renderHeader() {
   const selected = state.selected;
   const listed = ui.selectedId
@@ -2201,6 +2271,7 @@ function renderComposer() {
       : t("Enter to send. Shift+Enter for a new line.");
   }
   renderHeld();
+  renderStop();
 }
 
 function captureEarlierAnchor() {
@@ -5507,6 +5578,7 @@ function bind() {
   $("#files-btn").addEventListener("click", openFiles);
   tasksBtn.addEventListener("click", openTasks);
   taskLine.addEventListener("click", openTasks);
+  stopBtn.addEventListener("click", () => void stopAgent());
   fileMaxBtn.addEventListener("click", toggleFileMax);
   fileCopyPath.addEventListener("click", async () => {
     const path = loadedFilePath || panelRoute?.path || "";

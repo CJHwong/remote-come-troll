@@ -565,6 +565,7 @@ test result: ok. 25 passed; 0 failed</pre>
                 </div>
               </div>
             </article>
+            <div class="working-indicator"><span>Working</span><button class="btn" type="button">Stop</button></div>
           </div>
           <div style="margin-top:22px">
             <div class="composer design-composer">
@@ -578,7 +579,7 @@ test result: ok. 25 passed; 0 failed</pre>
         <div class="design-card">
           <h3>Notes</h3>
           <div class="notice"><svg viewBox="0 0 20 20"><path d="M10 3l7.5 13h-15zM10 8v4M10 14.5v.5"/></svg><span>The session is offline. Live actions are disabled.</span></div>
-          <p style="margin:0;color:var(--muted);font-size:15px;line-height:1.55">A user message is a rounded bubble in <code>--user-bg</code> with its time in <code>.user-meta</code>. Every message the agent received shows <code>.read</code> above the time, and that time is when the agent received it. A pending or unreceived message shows its send time without <code>.read</code>, and a delivery note only for Sending, Queued, late delivery, uncertainty or failure. An uncertain or failed message also has <strong>Edit</strong> and <strong>Discard</strong>. A reply starts with <code>.response-meta</code> naming the agent, start time and response duration to its latest item, then plain prose with a tool disclosure above it. Code blocks show their language and a Copy button. A warning uses the <code>.notice</code> strip and <code>--warn</code>.</p>
+          <p style="margin:0;color:var(--muted);font-size:15px;line-height:1.55">A user message is a rounded bubble in <code>--user-bg</code> with its time in <code>.user-meta</code>. Every message the agent received shows <code>.read</code> above the time, and that time is when the agent received it. A pending or unreceived message shows its send time without <code>.read</code>, and a delivery note only for Sending, Queued, late delivery, uncertainty or failure. An uncertain or failed message also has <strong>Edit</strong> and <strong>Discard</strong>. A reply starts with <code>.response-meta</code> naming the agent, start time and response duration to its latest item, then plain prose with a tool disclosure above it. Code blocks show their language and a Copy button. While the agent works, <code>.working-indicator</code> ends the chat with a <strong>Stop</strong> button. The button is hidden while the agent waits for an answer or a permission. A warning uses the <code>.notice</code> strip and <code>--warn</code>.</p>
           <h3 style="margin-top:18px">Last message jumper</h3>
           <div style="position:relative;height:var(--bar-two);overflow:hidden;border-radius:10px">
             <button class="jump-user" type="button">

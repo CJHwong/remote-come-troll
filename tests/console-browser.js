@@ -2924,6 +2924,47 @@ async (page) => {
     await close();
   }
 
+  // Stop presses Escape in the pane of the open session, and never while a prompt is open.
+  async function checkStop() {
+    for (const [viewport, touch] of [[DESKTOP, false], [PHONE, true]]) {
+      const { tab, close } = await open(viewport, touch);
+      const server = await withAgents(tab);
+      const pressed = [];
+      let screen = { text: "working", prompt: "" };
+      await tab.route("**/sessions/*/screen?*", (route) => route.fulfill({ json: screen }));
+      await tab.route("**/sessions/*/keys", (route) => {
+        pressed.push([route.request().url().split("/sessions/")[1], route.request().postDataJSON()]);
+        return route.fulfill({ json: { ok: true } });
+      });
+      const stop = tab.locator("#stop-agent");
+      await choose(tab, "done-1");
+      expect(!(await stop.isVisible()), "an idle session shows Stop");
+      await choose(tab, "busy");
+      await stop.waitFor();
+      const size = await stop.boundingBox();
+      expect(size.x >= 0 && size.x + size.width <= viewport.width && (!touch || size.height >= 44), `Stop is ${JSON.stringify(size)}`);
+      await server.tell("busy", { needsInput: true });
+      await stop.waitFor({ state: "hidden" });
+      await server.tell("busy", { needsInput: false });
+      await stop.click();
+      await until(tab, () => pressed.length === 1, "Stop pressed nothing");
+      const [path, body] = pressed[0];
+      const pane = await tab.evaluate(() => window.lastState.sessions.find((one) => one.id === "busy").paneId);
+      expect(path === "busy/keys" && body.key === "Escape" && body.expectedHost === "Local" && body.expectedPaneId === pane, `Stop sent ${path} ${JSON.stringify(body)}`);
+      expect(await stop.isDisabled(), "a second press can follow at once");
+      await server.tell("busy", { status: "idle", dotState: "interrupted" });
+      await stop.waitFor({ state: "hidden" });
+      await server.tell("busy", { status: "busy", dotState: "working" });
+      await until(tab, () => stop.isEnabled(), "Stop stays off for the next turn");
+      // A prompt can open before the page hears of it. Escape would answer it.
+      screen = { text: "Do you want to proceed?", prompt: "Do you want to proceed?" };
+      await stop.click();
+      await tab.locator("#screen-dialog").waitFor();
+      expect(pressed.length === 1, "Stop answered a prompt");
+      await close();
+    }
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2943,7 +2984,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(), checkScrollKeys(), checkListKeeps(),
+      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkToolUpdate(), checkScrollKeys(), checkListKeeps(), checkStop(),
     ]);
     await checkLargeScreen();
     return "";

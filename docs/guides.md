@@ -163,6 +163,8 @@ A blue dot marks an unread reply. Open the session to clear it. Press the dot to
 
 Your messages show their time to the left of the bubble. Every message the agent received shows Peeked above the time, and that time is when the agent received it. A pending or unreceived message shows its send time without Peeked. Each agent reply starts with the agent, start time and response duration up to its latest item. The page shows a delivery note only for sending, queued, late, unconfirmed or failed delivery. An unconfirmed or failed message stays after you close the page: **Edit** puts it back in the message box, and **Discard** removes it. The page never sends it again by itself.
 
+While an agent works, **Stop** is beside Working at the end of the chat. It presses Escape in the terminal of that session, and the agent ends its turn. A message that waits in the queue of the agent can then start the next turn. The button is hidden while the agent waits for an answer or a permission, because Escape would answer it. If a prompt opens at the same moment, the page does not press Escape and opens **Terminal**.
+
 #### Answer a question
 
 The panel shows the question that Claude Code or Codex asks, with its choices. Pick one, or type your own answer in **Something else**. With several questions, the panel shows them one at a time and lists every answer before **Send answers**. Nothing is sent before that. Your picks stay with the session while you look at another one.
