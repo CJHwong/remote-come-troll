@@ -8,6 +8,7 @@ GitHub. No case gets as far as a real build or a real tap.
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -210,6 +211,24 @@ class Ship(unittest.TestCase):
         self.assertNotIn("release create", self.calls())
         self.assertNotIn("== Build", result.stdout)
         self.assertNotIn("== Tag", result.stdout)
+
+    @unittest.skipUnless(sys.platform == "darwin", "lipo is a macOS tool")
+    def test_only_a_program_for_both_processors_is_universal(self):
+        source = self.fake / "main.c"
+        source.write_text("int main(void) { return 0; }\n")
+        lines = (SOURCE / "scripts/ship.sh").read_text().splitlines()
+        check = next(line for line in lines if line.startswith("is_universal()"))
+
+        def universal(*processors):
+            program = self.fake / "-".join(processors)
+            flags = [flag for name in processors for flag in ("-arch", name)]
+            subprocess.run(["cc", *flags, source, "-o", program], check=True)
+            command = ["bash", "-c", f'{check}\nis_universal "$1"', "check", program]
+            return subprocess.run(command, capture_output=True).returncode == 0
+
+        self.assertTrue(universal("arm64", "x86_64"))
+        self.assertFalse(universal("arm64"))
+        self.assertFalse(universal("x86_64"))
 
 
 if __name__ == "__main__":

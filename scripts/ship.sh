@@ -109,6 +109,9 @@ tag_release() {
     git push origin "v$VERSION"
 }
 
+# lipo on macOS 27 refuses more than one architecture in one call.
+is_universal() { lipo "$1" -verify_arch arm64 && lipo "$1" -verify_arch x86_64; }
+
 build() {
     local identity out name binary
     identity=$(signing_identity)
@@ -123,7 +126,7 @@ build() {
         stop "the app does not carry $VERSION."
     for binary in MacOS/rc-troll MacOS/rc-troll-pipe Helpers/rc-troll-deploy \
         PlugIns/RcTrollUsage.appex/Contents/MacOS/RcTrollUsage Frameworks/libRcTrollWidgets.dylib; do
-        lipo "$APP/Contents/$binary" -verify_arch arm64 x86_64 || stop "$binary is missing or not universal."
+        is_universal "$APP/Contents/$binary" || stop "$binary is missing or not universal."
     done
     codesign --verify --deep --strict "$APP"
 
