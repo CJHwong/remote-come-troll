@@ -1818,7 +1818,19 @@ textarea,
   display: none;
 }
 
-/* A desktop has room for the names of the tools. */
+@media (min-width: 600px) {
+  .topbar {
+    container-type: inline-size;
+  }
+}
+
+/* Each tool shows its icon. The names join when the title keeps enough room. */
+@container (min-width: 700px) {
+  .head-actions .tool-label {
+    display: inline;
+  }
+}
+
 @media (min-width: 600px) and (pointer: fine) {
   .head-actions > .icon-btn:not(#tools-toggle) {
     display: inline-flex;
@@ -1835,13 +1847,6 @@ textarea,
     margin-right: -11px;
   }
 
-  .head-actions > .icon-btn:not(#tools-toggle) svg {
-    display: none;
-  }
-
-  .head-actions .tool-label {
-    display: inline;
-  }
 }
 
 .head-actions .icon-badge {
@@ -4685,12 +4690,7 @@ a:active {
     transition-delay: 0s, 0.24s;
   }
 
-  /* There is room for the three tools, so they need no menu. The names give way to
-     icons when the list leaves too little room for the title. */
-  .topbar {
-    container-type: inline-size;
-  }
-
+  /* There is room for the tools, so they need no menu. */
   .app .head-actions {
     margin-right: -14px;
   }
@@ -4712,17 +4712,9 @@ a:active {
     display: none;
   }
 
-  @container (min-width: 420px) {
+  @container (min-width: 700px) {
     .app .head-actions {
       margin-right: -11px;
-    }
-
-    .head-actions .tool-label {
-      display: inline;
-    }
-
-    .head-actions > .icon-btn svg {
-      display: none;
     }
   }
 }
@@ -7362,15 +7354,4 @@ html[lang="zh-TW"] .usage-detail .reset {
 
 .chat-gap .btn {
   margin-top: -18px;
-}
-
-/* The one tool without a name, because the title needs the room. */
-.app .head-actions > #search-btn {
-  min-width: 44px;
-  justify-content: center;
-  padding-inline: 0;
-}
-
-.app .head-actions > #search-btn svg {
-  display: block;
 }
