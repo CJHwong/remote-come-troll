@@ -1,4 +1,5 @@
 mod log;
+mod upkeep;
 
 use crate::{
     auth::{Ledger, Trust, comparable_key, same, valid_key},
@@ -19,13 +20,15 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     process::{Child, Command},
     sync::{mpsc, watch},
     time::timeout,
 };
+use upkeep::Upkeep;
+pub(crate) use upkeep::keep_running;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
 const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
@@ -54,6 +57,7 @@ pub struct Connect {
     /// True after a key change whose allowlist or trust save failed. The files may then
     /// lag memory, so the next reload writes them again, even with the same settings.
     unsynced: bool,
+    upkeep: Upkeep,
 }
 
 /// The effective allowlist is derived, never guessed: configured keys minus
@@ -327,6 +331,7 @@ impl Connect {
             replies: None,
             reconcile: !config.blank_source,
             unsynced: false,
+            upkeep: Upkeep::default(),
         }
     }
 
@@ -417,8 +422,9 @@ impl Connect {
         };
         match child.try_wait() {
             Ok(None) => true,
-            Ok(Some(_)) => {
+            Ok(Some(status)) => {
                 self.child.take();
+                self.pipe_died(status);
                 false
             }
             Err(e) => {
@@ -521,7 +527,7 @@ impl Connect {
             device["revoked"] = json!(revoked_now);
             device["state"] = json!(device_state(active, enrolled, revoked_now));
         }
-        json!({"enabled":self.enabled,"running":running,"address":address,"port":self.port,"error":self.error,
+        json!({"enabled":self.enabled,"running":running,"restarting":!running&&self.upkeep.wanted(),"address":address,"port":self.port,"error":self.error,
             "devices":devices,"pairUri":pair_uri,
             "pairState":pair_state,"pairTtlSeconds":PAIRING_TTL.as_secs(),
             "pairExpires":if running{self.pairing_fields().1}else{0}})
@@ -664,6 +670,7 @@ impl Connect {
         self.child = Some(child);
         self.replies = Some(replies);
         self.error.clear();
+        self.upkeep.started(Instant::now());
         Ok(())
     }
 
@@ -688,6 +695,9 @@ impl Connect {
     }
 
     pub async fn stop(&mut self) -> Result<Value> {
+        // First, so that no later failure leaves a pipe that comes back.
+        self.upkeep.forget();
+        self.error.clear();
         if let Some(mut child) = self.child.take()
             && child
                 .try_wait()
@@ -858,6 +868,8 @@ impl Connect {
         if !self.running()
             && let Err(restore) = self.start().await
         {
+            // The owner never turned it off, so keep trying with the previous settings.
+            self.upkeep.keep_trying(Instant::now());
             return Err(format!(
                 "{message}; previous remote access could not restart: {}",
                 restore.message
