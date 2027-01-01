@@ -219,6 +219,7 @@ test result: ok. 25 passed; 0 failed</pre>
             <button class="icon-btn" type="button" aria-label="Connect" title="Connect"><svg viewBox="0 0 20 20"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h2v2h-2zM15 15h2v2h-2z"/></svg></button>
             <button class="icon-btn settings-btn" type="button" aria-label="Settings" title="Settings"><svg><use href="#i-settings"/></svg></button>
             <button class="icon-btn" type="button" aria-label="Tasks" title="Tasks"><svg viewBox="0 0 20 20"><path d="M6.5 5h10M6.5 10h10M6.5 15h10"/><circle cx="3.2" cy="5" r=".8"/><circle cx="3.2" cy="10" r=".8"/><circle cx="3.2" cy="15" r=".8"/></svg></button>
+            <button class="icon-btn" type="button" aria-label="Search this conversation" title="Search this conversation"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/></svg></button>
             <button class="icon-btn" type="button" aria-label="Files" title="Files"><svg viewBox="0 0 20 20"><path d="M5 3h7l3 3v11H5zM12 3v4h3M8 10.5h4M8 13.5h4"/></svg></button>
             <button class="icon-btn" type="button" aria-label="Terminal" title="Terminal"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3zM6 8l2.5 2L6 12M11 12h3"/></svg></button>
           </div>
@@ -594,6 +595,27 @@ test result: ok. 25 passed; 0 failed</pre>
             </button>
           </div>
           <p style="margin:10px 0 0;color:var(--muted);font-size:15px;line-height:1.55">The jumper uses a lighter tint, <code>--user-soft</code>, with the message text colour <code>--user-ink</code>.</p>
+          <h3 style="margin-top:18px">Search in a conversation</h3>
+          <div style="overflow:hidden;border:1px solid var(--line);border-radius:10px">
+            <section class="chat-search" aria-label="Search this conversation">
+              <form class="chat-search-form" onsubmit="return false">
+                <input id="chat-search-text" type="search" value="table name" aria-label="Words in this conversation">
+                <button class="btn" type="button">Search</button>
+                <button class="icon-btn" type="button" aria-label="Close search" title="Close search"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+              </form>
+              <div class="chat-search-state">
+                <p id="chat-search-note">2 messages</p>
+                <button class="plain" type="button">Hide results</button>
+              </div>
+            </section>
+            <ol class="chat-search-results" style="position:static">
+              <li><button class="chat-search-result" type="button" aria-current="true"><span class="chat-search-head"><strong>Claude</strong><time>Jan 5, 2027 18:54</time></span><span class="chat-search-words">We keep the old <mark>table name</mark>, so old clients still work.</span></button></li>
+              <li><button class="chat-search-result" type="button"><span class="chat-search-head"><strong>You</strong><time>Jan 5, 2027 18:50</time></span><span class="chat-search-words">Can we change the <mark>table name</mark>?</span></button></li>
+            </ol>
+          </div>
+          <div class="message-text search-hit" style="margin:20px 8px">A found message has this outline for two seconds.</div>
+          <div class="chat-gap"><button class="btn history-btn" type="button">Load the messages in between</button></div>
+          <p style="margin:10px 0 0;color:var(--muted);font-size:15px;line-height:1.55">The bar takes a row below the header. The results lie over the conversation and close when you choose one. The match has the colour <code>--warn-soft</code>. A compaction summary has <strong>Context compacted</strong> in place of the writer, and a jump opens its divider. A failed search and an offline machine show their reason in <code>--danger</code> in place of the count. The gap stands between the messages around a result and the newest ones.</p>
           <h3 style="margin-top:18px">Terminal block</h3>
           <pre class="screen" tabindex="0">$ git log --oneline -4
 c84803c feat: add Traditional Chinese UI and console polish (#105)

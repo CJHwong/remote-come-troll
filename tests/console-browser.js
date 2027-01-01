@@ -107,7 +107,7 @@ async (page) => {
       if (phone) {
         await tab.locator("#tools-toggle").click();
         const toolIcons = await tab.evaluate(() => document.querySelectorAll("#tools-popover button svg").length);
-        expect(toolIcons === 3, `the tools menu has ${toolIcons} icons`);
+        expect(toolIcons === 4, `the tools menu has ${toolIcons} icons`);
         await tab.locator('[data-tool="files"]').click();
       } else await tab.locator("#files-btn").click();
       await tab.waitForTimeout(500);
@@ -518,7 +518,10 @@ async (page) => {
       await until(tab, async () => (await hidden()) === 0, `the open session is out of sight at the ${last ? "end" : "start"}`);
     }
     await tab.locator("#threads-scroll").hover();
+    // The call returns before the page has the event, and until then the list may move.
+    await tab.evaluate(() => document.querySelector("#threads-scroll").addEventListener("wheel", () => { window.wheeled = true; }, { once: true }));
     await tab.mouse.wheel(0, 5);
+    await tab.waitForFunction(() => window.wheeled);
     await tab.evaluate(() => window.place("done-3", false));
     await tab.waitForTimeout(500);
     expect((await hidden()) > 0, "the list moved while a person scrolled it");

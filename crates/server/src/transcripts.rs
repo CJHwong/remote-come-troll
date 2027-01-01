@@ -28,6 +28,8 @@ use tokio::{
     sync::Mutex as AsyncMutex,
 };
 
+mod search;
+
 const HALF_SECOND: Duration = Duration::from_millis(500);
 const OUTPUT_LIMIT: u64 = 200_000;
 const REMOTE_TAIL: u64 = 2_000_000;
@@ -458,6 +460,7 @@ struct Entry {
 pub struct Store {
     sessions: Mutex<HashMap<Key, Entry>>,
     clock: AtomicU64,
+    searches: search::Desk,
 }
 fn unreadable(_: io::Error) -> Failure {
     Failure::new(Kind::Broken, "transcript", UNREADABLE)

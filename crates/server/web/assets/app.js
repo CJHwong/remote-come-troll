@@ -13,6 +13,7 @@ import { largeScreen, panelBorder } from "./panel-border.js";
 import { isComposing, questionPanel } from "./question.js";
 import { heldPanel, LAST_STEP } from "./held.js";
 import { sessionName } from "./session-name.js";
+import { conversationSearch, gapHtml, turnsAroundGap } from "./search.js";
 import { besideFile, fileView } from "./file-view.js";
 import { face, figure, gamePad, peek } from "./troll.js";
 import { currentLanguage, initLanguage, languagePreference, setLanguagePreference, t } from "./i18n.js";
@@ -105,6 +106,10 @@ const ui = {
   earliest: 0,
   hasEarlier: false,
   earlierLoading: false,
+  // The last message before a gap: a search result was far above the loaded messages.
+  gapAfter: null,
+  // The stream brought the messages from here on. Older ones never confirm a send.
+  liveFrom: 0,
   // After a failure only the button asks again, because each scroll step would repeat the toast.
   earlierFailed: false,
   renderedSessionKey: null,
@@ -971,6 +976,7 @@ function assistantArticleHtml(runtime, firstSeq, time, body, duration = "") {
 }
 
 function renderTurn(turn, runtime) {
+  if (turn.gap) return gapHtml();
   const user = turn.user ? userBubbleHtml(turn.user) : "";
   const teammates = renderTeammates(turn.teammates || []);
   const body = itemsHtml((turn.items || []).map((item) => item.message));
@@ -1281,7 +1287,7 @@ function renderChat() {
   const openKeys = sameSession
     ? new Set([...chatInner.querySelectorAll("details[open][data-key]")].map((el) => el.dataset.key))
     : new Set();
-  const turns = buildTurns(ui.messages);
+  const turns = turnsAroundGap(ui.messages, ui.gapAfter, buildTurns);
   const appended = samePrefix && ui.renderedMessages.length > 0;
   if (!forced && appended && ui.renderedTurnCount > 0 && ui.renderedTurnCount <= turns.length) {
     const fresh = ui.messages.slice(ui.renderedMessages.length);
@@ -2047,6 +2053,7 @@ async function promptIn(session) {
 }
 
 function renderHeader() {
+  search.sync();
   const selected = state.selected;
   const listed = ui.selectedId
     ? state.sessions.find((item) => sameSelection(item))
@@ -2399,6 +2406,12 @@ async function loadEarlier() {
   }
 }
 
+const search = conversationSearch({
+  ui, chat: chatEl, main: mainEl, menu: toolsPopover, selectionKey, hostQuery, messagesReady, nearBottom, captureEarlierAnchor, render, clock, agentName,
+  session: () => state.sessions.find(sameSelection) || (sameSelection(state.selected) ? state.selected : null),
+  offline: hostOffline,
+});
+
 let renderQueued = false;
 
 function scheduleRender() {
@@ -2513,7 +2526,7 @@ async function restoreUnsent(key) {
     outbox.restore(key, copy, copy.parts ? await attachments.kept(key, copy.requestId) : []);
   }
   if (!copies.length || selectionKey() !== key) return;
-  if (ui.messagesSessionId === key) settleOutbox(key, ui.messages);
+  settleOutbox(key);
   refreshOutbox();
 }
 
@@ -2544,6 +2557,8 @@ function applyMessages(selected) {
     ui.anchorUser = false;
     ui.earliest = typeof selected.earliestSeq === "number" ? selected.earliestSeq : 0;
     ui.hasEarlier = Boolean(selected.hasEarlier);
+    ui.gapAfter = null;
+    ui.liveFrom = ui.earliest;
     if (selected.nextSeq < ui.after) outbox.restart(key);
   }
   // A poll and the stream can overlap, and then both bring the same message.
@@ -2554,11 +2569,15 @@ function applyMessages(selected) {
     if (index >= 0) ui.messages[index] = update;
   }
   ui.after = typeof selected.nextSeq === "number" ? selected.nextSeq : ui.after;
-  settleOutbox(key, ui.messages);
+  settleOutbox(key);
 }
 
-function settleOutbox(key, messages) {
-  for (const entry of outbox.settle(key, messages)) {
+function settleOutbox(key) {
+  const kept = ui.messagesSessionId === key ? ui : recent.get(key);
+  if (!kept) return;
+  // A search or an older page can load the same words from long ago.
+  const live = kept.messages.filter((message) => message.seq >= kept.liveFrom);
+  for (const entry of outbox.settle(key, live)) {
     attachments.release(entry.attached);
     forgetUnsent(key, entry);
   }
@@ -2962,7 +2981,7 @@ function rememberConversation() {
   if (!sameSelection(selected) || !messagesReady(selected.id)) return;
   const key = selectionKey();
   recent.delete(key);
-  recent.set(key, { selected, messages: ui.messages, after: ui.after, since: ui.since, earliest: ui.earliest, hasEarlier: ui.hasEarlier });
+  recent.set(key, { selected, messages: ui.messages, after: ui.after, since: ui.since, earliest: ui.earliest, hasEarlier: ui.hasEarlier, gapAfter: ui.gapAfter, liveFrom: ui.liveFrom });
   if (recent.size > RECENT_CONVERSATIONS) recent.delete(recent.keys().next().value);
 }
 
@@ -2981,6 +3000,8 @@ function recallConversation() {
   ui.since = kept?.since || 0;
   ui.earliest = kept?.earliest || 0;
   ui.hasEarlier = Boolean(kept?.hasEarlier);
+  ui.gapAfter = kept?.gapAfter ?? null;
+  ui.liveFrom = kept?.liveFrom || 0;
   ui.earlierFailed = false;
   return Boolean(kept);
 }
@@ -3089,8 +3110,7 @@ async function deliverMessage(session, text, options = {}) {
     forgetUnsent(draftKey, entry);
     outbox.arrived(draftKey, entry, data.queued === true, refreshOutbox);
     // An echo can arrive before the HTTP response, even as the user switches hosts.
-    const transcript = ui.messagesSessionId === draftKey ? ui.messages : recent.get(draftKey)?.messages;
-    if (transcript) settleOutbox(draftKey, transcript);
+    settleOutbox(draftKey);
     if (!ui.events) schedule(250);
   } catch (error) {
     // Nothing retries on its own. An uncertain or partial delivery needs a look at the

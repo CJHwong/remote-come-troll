@@ -11,6 +11,8 @@ All notable changes to this project are recorded here. The format follows
 - Stop an agent from the chat with the new Stop button.
 - A message that was not confirmed stays after a reload, and you can edit or discard
   it.
+- Search a whole conversation from the web console, including messages that are not
+  loaded, and jump to a result.
 
 ### Changed
 
@@ -44,6 +46,8 @@ All notable changes to this project are recorded here. The format follows
 - The scroll keys work while your message is pinned.
 - The session list keeps the keyboard position and updates its times.
 - The chat says when the conversation cannot be read.
+- A waiting message is no longer marked as delivered because an older message has
+  the same words.
 
 ## [0.20.1] - 2027-01-01
 
