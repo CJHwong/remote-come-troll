@@ -442,6 +442,18 @@ async fn session_get(
                 .await
                 .ok_or_else(|| ApiError::new(409, "transcript", "this session has no transcript"))?
         }
+        "search" | "search/around" => {
+            let session = runtime.find(&id, host, 409).await?;
+            scoped(&session, host)?;
+            let text = |key: &str| q.get(key).map_or("", String::as_str);
+            if action == "search" {
+                let reader = text("reader");
+                a.transcripts.search(&session, text("q"), reader).await?
+            } else {
+                let seq = integer(q.get("seq"));
+                a.transcripts.around(&session, seq).await?
+            }
+        }
         _ if action.starts_with("tasks/") && action.ends_with("/output") => {
             let task = action
                 .strip_prefix("tasks/")
