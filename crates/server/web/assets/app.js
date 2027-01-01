@@ -2737,8 +2737,10 @@ function httpError(status) {
 }
 
 /// A 401 means the session or device token is gone. Retrying cannot fix that, so the
-/// console stops and asks the owner to open the panel again.
-function endSession() {
+/// console stops and asks the owner to open the panel again. `asked` is the value of
+/// signIns when the request left: a late answer about an older session ends nothing.
+function endSession(asked) {
+  if (asked !== signIns) return;
   sessionEnded = true;
   clearTimeout(ui.pollTimer);
   stopEvents();
@@ -2775,6 +2777,8 @@ window.rcTrollSeal = (key) => {
 };
 
 let reauthPending = false;
+/// Counts the sessions that the phone app opened in this page.
+let signIns = 0;
 /// True once boot bound the console. Before that, there is no DOM state to keep.
 let booted = false;
 
@@ -2817,6 +2821,7 @@ window.rcTrollAuthenticate = async (token) => {
     location.reload();
     return true;
   }
+  signIns += 1;
   sessionEnded = false;
   showReauth(false);
   if (calledFor) selectSession(calledFor.id, calledFor.host);
@@ -2828,9 +2833,10 @@ window.rcTrollAuthenticate = async (token) => {
 
 async function checkSession() {
   if (sessionEnded) return;
+  const asked = signIns;
   try {
     const response = await fetch("/api/session", { cache: "no-store" });
-    if (response.status === 401) endSession();
+    if (response.status === 401) endSession(asked);
   } catch {
     // Being offline is not an ended session. The poll loop keeps retrying.
   }
@@ -2853,6 +2859,7 @@ function schedule(delay) {
 async function poll() {
   if (ui.polling) return;
   ui.polling = true;
+  const asked = signIns;
   try {
     const data = await fetchState();
     ui.failures = 0;
@@ -2860,7 +2867,7 @@ async function poll() {
     apply(data);
   } catch (error) {
     if (error.status === 401) {
-      endSession();
+      endSession(asked);
       return;
     }
     ui.failures = Math.min(ui.failures + 1, 5);
@@ -4859,6 +4866,7 @@ const reader = fileView({
 
 async function readPanelFile(target, targetLine) {
   const request = ui.fileRequest;
+  const asked = signIns;
   loadedFilePath = target;
   fileTitle.textContent = targetLine ? `${target}:${targetLine}` : target;
   fileMeta.textContent = t("Reading");
@@ -4872,7 +4880,7 @@ async function readPanelFile(target, targetLine) {
     const { response, data } = await fetchFile(target);
     if (request !== ui.fileRequest) return;
     if (response.status === 401) {
-      endSession();
+      endSession(asked);
       return;
     }
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);

@@ -245,7 +245,9 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_deliverUnsent());
+    if (state != AppLifecycleState.resumed) return;
+    unawaited(_session.resumed());
+    unawaited(_deliverUnsent());
   }
 
   Future<void> _deliverUnsent() async {
