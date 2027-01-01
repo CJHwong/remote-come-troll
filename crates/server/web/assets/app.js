@@ -4352,7 +4352,7 @@ async function connectAction(action, button, payload = {}) {
     if (!response.ok) throw new Error((data.error && t(data.error)) || `HTTP ${response.status}`);
     state.connect = data;
     renderConnect();
-    if (action !== "stop" && !data.running) throw new Error(data.error || t("Remote access did not start."));
+    if (action !== "stop" && !data.running) throw new Error(t(data.error || "Remote access did not start."));
   } catch (error) {
     toast(error.message || t("The connection action failed."), "negative");
   } finally {
@@ -4375,6 +4375,16 @@ function connectQr(previous, endpoint, identity, description) {
   card.appendChild(image);
   wrap.appendChild(card);
   return wrap;
+}
+
+/** The pipe died and the server tries again by itself, until the owner turns it off. */
+function renderRestartingConnect() {
+  const actions = el("div", "actions");
+  connectBody.appendChild(el("p", "dialog-note", t("Starting remote access again.")));
+  const stop = actionButton(t("Turn off remote access"));
+  stop.addEventListener("click", () => connectAction("stop", stop));
+  actions.appendChild(stop);
+  connectBody.appendChild(actions);
 }
 
 function renderStoppedConnect() {
@@ -4436,6 +4446,7 @@ function renderConnect() {
   const view = JSON.stringify([
     data?.enabled,
     data?.running,
+    data?.restarting,
     data?.error,
     data?.address,
     data?.pairUri,
@@ -4462,7 +4473,8 @@ function renderConnect() {
   }
 
   if (!data.running) {
-    renderStoppedConnect();
+    if (data.restarting) renderRestartingConnect();
+    else renderStoppedConnect();
     return;
   }
 
