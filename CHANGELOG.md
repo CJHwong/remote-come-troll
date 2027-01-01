@@ -29,6 +29,11 @@ All notable changes to this project are recorded here. The format follows
 - The phone screen can sleep after five minutes without a touch.
 - After Rotate address and a new scan, the phone offers to replace the old entry.
   Copy pairing link is gone, because that link could not pair a phone.
+- The app names the Automation permission when macOS blocks control of Ghostty, and
+  Diagnostics opens that setting.
+- VoiceOver reads how many sessions need you and the state of each row.
+- Settings shows when remote access is starting again and lets you stop it.
+- The tmux sidebar uses less processor time when idle.
 
 ### Fixed
 
@@ -59,6 +64,12 @@ All notable changes to this project are recorded here. The format follows
   its session. It needs the new server and the new phone app.
 - The phone connects again by itself when a computer comes back late.
 - Every connection control can be reached when the phone is on its side.
+- A click in the web console or Settings closes the menu panel.
+- A second press of the menu bar icon closes the panel.
+- A failed jump says why, and how to start the web server when it is off.
+- The tmux installer keeps a linked `~/.tmux.conf` and the modes of your files and
+  folders.
+- Session status works when the system language is not English.
 
 ## [0.20.1] - 2027-01-01
 
