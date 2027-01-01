@@ -524,7 +524,7 @@ class _HomePageState extends State<HomePage> {
         Text(
           L10n.t('Remote Come Troll'),
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: ink,
+            color: Palette.of(context).ink,
             fontSize: 13,
             letterSpacing: 0.4,
             fontWeight: FontWeight.w600,
@@ -577,7 +577,9 @@ class _HomePageState extends State<HomePage> {
                           : L10n.t(
                               'Scan the pairing code shown in the Connect panel on your computer.',
                             ),
-                      style: theme.textTheme.bodyLarge?.copyWith(color: ink2),
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: Palette.of(context).ink2,
+                      ),
                       textAlign: TextAlign.center,
                     ),
                     if (_detail.isNotEmpty) ...[
@@ -632,7 +634,7 @@ class _HomePageState extends State<HomePage> {
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                border: Border.all(color: line),
+                border: Border.all(color: Palette.of(context).line),
               ),
               child: Text(
                 number,
@@ -650,8 +652,8 @@ class _HomePageState extends State<HomePage> {
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       decoration: BoxDecoration(
-        color: surface,
-        border: Border.all(color: line),
+        color: Palette.of(context).surface,
+        border: Border.all(color: Palette.of(context).line),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Column(
@@ -680,10 +682,13 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const SizedBox(
+            SizedBox(
               width: 34,
               height: 34,
-              child: CircularProgressIndicator(strokeWidth: 2, color: green),
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Palette.of(context).green,
+              ),
             ),
             const SizedBox(height: 24),
             Text(
@@ -715,7 +720,7 @@ class _HomePageState extends State<HomePage> {
               width: 14,
               height: 14,
               decoration: BoxDecoration(
-                border: Border.all(color: line),
+                border: Border.all(color: Palette.of(context).line),
                 borderRadius: BorderRadius.circular(3),
               ),
             ),
@@ -805,9 +810,13 @@ class _HomePageState extends State<HomePage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Align(
+                    Align(
                       alignment: Alignment.centerLeft,
-                      child: Icon(Icons.error_outline, size: 42, color: amber),
+                      child: Icon(
+                        Icons.error_outline,
+                        size: 42,
+                        color: Palette.of(context).amber,
+                      ),
                     ),
                     const SizedBox(height: 16),
                     Text(
@@ -825,8 +834,8 @@ class _HomePageState extends State<HomePage> {
                         vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: surface,
-                        border: Border.all(color: line),
+                        color: Palette.of(context).surface,
+                        border: Border.all(color: Palette.of(context).line),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(

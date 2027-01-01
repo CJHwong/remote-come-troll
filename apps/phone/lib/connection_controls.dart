@@ -19,9 +19,10 @@ void showConnectionSheet(
   required List<SavedTarget> saved,
   required void Function(String action) onAction,
 }) {
+  final palette = Palette.of(page);
   showModalBottomSheet<void>(
     context: page,
-    backgroundColor: surface,
+    backgroundColor: palette.surface,
     // The default height is half the screen, which hides the last rows of a long list
     // and of a phone on its side.
     isScrollControlled: true,
@@ -41,20 +42,20 @@ void showConnectionSheet(
           onTap: onTap,
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 15),
-            decoration: const BoxDecoration(
-              border: Border(top: BorderSide(color: line)),
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: palette.line)),
             ),
             child: Row(
               children: [
                 Expanded(
                   child: Text(
                     label,
-                    style: TextStyle(fontSize: 15, color: color ?? ink),
+                    style: TextStyle(fontSize: 15, color: color ?? palette.ink),
                   ),
                 ),
                 Text(
                   meta ?? '›',
-                  style: TextStyle(fontSize: 16, color: color ?? ink2),
+                  style: TextStyle(fontSize: 16, color: color ?? palette.ink2),
                 ),
               ],
             ),
@@ -87,8 +88,8 @@ void showConnectionSheet(
                   Container(
                     width: 8,
                     height: 8,
-                    decoration: const BoxDecoration(
-                      color: green,
+                    decoration: BoxDecoration(
+                      color: palette.green,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -100,7 +101,7 @@ void showConnectionSheet(
                   const SizedBox(width: 8),
                   Text(
                     L10n.t('through the relay'),
-                    style: const TextStyle(fontSize: 12, color: ink2),
+                    style: TextStyle(fontSize: 12, color: palette.ink2),
                   ),
                 ],
               ),
@@ -171,7 +172,7 @@ class BlockedConsole extends StatelessWidget {
     };
     final theme = Theme.of(context);
     return Container(
-      color: ground.withValues(alpha: 0.96),
+      color: Palette.of(context).ground.withValues(alpha: 0.96),
       alignment: Alignment.center,
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(28),

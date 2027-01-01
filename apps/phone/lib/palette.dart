@@ -3,13 +3,58 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-const ground = Color(0xFFECEDE5);
-const surface = Color(0xFFFAFAF6);
-const ink = Color(0xFF1B2119);
-const ink2 = Color(0xFF485044);
-const line = Color(0xFFC9CFBF);
-const green = Color(0xFF2D5A34);
-const amber = Color(0xFF7A4300);
+/// The colours of the app's own screens. They are the ones of the console page, from
+/// `--bg` to `--warn` in its style sheet, so the two look like one app.
+class Palette {
+  const Palette._({
+    required this.brightness,
+    required this.ground,
+    required this.surface,
+    required this.ink,
+    required this.ink2,
+    required this.line,
+    required this.green,
+    required this.onGreen,
+    required this.amber,
+  });
+
+  static const light = Palette._(
+    brightness: Brightness.light,
+    ground: Color(0xFFECEDE5),
+    surface: Color(0xFFFAFAF6),
+    ink: Color(0xFF1B2119),
+    ink2: Color(0xFF485044),
+    line: Color(0xFFC9CFBF),
+    green: Color(0xFF2D5A34),
+    onGreen: Color(0xFFFFFFFF),
+    amber: Color(0xFF7A4300),
+  );
+
+  static const dark = Palette._(
+    brightness: Brightness.dark,
+    ground: Color(0xFF171A16),
+    surface: Color(0xFF20241E),
+    ink: Color(0xFFECEEE7),
+    ink2: Color(0xFFB0B7A9),
+    line: Color(0xFF343A30),
+    green: Color(0xFFA9CF93),
+    onGreen: Color(0xFF18230F),
+    amber: Color(0xFFF0C05A),
+  );
+
+  static Palette of(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? dark : light;
+
+  final Brightness brightness;
+  final Color ground;
+  final Color surface;
+  final Color ink;
+  final Color ink2;
+  final Color line;
+  final Color green;
+  final Color onGreen;
+  final Color amber;
+}
 
 /// The system bars show the colour behind them, with icons that stand out from it.
 SystemUiOverlayStyle barsOn(Color color) {
@@ -43,38 +88,38 @@ Color? pageBackground(String message) {
   return Color.fromARGB(255, red, green, blue);
 }
 
-ThemeData buildTheme() {
+ThemeData buildTheme(Palette palette) {
   return ThemeData(
     useMaterial3: true,
     splashFactory: NoSplash.splashFactory,
     splashColor: Colors.transparent,
     highlightColor: Colors.transparent,
     hoverColor: Colors.transparent,
-    scaffoldBackgroundColor: ground,
+    scaffoldBackgroundColor: palette.ground,
     colorScheme:
         ColorScheme.fromSeed(
-          seedColor: green,
-          brightness: Brightness.light,
+          seedColor: palette.green,
+          brightness: palette.brightness,
         ).copyWith(
-          primary: green,
-          onPrimary: Colors.white,
-          surface: surface,
-          onSurface: ink,
+          primary: palette.green,
+          onPrimary: palette.onGreen,
+          surface: palette.surface,
+          onSurface: palette.ink,
         ),
-    textTheme: const TextTheme(
+    textTheme: TextTheme(
       headlineMedium: TextStyle(
         fontFamily: 'serif',
         fontSize: 34,
         height: 1.1,
-        color: ink,
+        color: palette.ink,
       ),
-      bodyLarge: TextStyle(fontSize: 15, height: 1.5, color: ink),
-      bodySmall: TextStyle(fontSize: 12, height: 1.5, color: ink2),
+      bodyLarge: TextStyle(fontSize: 15, height: 1.5, color: palette.ink),
+      bodySmall: TextStyle(fontSize: 12, height: 1.5, color: palette.ink2),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
-        backgroundColor: green,
-        foregroundColor: Colors.white,
+        backgroundColor: palette.green,
+        foregroundColor: palette.onGreen,
         overlayColor: Colors.transparent,
         minimumSize: const Size.fromHeight(48),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -83,16 +128,16 @@ ThemeData buildTheme() {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        foregroundColor: green,
+        foregroundColor: palette.green,
         overlayColor: Colors.transparent,
-        side: const BorderSide(color: line),
+        side: BorderSide(color: palette.line),
         minimumSize: const Size.fromHeight(48),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
-        foregroundColor: ink2,
+        foregroundColor: palette.ink2,
         overlayColor: Colors.transparent,
       ),
     ),

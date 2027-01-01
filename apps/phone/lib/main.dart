@@ -22,7 +22,8 @@ class RemoteComeTrollApp extends StatelessWidget {
     return MaterialApp(
       title: L10n.t('Remote Come Troll'),
       debugShowCheckedModeBanner: false,
-      theme: buildTheme(),
+      theme: buildTheme(Palette.light),
+      darkTheme: buildTheme(Palette.dark),
       locale: L10n.locale,
       supportedLocales: const [Locale('en'), Locale('zh', 'TW')],
       localizationsDelegates: const [
@@ -31,8 +32,8 @@ class RemoteComeTrollApp extends StatelessWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       // The console page sets its own style, and every other screen has this ground.
-      builder: (_, child) => AnnotatedRegion(
-        value: barsOn(ground),
+      builder: (context, child) => AnnotatedRegion(
+        value: barsOn(Palette.of(context).ground),
         child: child ?? const SizedBox.shrink(),
       ),
       home: const HomePage(),
