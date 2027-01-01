@@ -101,13 +101,50 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::other("Missing parent directory"))?;
     private_dir(parent)?;
-    let temporary = parent.join(format!(".tmp-{}-{}", std::process::id(), stamp()));
+    replace(path, contents, 0o600)
+}
+/// Write a file that belongs to the user, or sits in a folder of the user.
+///
+/// A rename over a symbolic link cuts the file off from its dotfiles folder, so
+/// this writes the file that the link names. The file keeps its mode, and a folder
+/// that already exists keeps its own.
+pub fn write_user_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.exists()) {
+        private_dir(parent)?;
+    }
+    let target = link_target(path)?;
+    let mode = match fs::metadata(&target) {
+        Ok(metadata) => metadata.permissions().mode() & 0o7777,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0o600,
+        Err(error) => return Err(error),
+    };
+    replace(&target, contents, mode)
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", target.display())))
+}
+/// The file at the end of a chain of links. It does not need to exist yet, which
+/// is why `canonicalize` cannot answer this.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut target = path.to_path_buf();
+    for _ in 0..32 {
+        let Ok(next) = fs::read_link(&target) else {
+            return Ok(target);
+        };
+        target = target.parent().unwrap_or(Path::new("/")).join(next);
+    }
+    Err(io::Error::other(format!(
+        "Too many links: {}",
+        path.display()
+    )))
+}
+fn replace(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
+    let temporary = path.with_file_name(format!(".tmp-{}-{}", std::process::id(), stamp()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&temporary)?;
     file.write_all(contents)?;
+    file.set_permissions(fs::Permissions::from_mode(mode))?;
     file.sync_all()?;
     fs::rename(temporary, path)
 }

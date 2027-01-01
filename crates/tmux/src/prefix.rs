@@ -6,6 +6,12 @@ use std::{
     time::Duration,
 };
 
+/// The shortcut sheet must follow the prefix key at once.
+const POLL: Duration = Duration::from_millis(15);
+/// Without a terminal nobody can press that key. This is the longest wait for the
+/// first sheet after an attach, and the longest delay of a monitor stop.
+const REST: Duration = Duration::from_millis(250);
+
 struct Control {
     child: Child,
     input: ChildStdin,
@@ -72,16 +78,18 @@ impl Control {
             }
         }
     }
-    fn armed_clients(&mut self, session: &str) -> io::Result<Vec<String>> {
+    /// One row for each terminal on the session. Other control clients have no keys.
+    fn terminals(&mut self, session: &str) -> io::Result<Vec<String>> {
         // Only expand the list of pane roles for clients using the prefix.
-        let armed = "#{||:#{client_prefix},#{==:#{client_key_table},prefix}}";
         let format = concat!(
-            "#{client_name}\t#{pane_id}\t#{client_control_mode}\t",
-            "#{window_zoomed_flag}\t#{P:#{@window_sidebar}}"
+            "#{client_name}\t#{pane_id}\t",
+            "#{?#{||:#{client_prefix},#{==:#{client_key_table},prefix}},1,0}\t",
+            "#{window_zoomed_flag}\t",
+            "#{?#{||:#{client_prefix},#{==:#{client_key_table},prefix}},#{P:#{@window_sidebar}},}"
         );
         writeln!(
             self.input,
-            "list-clients -t {} -f '{armed}' -F '{format}'",
+            "list-clients -t {} -f '#{{==:#{{client_control_mode}},0}}' -F '{format}'",
             rt::quote(session)
         )?;
         self.input.flush()?;
@@ -103,11 +111,12 @@ impl Drop for Control {
 pub fn watch(options: &Options) -> io::Result<()> {
     let mut control = Control::open(options)?;
     while crate::recovery::running() {
-        for line in control.armed_clients(&options.session)? {
+        let terminals = control.terminals(&options.session)?;
+        for line in &terminals {
             // A client can release and re-arm between polls. Check the
             // current sheet instead of inferring it from the last key state.
             let mut fields = line.splitn(5, '\t');
-            let (Some(client), Some(pane), Some("0"), Some("0"), Some(roles)) = (
+            let (Some(client), Some(pane), Some("1"), Some("0"), Some(roles)) = (
                 fields.next(),
                 fields.next(),
                 fields.next(),
@@ -126,7 +135,7 @@ pub fn watch(options: &Options) -> io::Result<()> {
                 rt::log(&format!("Open shortcut sheet: {error}"));
             }
         }
-        thread::sleep(Duration::from_millis(15));
+        thread::sleep(if terminals.is_empty() { REST } else { POLL });
     }
     Ok(())
 }

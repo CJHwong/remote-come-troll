@@ -194,7 +194,15 @@ pub async fn list_panes(host: &Host, binary: &str) -> Result<HashMap<String, Pan
 pub async fn process_table(host: &Host) -> Result<HashMap<i32, Proc>, String> {
     let ps = host
         .run(
-            &["ps", "-ax", "-o", "pid=,ppid=,stat=,lstart=,etime=,comm="],
+            // The hook records start times in this locale, and callers compare the words.
+            &[
+                "env",
+                "LC_ALL=C",
+                "ps",
+                "-ax",
+                "-o",
+                "pid=,ppid=,stat=,lstart=,etime=,comm=",
+            ],
             None,
             10,
         )
@@ -844,6 +852,38 @@ mod tests {
         path::{Path, PathBuf},
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    /// The locale belongs to the whole process, so this test starts itself again in
+    /// another language instead of changing it under the other tests.
+    #[tokio::test]
+    async fn start_times_match_the_hook_in_every_language() {
+        let child = "RC_TROLL_TEST_LANGUAGE";
+        if std::env::var_os(child).is_none() {
+            let name = "terminal::tests::start_times_match_the_hook_in_every_language";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(child, "1")
+                .env("LC_ALL", "zh_TW.UTF-8")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && text.contains("1 passed"),
+                "{text}"
+            );
+            return;
+        }
+        let pid = std::process::id();
+        let recorded = std::process::Command::new("ps")
+            .env("LC_ALL", "C")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let recorded = String::from_utf8(recorded.stdout).unwrap();
+        let table = process_table(&Host::local()).await.unwrap();
+        let words: Vec<_> = recorded.split_whitespace().collect();
+        assert_eq!(table[&(pid as i32)].started, words.join(" "));
+    }
 
     #[test]
     fn process_elapsed_formats_are_parsed() {

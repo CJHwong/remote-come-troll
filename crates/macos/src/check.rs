@@ -1,6 +1,5 @@
 //! Exercise the actual controls against the private tmux server created by Try.command.
 use super::*;
-use objc2::Message;
 use objc2::runtime::Sel;
 use std::{thread, time::Duration};
 
@@ -39,7 +38,7 @@ fn check_icon(c: &Controller) {
         assert_eq!(button.imagePosition(), NSCellImagePosition::ImageLeading);
         assert_eq!(
             NSAccessibility::accessibilityLabel(&*button).as_deref(),
-            Some(&*NSString::from_str(crate::i18n::t("Remote Come Troll")))
+            Some(&*NSString::from_str(&status_icon::label(false, 1)))
         );
         let raster = image.TIFFRepresentation().expect("rendered status icon");
         assert!(raster.length() > 0 && !frames.contains(&raster));
@@ -128,6 +127,148 @@ fn console_window() -> Option<(usize, u64, bool)> {
     .flatten()
 }
 
+/// The owner can click in another app while this check runs. That must not close the panel.
+fn ignore_other_apps(c: &Controller) {
+    let mut monitors = c.state().monitors.borrow_mut();
+    assert_eq!(monitors.len(), 2, "one monitor per place");
+    let others = monitors.remove(0);
+    // SAFETY: The monitor came from open(), and nothing else holds it now.
+    unsafe { NSEvent::removeMonitor(&others) };
+}
+
+fn panel_open() -> bool {
+    main_call(|c| c.state().panel.isVisible()).unwrap_or(false)
+}
+
+/// Queue one click for a window of this app. The pointer of the owner stays where it is.
+fn post_click(c: &Controller, window: &NSWindow, point: NSPoint) {
+    for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            point,
+            NSEventModifierFlags::empty(),
+            0.,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.,
+        )
+        .expect("mouse event");
+        NSApplication::sharedApplication(c.mtm()).postEvent_atStart(&event, false);
+    }
+}
+
+/// A press in the console closes the open panel. A press in the panel does not.
+fn check_console_press() -> Result<(), String> {
+    main_call(|c| {
+        c.open();
+        c.open();
+        ignore_other_apps(c);
+    })
+    .ok_or("the panel did not open once")?;
+    until(panel_open, "the panel over the console")?;
+    // The middle of the panel header has no control.
+    main_call(|c| {
+        let panel = &c.state().panel;
+        let top = panel.frame().size.height;
+        post_click(c, panel, NSPoint::new(WIDTH / 2., top - 20.));
+    });
+    thread::sleep(Duration::from_millis(300));
+    assert!(panel_open(), "a press in the panel closed it");
+    main_call(|c| {
+        let window = &c.state().console.get().expect("console").window;
+        let middle = window.frame().size.height / 2.;
+        post_click(c, window, NSPoint::new(8., middle));
+    });
+    until(
+        || !panel_open(),
+        "a press in the console to close the panel",
+    )?;
+    let left = main_call(|c| c.state().monitors.borrow().len());
+    assert_eq!(left, Some(0), "a monitor outlived the panel");
+    println!("Verified that a press in the console closes the panel.");
+    Ok(())
+}
+
+/// Press and release the icon as macOS reports it: first a press in another process, which
+/// owns the menu bar, then the action of the button. A real press would move the pointer of
+/// the owner, so this check calls the two entry points itself.
+fn check_icon_press() -> Result<(), String> {
+    let icon = |c: &Controller| {
+        let button = c.state().item.button(c.mtm()).expect("status bar button");
+        let window = button.window().expect("status bar window");
+        (button, window.frame())
+    };
+    main_call(|c| {
+        c.open();
+        ignore_other_apps(c);
+    });
+    until(panel_open, "the panel before the icon press")?;
+    main_call(move |c| {
+        let (_, frame) = icon(c);
+        c.press(None, NSPoint::new(frame.mid().x, frame.mid().y));
+    });
+    main_call(move |c| {
+        // SAFETY: The button is live and its action takes any sender.
+        unsafe { icon(c).0.performClick(None) };
+    });
+    thread::sleep(Duration::from_millis(600));
+    assert!(
+        !panel_open(),
+        "a second press of the icon left the panel open"
+    );
+    main_call(|c| {
+        c.open();
+        ignore_other_apps(c);
+    });
+    until(panel_open, "the panel before a press beside the icon")?;
+    main_call(move |c| {
+        let (_, frame) = icon(c);
+        c.press(None, NSPoint::new(frame.origin.x - 4., frame.mid().y));
+    });
+    until(
+        || !panel_open(),
+        "a press beside the icon to close the panel",
+    )?;
+    println!("Verified that a second press of the icon closes the panel.");
+    Ok(())
+}
+
+/// A jump finds no tab while the web server is off. The panel must keep the reason of the
+/// jump beside the reason of the server, and a later look must not show either again.
+fn check_failed_jump() -> Result<(), String> {
+    const REASON: &str = "no tab for the check";
+    let status = || main_call(|c| c.state().status.borrow().clone()).flatten();
+    until(
+        || {
+            main_call(|c| {
+                let row = {
+                    let snapshot = c.state().snapshot.borrow();
+                    snapshot.as_ref()?.groups.first()?.rows.first()?.clone()
+                };
+                c.open();
+                ignore_other_apps(c);
+                c.jump_failed(row, REASON.into());
+                Some(())
+            })
+            .flatten()
+            .is_some()
+        },
+        "a session row",
+    )?;
+    let stopped =
+        crate::i18n::t("The web server is stopped. Right-click the menu bar icon to start it.");
+    until(
+        || status().is_some_and(|text| text.contains(REASON) && text.contains(stopped)),
+        "both reasons of the failed jump",
+    )?;
+    main_call(|c| c.close());
+    assert_eq!(status(), None, "the next look shows an old failure");
+    println!("Verified the message of a failed jump without a web server.");
+    Ok(())
+}
+
 /// Open the console twice and verify that WebKit loads one reused window.
 fn check_console_window() -> Result<(), String> {
     on_main(|c| c.server_action(server::Action::Open));
@@ -144,6 +285,7 @@ fn check_console_window() -> Result<(), String> {
         c.server_action(server::Action::OpenSession {
             session: "panel-check".into(),
             host: "Local".into(),
+            reason: String::new(),
         })
     });
     until(
@@ -152,6 +294,7 @@ fn check_console_window() -> Result<(), String> {
     )?;
     let (second, _, _) = console_window().ok_or("console window vanished")?;
     assert_eq!(first, second, "the console opened a second window");
+    check_console_press()?;
     main_call(|c| {
         if let Some(w) = c.state().console.get() {
             w.window.close();
@@ -215,6 +358,8 @@ fn check_server_ownership(options: MenuOptions) -> Result<(), String> {
     check_console_window()?;
     click_menu(Status::Owned, crate::i18n::t("Stop Server"));
     wait_server(&mut observer, Status::Off)?;
+    check_icon_press()?;
+    check_failed_jump()?;
     on_main(|c| {
         let external = c.build_menu(Status::External);
         let edit = external
@@ -514,12 +659,17 @@ fn advance(c: &Controller, _: usize) {
     };
     PHASE.with(|phase| match phase.get() {
         0 if count == 1 && attention == 1 => {
-            c.open();phase.set(3);
+            c.open();ignore_other_apps(c);phase.set(3);
         }
         3 if s.panel.isVisible()=>{
             check_icon(c);
             assert!(s.panel.isVisible() && !s.panel.isKeyWindow());
             assert_eq!(s.panel.frame().size.width,WIDTH);
+            let root = s.panel.contentView().expect("content view");
+            let row = button(&root, sel!(jump:)).expect("a row");
+            let label = NSAccessibility::accessibilityLabel(&*row);
+            let label = label.expect("a row label").to_string();
+            assert!(label.ends_with(crate::i18n::t("Unread reply")), "{label}");
             view::check_row_text(c.mtm(), c, &s.snapshot.borrow().as_ref().unwrap().groups[0].rows[0]);
             assert_eq!(sidebar_marker(), "", "nobody cleared the reply");
             click(c,sel!(jump:));

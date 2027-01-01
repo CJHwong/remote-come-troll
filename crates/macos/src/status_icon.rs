@@ -1,5 +1,6 @@
 //! Three template-image rows mirror the session panel. All rows are bright during work.
 //! The icon rests between state changes, and sweeps its rows once when work starts or stops.
+use crate::i18n::{Lang, current, t, tf};
 use crate::worker::Request;
 use block2::RcBlock;
 use objc2::{
@@ -58,6 +59,19 @@ fn image(highlight: Option<usize>) -> Retained<NSImage> {
         "Remote Come Troll",
     ))));
     image
+}
+
+/// What VoiceOver says for the icon: the same facts that the picture and the number show.
+pub fn label(working: bool, attention: usize) -> String {
+    let mut parts = vec![t("Remote Come Troll").to_owned()];
+    if attention > 0 {
+        let count = attention.to_string();
+        parts.push(tf("{count} need you", &[("count", &count)]));
+    }
+    if working {
+        parts.push(t("Agent working").into());
+    }
+    parts.join(if current() == Lang::ZhTw { "，" } else { ", " })
 }
 
 pub struct Icon {

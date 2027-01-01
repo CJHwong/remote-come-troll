@@ -61,8 +61,24 @@ pub fn tmux(socket: &str, arguments: &[&str]) -> io::Result<String> {
         .to_owned())
 }
 
+/// The hook records each start time in the C locale, and other languages reorder or
+/// join its words. Only the time format changes: the C character set would turn
+/// other letters in a command into escape codes.
+fn process_list() -> Command {
+    let characters = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|value| !value.is_empty());
+    let mut command = Command::new("/bin/ps");
+    command.env_remove("LC_ALL").env("LC_TIME", "C");
+    if let Some(characters) = characters {
+        command.env("LC_CTYPE", characters);
+    }
+    command
+}
+
 pub fn processes() -> io::Result<HashMap<u32, Process>> {
-    let output = Command::new("/bin/ps")
+    let output = process_list()
         .args(["-axo", "pid=,ppid=,pgid=,tpgid=,lstart=,command="])
         .output()?;
     if !output.status.success() {
@@ -137,7 +153,7 @@ pub fn processes_for_roots(roots: &HashSet<u32>) -> io::Result<HashMap<u32, Proc
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let output = Command::new("/bin/ps")
+    let output = process_list()
         .args([
             "-p",
             &identifiers,

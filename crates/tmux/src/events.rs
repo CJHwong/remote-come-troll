@@ -150,10 +150,18 @@ pub struct Agent {
     pub launch: crate::commands::Launch,
 }
 
+/// How far one day was read. The size includes a last line without its end.
+#[derive(Clone, Copy)]
+struct Cursor {
+    inode: u64,
+    offset: u64,
+    size: u64,
+}
+
 pub struct Reader {
     root: PathBuf,
     host: String,
-    cursors: HashMap<PathBuf, (u64, u64)>,
+    cursors: HashMap<PathBuf, Cursor>,
     sessions: HashMap<String, Tracked>,
     sequence: u64,
 }
@@ -196,14 +204,17 @@ impl Reader {
     }
 
     fn read_file(&mut self, path: PathBuf) -> io::Result<bool> {
+        // Most days never change again, and a look at the size is cheaper than an open.
+        let metadata = fs::metadata(&path)?;
+        let known = self.cursors.get(&path).copied();
+        let same = |cursor: Cursor| cursor.inode == metadata.ino() && cursor.size == metadata.len();
+        if known.is_some_and(same) {
+            return Ok(false);
+        }
         let mut file = File::open(&path)?;
         let metadata = file.metadata()?;
-        let (inode, mut offset) = self
-            .cursors
-            .get(&path)
-            .copied()
-            .unwrap_or((metadata.ino(), 0));
-        if inode != metadata.ino() || metadata.len() < offset {
+        let mut offset = known.map_or(0, |cursor| cursor.offset);
+        if known.is_some_and(|cursor| cursor.inode != metadata.ino()) || metadata.len() < offset {
             self.cursors.clear();
             self.sessions.clear();
             return Ok(true);
@@ -229,7 +240,13 @@ impl Reader {
                 );
             }
         }
-        self.cursors.insert(path, (metadata.ino(), offset));
+        // A line can arrive after this size was taken. The next look then reads from `offset`.
+        let cursor = Cursor {
+            inode: metadata.ino(),
+            offset,
+            size: metadata.len(),
+        };
+        self.cursors.insert(path, cursor);
         Ok(false)
     }
 
@@ -406,6 +423,27 @@ mod tests {
         reader.refresh().expect("rotated read");
         assert!(!reader.sessions.contains_key("s"));
         assert_eq!(reader.sessions["replacement"].session.state.label(), "idle");
+        fs::remove_dir_all(root).expect("test cleanup");
+    }
+
+    /// Every sidebar session asks several times a second, and most days never change again.
+    #[test]
+    fn an_unchanged_day_is_not_opened_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = format!("rc-troll-days-{}", std::process::id());
+        let root = std::env::temp_dir().join(folder);
+        fs::create_dir_all(root.join("hosts")).expect("test directory");
+        let old = root.join("hosts/test-2026-11-03.jsonl");
+        let partial = b"{\"session\":\"s\",\"ts\":1,\"event\":\"Stop\"}\n{\"session\":";
+        fs::write(&old, partial).expect("old day");
+        let mut reader = Reader::new(root.clone(), "test".into());
+        reader.refresh().expect("initial read");
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o000)).expect("closed file");
+        let today = root.join("hosts/test-2026-11-04.jsonl");
+        let line = b"{\"session\":\"t\",\"ts\":2,\"event\":\"Stop\"}\n";
+        fs::write(today, line).expect("new day");
+        reader.refresh().expect("a read of the new day only");
+        assert_eq!(reader.sessions.len(), 2);
         fs::remove_dir_all(root).expect("test cleanup");
     }
 

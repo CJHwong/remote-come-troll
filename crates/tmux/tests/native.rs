@@ -806,6 +806,52 @@ fn installer_has_one_native_runtime_and_preserves_existing_configuration() {
 }
 
 #[test]
+fn installer_writes_through_a_linked_configuration_and_keeps_modes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let share = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+    let sandbox = Sandbox::new();
+    let home = &sandbox.root;
+    let dotfiles = home.join("dotfiles");
+    let settings = home.join(".config/tmux");
+    fs::create_dir_all(&settings).unwrap();
+    fs::create_dir(&dotfiles).unwrap();
+    for folder in [home, &settings, &dotfiles] {
+        share(folder).unwrap();
+    }
+    let target = dotfiles.join("tmux.conf");
+    fs::write(&target, "# Shared configuration\n").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    let link = home.join(".tmux.conf");
+    symlink("dotfiles/tmux.conf", &link).unwrap();
+    let install = || {
+        success(
+            Command::new(binary())
+                .args(["install", "--home", home.to_str().unwrap(), "--apply"])
+                .output()
+                .unwrap(),
+        )
+    };
+    install();
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        Path::new("dotfiles/tmux.conf")
+    );
+    let written = fs::read_to_string(&target).unwrap();
+    assert!(written.starts_with("# Shared configuration\n"));
+    assert_eq!(written.matches("source-file").count(), 1);
+    assert_eq!(mode(&target), 0o644);
+    for folder in [home, &settings, &dotfiles] {
+        assert_eq!(mode(folder), 0o755, "{}", folder.display());
+    }
+    // A link can come before the file it names.
+    fs::remove_file(&target).unwrap();
+    install();
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(fs::read_to_string(&target).unwrap().contains("source-file"));
+}
+
+#[test]
 fn native_commands_keep_numeric_session_targets_and_content_processes() {
     let sandbox = Sandbox::new();
     sandbox.start("0", "sleep 3600");
@@ -1189,6 +1235,45 @@ fn shared_events_keep_unread_markers_and_unknown_rows_have_no_status() {
         true,
         "A new notification needs attention again"
     );
+}
+
+/// The hook records the start time in the C locale. A launcher in another locale
+/// must read the same words, or every agent loses its status.
+#[test]
+fn status_survives_a_launcher_in_another_language() {
+    let sandbox = Sandbox::new();
+    sandbox.start("source", "sleep 3600");
+    let pane = sandbox.tmux(&["display-message", "-p", "-t", "source", "#{pane_id}"]);
+    let pid = sandbox.tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}"]);
+    let started = success(
+        Command::new("/bin/ps")
+            .env("LC_ALL", "C")
+            .args(["-p", &pid, "-o", "lstart="])
+            .output()
+            .unwrap(),
+    );
+    append_event(
+        &event_file(&sandbox),
+        serde_json::json!({
+            "event": "UserPromptSubmit",
+            "session": "first",
+            "agent": "codex",
+            "agent_pid": pid.parse::<u32>().unwrap(),
+            "agent_start": started.trim(),
+            "tmux": pane,
+            "ts": 1,
+        }),
+    );
+    for variable in ["LC_ALL", "LC_TIME", "LANG"] {
+        let output = sandbox
+            .command("source", "dump")
+            .env_remove("LC_ALL")
+            .env(variable, "zh_TW.UTF-8")
+            .output()
+            .unwrap();
+        let rows: serde_json::Value = serde_json::from_str(&success(output)).unwrap();
+        assert_eq!(rows[0]["state"], "working", "{variable}");
+    }
 }
 
 #[test]
@@ -5887,6 +5972,59 @@ fn monitor_retains_polling_if_the_control_observer_fails() {
     monitor_polling(false);
 }
 
+/// Nobody can press the prefix key in a session without a terminal, so the
+/// shortcut observer must leave the tmux server alone there.
+#[test]
+fn shortcut_observer_rests_until_a_terminal_attaches() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    sandbox.start("quiet", "sleep 3600");
+    let real_tmux = success(Command::new("which").arg("tmux").output().unwrap());
+    let bin = sandbox.root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let log = sandbox.root.join("control-input");
+    fs::write(&log, "").unwrap();
+    let wrapper = bin.join("tmux");
+    let (input, real) = (quote(log.to_str().unwrap()), quote(&real_tmux));
+    fs::write(
+        &wrapper,
+        format!("#!/bin/sh\n[ \"$3\" = -C ] && {{ tee -a {input} | {real} \"$@\"; exit; }}\nexec {real} \"$@\"\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut monitor = sandbox
+        .command("quiet", "monitor")
+        .env("PATH", path)
+        .spawn()
+        .unwrap();
+    let polls = || fs::read_to_string(&log).unwrap().lines().count();
+    let deadline = std::time::Instant::now() + SETTLE;
+    while polls() == 0 {
+        assert!(std::time::Instant::now() < deadline, "No observer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let in_one_second = || {
+        let before = polls();
+        std::thread::sleep(Duration::from_secs(1));
+        polls() - before
+    };
+    let detached = in_one_second();
+    assert!(detached <= 6, "Polls without a terminal: {detached}");
+    let mut client = Client::attach(&sandbox, "quiet");
+    client.drain(Duration::from_millis(500));
+    // A busy machine slows the fast poll, so only its difference counts.
+    let attached = in_one_second();
+    assert!(attached > 12, "Polls with a terminal: {attached}");
+    sandbox.tmux(&["detach-client", "-s", "quiet"]);
+    drop(client);
+    std::thread::sleep(Duration::from_millis(300));
+    let detached = in_one_second();
+    assert!(detached <= 6, "Polls after the detach: {detached}");
+    sandbox.tmux(&["kill-session", "-t", "quiet"]);
+    monitor.wait().unwrap();
+}
+
 fn monitor_polling(control: bool) {
     use std::os::unix::fs::PermissionsExt;
     let sandbox = Sandbox::new();
@@ -5912,10 +6050,21 @@ fn monitor_polling(control: bool) {
         )
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    fs::write(&log, "").unwrap();
     let polls = || fs::read_to_string(&log).unwrap().lines().count();
     if control {
+        // The start makes a few polls of its own, and a slow one must not count as idle.
+        let deadline = std::time::Instant::now() + SETTLE;
+        let mut seen = 0;
+        while seen == 0 || polls() != seen {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Polling never rested: {}",
+                polls()
+            );
+            seen = polls();
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        fs::write(&log, "").unwrap();
         // Load only slows polling, so a fixed window bounds the idle rate.
         std::thread::sleep(Duration::from_millis(1200));
         assert!(polls() <= 3, "Idle process polls: {}", polls());

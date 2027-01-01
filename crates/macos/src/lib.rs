@@ -22,13 +22,14 @@ use i18n::{t, tf};
 use model::{Row, Snapshot};
 use navigation::{Choice, Outcome};
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
+    DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, rc::Retained,
     runtime::AnyObject, sel,
 };
 use objc2_app_kit::*;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    ptr::NonNull,
     sync::mpsc,
 };
 
@@ -103,6 +104,45 @@ fn on_main(action: impl FnOnce(&Controller) + Send + 'static) {
     });
 }
 
+/// Pass one press to the controller, with its place on the screen.
+fn pressed(event: &NSEvent) {
+    UI.with(|ui| {
+        let Some(controller) = ui.get() else { return };
+        let window = event.window(controller.mtm());
+        // An event of another app has no window here and already uses screen coordinates.
+        let point = window.as_ref().map_or(event.locationInWindow(), |window| {
+            window.convertPointToScreen(event.locationInWindow())
+        });
+        controller.press(window.as_deref(), point);
+    });
+}
+
+/// The top edge of a screen belongs to it, and the pointer stops there over the menu bar.
+fn covers(area: NSRect, point: NSPoint) -> bool {
+    let (left, bottom) = (area.origin.x, area.origin.y);
+    (left..left + area.size.width).contains(&point.x)
+        && point.y > bottom
+        && point.y <= bottom + area.size.height
+}
+
+/// Whether a press is on the icon. Another process draws the menu bar, so a global monitor
+/// reports that press too. Each display shows the icon, but the button has one window. The
+/// icons count from the right, so that distance finds the icon on the display of the press.
+fn icon_covers(icon: NSRect, screens: &[NSRect], point: NSPoint) -> bool {
+    let corner = |at: NSPoint| {
+        let screen = screens.iter().find(|screen| covers(**screen, at))?;
+        Some(screen.max())
+    };
+    let (Some(home), Some(pressed)) = (corner(icon.mid()), corner(point)) else {
+        return covers(icon, point);
+    };
+    let moved = NSPoint::new(
+        icon.origin.x + pressed.x - home.x,
+        icon.origin.y + pressed.y - home.y,
+    );
+    covers(NSRect::new(moved, icon.size), point)
+}
+
 const WIDTH: f64 = 380.;
 fn panel_x(item: NSRect, visible: NSRect) -> f64 {
     let right = visible.origin.x + visible.size.width - 8.;
@@ -133,7 +173,8 @@ struct State {
     status: RefCell<Option<String>>,
     config_error: RefCell<Option<String>>,
     picker: RefCell<Option<PickerChoices>>,
-    monitor: RefCell<Option<Retained<AnyObject>>>,
+    /// Both watch for a press outside the open panel: one in other apps, one in this app.
+    monitors: RefCell<Vec<Retained<AnyObject>>>,
     worker: mpsc::Sender<worker::Request>,
     jumps: mpsc::Sender<(u64, Navigation)>,
     generation: Cell<u64>,
@@ -266,7 +307,10 @@ impl Controller {
     }
     /// Show the web console in the app's one console window.
     fn open_console_window(&self, url: String) {
+        // A failed jump opens the console in its place, so nobody read its reason yet.
+        let unread = self.state().status.take();
         self.close();
+        self.state().status.replace(unread);
         let console = self.console();
         if let Err(error) = console.show(&url) {
             self.open();
@@ -388,6 +432,10 @@ impl Controller {
     }
     fn open(&self) {
         let state = self.state();
+        // An error can ask for a panel that is open. One more monitor would never go away.
+        if state.anchor.get().is_some() {
+            return;
+        }
         let Some(window) = state.item.button(self.mtm()).and_then(|b| b.window()) else {
             return;
         };
@@ -400,11 +448,57 @@ impl Controller {
         // The worker always replies to Open, including for an unchanged list.
         // Display that fresh snapshot instead of briefly painting the old one.
         self.request(worker::Request::Open(true));
-        let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
-            NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown,
-            &RcBlock::new(|_| on_main(|controller| controller.close())),
+        let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
+        // A global monitor sees only the presses in other apps.
+        let others = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            mask,
+            // SAFETY: AppKit passes a live event for the time of the call.
+            &RcBlock::new(|event: NonNull<NSEvent>| pressed(unsafe { event.as_ref() })),
         );
-        state.monitor.replace(monitor);
+        // The console and Settings belong to this app, so their presses need a local one. It
+        // returns each event, and the window still gets the click.
+        let handler = RcBlock::new(|event: NonNull<NSEvent>| {
+            // SAFETY: AppKit passes a live event for the time of the call.
+            pressed(unsafe { event.as_ref() });
+            event.as_ptr()
+        });
+        // SAFETY: The handler returns the valid event that it received.
+        let own = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) };
+        state
+            .monitors
+            .borrow_mut()
+            .extend(others.into_iter().chain(own));
+    }
+    /// A press outside the panel closes it.
+    fn press(&self, window: Option<&NSWindow>, point: NSPoint) {
+        // The release of this press runs toggle:. A panel that closed now would open again.
+        if window.is_some_and(|window| self.in_panel(window)) || self.on_icon(point) {
+            return;
+        }
+        // AppKit must not lose a monitor while the monitor runs.
+        on_main(|controller| controller.close());
+    }
+    fn on_icon(&self, point: NSPoint) -> bool {
+        let button = self.state().item.button(self.mtm());
+        let Some(window) = button.and_then(|button| button.window()) else {
+            return false;
+        };
+        let screens: Vec<NSRect> = NSScreen::screens(self.mtm())
+            .iter()
+            .map(|screen| screen.frame())
+            .collect();
+        icon_covers(window.frame(), &screens, point)
+    }
+    /// The panel, or a window that it opened above itself.
+    fn in_panel(&self, window: &NSWindow) -> bool {
+        let mut current = Some(window.retain());
+        while let Some(window) = current {
+            if *window == **self.state().panel {
+                return true;
+            }
+            current = window.parentWindow();
+        }
+        false
     }
     fn close(&self) {
         let s = self.state();
@@ -412,8 +506,10 @@ impl Controller {
             return;
         }
         s.panel.orderOut(None);
-        if let Some(monitor) = s.monitor.take() {
-            // SAFETY: The monitor came from addGlobalMonitorForEvents and is removed once.
+        // The next look starts clean. An old failure says nothing about the present.
+        s.status.take();
+        for monitor in s.monitors.take() {
+            // SAFETY: The monitor came from open(), and take() lets each one go only once.
             unsafe {
                 NSEvent::removeMonitor(&monitor);
             }
@@ -453,12 +549,13 @@ impl Controller {
     /// A terminal jump found no target. Open the same session in the web console.
     fn jump_failed(&self, row: Row, message: String) {
         let s = self.state();
-        s.status.replace(Some(message));
+        s.status.replace(Some(message.clone()));
         s.picker.replace(None);
         self.draw();
         self.server_action(server::Action::OpenSession {
             session: row.id,
             host: row.web_host,
+            reason: message,
         });
     }
     fn config_error(&self, error: Option<String>) {
@@ -480,18 +577,15 @@ impl Controller {
     fn update_icon(&self, working: bool, attention: usize) {
         let state = self.state();
         if let Some(button) = state.item.button(self.mtm()) {
-            state.icon.update(
-                &button,
-                working,
-                if preferences::flag("hideBadge") {
-                    0
-                } else {
-                    attention
-                },
-            );
-            let name = NSString::from_str(t("Remote Come Troll"));
-            button.setToolTip(Some(&name));
-            button.setAccessibilityLabel(Some(&name));
+            let attention = if preferences::flag("hideBadge") {
+                0
+            } else {
+                attention
+            };
+            state.icon.update(&button, working, attention);
+            button.setToolTip(Some(&NSString::from_str(t("Remote Come Troll"))));
+            let label = status_icon::label(working, attention);
+            button.setAccessibilityLabel(Some(&NSString::from_str(&label)));
         }
     }
     fn update(&self, snapshot: Snapshot) {
@@ -735,7 +829,7 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
             status: Default::default(),
             config_error: Default::default(),
             picker: Default::default(),
-            monitor: Default::default(),
+            monitors: Default::default(),
             worker,
             jumps,
             generation: Default::default(),
@@ -755,4 +849,27 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
     });
     app.run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_press_on_the_icon_counts_on_every_display() {
+        let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        // The second display stands left of the first one and is taller.
+        let screens = [rect(0., 0., 1512., 982.), rect(-1920., 0., 1920., 1080.)];
+        let icon = rect(1077., 949., 34., 33.);
+        let hit = |x, y| icon_covers(icon, &screens, NSPoint::new(x, y));
+        assert!(hit(1090., 960.));
+        assert!(hit(1090., 982.), "the pointer rests on the top edge");
+        assert!(!hit(1076., 960.), "the icon of another app");
+        assert!(!hit(1112., 960.), "the icon of another app");
+        assert!(!hit(1090., 940.), "the panel or a window below the icon");
+        // 435 points left of the right edge, as on the first display.
+        assert!(hit(-430., 1070.));
+        assert!(!hit(-440., 1070.));
+        assert!(!hit(-430., 1040.));
+    }
 }

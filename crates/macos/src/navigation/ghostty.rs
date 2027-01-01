@@ -2,8 +2,12 @@ use super::{
     Target, path_matches,
     run::{Runner, words},
 };
-use crate::i18n::tf;
-use std::{collections::HashMap, path::Path};
+use crate::i18n::{t, tf};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Tab {
@@ -35,10 +39,46 @@ tell application "Ghostty"
     return out
 end tell"#;
 
-pub(super) fn enumerate(runner: &Runner) -> Vec<Tab> {
-    runner
-        .run("/usr/bin/osascript", &words(&["-e", ENUMERATE]))
-        .unwrap_or_default()
+/// Whether macOS refused the last Apple event to Ghostty. Diagnostics shows it.
+pub(crate) static REFUSED: AtomicBool = AtomicBool::new(false);
+
+const BLOCKED: &str =
+    "macOS blocks control of Ghostty. Allow it in System Settings, Privacy & Security, Automation.";
+
+/// Run one script that controls Ghostty. A refusal by macOS gets words that name the
+/// permission, because its own text does not say where to change it.
+fn control(runner: &Runner, arguments: &[&str]) -> Result<String, String> {
+    explain(runner.run("/usr/bin/osascript", &words(arguments)))
+}
+
+fn explain(result: Result<String, String>) -> Result<String, String> {
+    let refused = matches!(&result, Err(error) if error.contains("(-1743)"));
+    // An empty listing can mean that Ghostty does not run, which proves no permission.
+    if refused
+        || result
+            .as_ref()
+            .is_ok_and(|output| !output.trim().is_empty())
+    {
+        REFUSED.store(refused, Ordering::Relaxed);
+    }
+    if refused {
+        return Err(t(BLOCKED).into());
+    }
+    result
+}
+
+/// The open tabs. Only a refusal is an error: a jump can still go on without a listing that
+/// failed for another reason.
+pub(super) fn enumerate(runner: &Runner) -> Result<Vec<Tab>, String> {
+    parse_tabs(control(runner, &["-e", ENUMERATE]))
+}
+
+fn parse_tabs(listing: Result<String, String>) -> Result<Vec<Tab>, String> {
+    let listing = match listing {
+        Err(error) if error == t(BLOCKED) => return Err(error),
+        other => other.unwrap_or_default(),
+    };
+    Ok(listing
         .lines()
         .filter_map(|line| {
             let [window, tab, name, folder, tty, surface] =
@@ -52,7 +92,7 @@ pub(super) fn enumerate(runner: &Runner) -> Vec<Tab> {
                 surface: String::from(surface),
             })
         })
-        .collect()
+        .collect())
 }
 
 pub(super) fn pick_labels(tabs: &[Tab]) -> Vec<String> {
@@ -147,11 +187,8 @@ pub(super) fn focus(runner: &Runner, tab: &Tab) -> Result<(), String> {
             activate
         end tell
     end run"#;
-    runner
-        .run(
-            "/usr/bin/osascript",
-            &words(&["-e", script, &tab.window, &tab.tab, &tab.surface, &tab.tty]),
-        )
+    let arguments = ["-e", script, &tab.window, &tab.tab, &tab.surface, &tab.tty];
+    control(runner, &arguments)
         .map(|_| ())
         .map_err(|e| tf("could not select the tab: {error}", &[("error", &e)]))
 }
@@ -170,8 +207,7 @@ pub(super) fn new_tab(runner: &Runner, command: &str) -> Result<(), String> {
             activate
         end tell
     end run"#;
-    runner
-        .run("/usr/bin/osascript", &words(&["-e", script, command]))
+    control(runner, &["-e", script, command])
         .map(|_| ())
         .map_err(|e| tf("could not open a tab: {error}", &[("error", &e)]))
 }
@@ -180,4 +216,24 @@ pub(super) fn activate(runner: &Runner, name: &str) {
     let script =
         format!(r#"if application "{name}" is running then tell application "{name}" to activate"#);
     let _ = runner.run("/usr/bin/osascript", &words(&["-e", &script]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_listing_names_the_permission() {
+        let refusal =
+            "31:50: execution error: Not authorized to send Apple events to Ghostty. (-1743)";
+        let error = parse_tabs(explain(Err(refusal.into()))).unwrap_err();
+        assert!(error.contains("Automation"), "{error}");
+        assert!(REFUSED.load(Ordering::Relaxed));
+        explain(Ok(String::new())).unwrap();
+        assert!(REFUSED.load(Ordering::Relaxed), "Ghostty may not run");
+        let other = parse_tabs(explain(Err("command timed out".into())));
+        assert_eq!(other, Ok(Vec::new()));
+        explain(Ok("a tab".into())).unwrap();
+        assert!(!REFUSED.load(Ordering::Relaxed));
+    }
 }

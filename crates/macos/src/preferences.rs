@@ -50,6 +50,8 @@ enum Action {
     SetUp(&'static str),
     Login,
     LoginSettings,
+    /// Open the list where macOS keeps the permission to control other apps.
+    Automation,
     Flag(&'static str),
     Add,
     PickAlias,
@@ -90,6 +92,18 @@ enum Region {
     Chrome,
     Body,
     Live,
+}
+
+fn open_automation() -> Result<(), String> {
+    const PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(PANE)
+        .status()
+        .map_err(|error| error.to_string())?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(format!("open exited with {status}."))
 }
 
 fn ns(s: &str) -> Retained<NSString> {
@@ -1189,6 +1203,7 @@ impl Controller {
             }
             Action::Login => login::toggle()?,
             Action::LoginSettings => login::open_settings(),
+            Action::Automation => open_automation()?,
             Action::Protect => self.toggle_protection()?,
             Action::Flag(key) => {
                 set_flag(key, !flag(key));
@@ -2264,6 +2279,13 @@ fn check_fixtures(c: &Controller) {
     ));
     w.page.set(Diagnostics);
     shoot("DiagnosticsRunning");
+    assert!(!w.has_action(|a| matches!(a, Action::Automation)));
+    crate::navigation::refuse_control(true);
+    c.draw_settings();
+    assert!(w.has_action(|a| matches!(a, Action::Automation)));
+    shoot("DiagnosticsAutomation");
+    crate::navigation::refuse_control(false);
+    c.draw_settings();
     assert!(shows_text(
         &w.window.contentView().unwrap(),
         &tf(
@@ -2280,6 +2302,16 @@ fn check_fixtures(c: &Controller) {
     stopped["running"] = Value::Bool(false);
     c.server_updated(owned.clone(), Some(stopped));
     shoot("PhoneStopped");
+    let mut restarting = fixture_phone(vec![fixture_device(4, "paired", Some(3600))], false);
+    restarting["running"] = Value::Bool(false);
+    restarting["restarting"] = Value::Bool(true);
+    c.server_updated(owned.clone(), Some(restarting));
+    let phone = |wanted: fn(&PhoneAction) -> bool| {
+        w.has_action(|a| matches!(a, Action::Server(server::Action::Phone(a)) if wanted(a)))
+    };
+    assert!(phone(|a| matches!(a, PhoneAction::Stop)));
+    assert!(!phone(|a| matches!(a, PhoneAction::Start)));
+    shoot("PhoneRestarting");
     let mut external = server::Snapshot::new(server::Status::External, "127.0.0.1:8787");
     external.console = Some(format!(
         "The process listening on the server port (pid 4242) is not an rc-troll binary. {}",

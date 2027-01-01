@@ -154,14 +154,14 @@ pub fn run(given: Vec<String>) -> io::Result<()> {
         backup(&home, &home.join(".config/tmux").join(name), &backup_root)?;
     }
     let staged = destination.with_extension(format!("next-{}", rt::stamp()));
-    rt::atomic_write(&staged, &fs::read(env::current_exe()?)?)?;
+    rt::write_user_file(&staged, &fs::read(env::current_exe()?)?)?;
     fs::set_permissions(&staged, fs::Permissions::from_mode(0o700))?;
     fs::rename(staged, &destination)?;
     let command = rt::quote(&destination.to_string_lossy())
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('$', "\\$");
-    rt::atomic_write(
+    rt::write_user_file(
         &config,
         include_str!("../sidebar.conf.in")
             .replace("@SIDEBAR_COMMAND@", &command)
@@ -184,7 +184,7 @@ pub fn run(given: Vec<String>) -> io::Result<()> {
         .lines()
         .any(|line| line == source || line == "source-file ~/.config/tmux/window-sidebar.conf")
     {
-        rt::atomic_write(
+        rt::write_user_file(
             &main,
             format!("{}\n\n{source}\n", existing.trim_end()).as_bytes(),
         )?;
@@ -492,7 +492,7 @@ fn preserve_hook_guards(home: &Path) -> io::Result<()> {
         (config, home.join(".config/tmux/sidebar_agents.py")),
     ] {
         if enabled {
-            rt::atomic_write(&path, b"")?;
+            rt::write_user_file(&path, b"")?;
         }
     }
     println!(
