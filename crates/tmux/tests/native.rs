@@ -6050,10 +6050,21 @@ fn monitor_polling(control: bool) {
         )
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    fs::write(&log, "").unwrap();
     let polls = || fs::read_to_string(&log).unwrap().lines().count();
     if control {
+        // The start makes a few polls of its own, and a slow one must not count as idle.
+        let deadline = std::time::Instant::now() + SETTLE;
+        let mut seen = 0;
+        while seen == 0 || polls() != seen {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Polling never rested: {}",
+                polls()
+            );
+            seen = polls();
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        fs::write(&log, "").unwrap();
         // Load only slows polling, so a fixed window bounds the idle rate.
         std::thread::sleep(Duration::from_millis(1200));
         assert!(polls() <= 3, "Idle process polls: {}", polls());
