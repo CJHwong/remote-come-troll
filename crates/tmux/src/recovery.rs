@@ -806,7 +806,7 @@ fn plan_with_reader(options: &Options, reader: &mut Reader) -> io::Result<Plan> 
         let running = processes
             .get(&pane.command.command_pid)
             .is_some_and(|process| {
-                process.started == pane.command.command_start
+                rc_troll_session::same_start(&pane.command.command_start, &process.started)
                     && model::belongs(
                         pane.command.command_pid,
                         *roots.get(pane.pane_id.as_str()).unwrap_or(&0),

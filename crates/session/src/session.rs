@@ -89,6 +89,8 @@ pub struct Session {
     pub last: i64,
     // A reminder can arrive well after the last actual change of phase.
     pub phase_at: Option<i64>,
+    /// When the main agent last asked. A background agent asks without a hook of its own.
+    pub prompted_at: Option<i64>,
     pub asked: i64,
     pub position: Option<Position>,
     pub ask_position: Option<Position>,
@@ -146,10 +148,9 @@ impl Session {
             return;
         }
         if let Some(pid) = e.agent_pid.filter(|p| *p > 0) {
-            let new_start = e
-                .agent_start
-                .as_ref()
-                .is_some_and(|s| !s.is_empty() && !self.started.is_empty() && s != &self.started);
+            let new_start = e.agent_start.as_ref().is_some_and(|s| {
+                !s.is_empty() && !self.started.is_empty() && !crate::same_start(&self.started, s)
+            });
             if self.pid != Some(pid) || new_start {
                 self.alive = None;
                 self.gone = None;
@@ -253,6 +254,9 @@ impl Session {
         } else {
             previous.after(&e.event, &self.agent, self.activity)
         };
+        if self.state == State::Waiting && e.event != "Notification" {
+            self.prompted_at = Some(e.ts);
+        }
         let mut asks = question
             || matches!(
                 e.event.as_str(),

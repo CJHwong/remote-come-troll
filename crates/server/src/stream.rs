@@ -185,10 +185,11 @@ fn status(
     let alive = sessions
         .iter()
         .map(|(id, s)| {
-            let live = s
-                .pid
-                .and_then(|p| processes.get(&p))
-                .is_some_and(|start| s.start.as_ref().is_none_or(|expected| expected == start));
+            let live = s.pid.and_then(|p| processes.get(&p)).is_some_and(|start| {
+                s.start
+                    .as_ref()
+                    .is_none_or(|expected| rc_troll_session::same_start(expected, start))
+            });
             (id, live)
         })
         .collect::<BTreeMap<_, _>>();

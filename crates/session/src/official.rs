@@ -11,6 +11,13 @@ pub fn supersedes(published_ms: i64, hook_seconds: i64) -> bool {
     published_ms > hook_seconds.saturating_mul(1000).saturating_add(1500)
 }
 
+/// Whether the published prompt is the last one of the main agent. The hook has whole seconds.
+fn prompted(published_ms: i64, session: &Session) -> bool {
+    session
+        .prompted_at
+        .is_some_and(|at| (published_ms - at * 1000 - 500).abs() <= 2000)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Official {
     Busy,
@@ -35,15 +42,22 @@ impl Official {
         matches!(self, Self::Idle | Self::Shell)
     }
 
-    /// Whether a prompt is still open after a turn that ended later. A background agent asks while
-    /// the main agent goes on, and the hooks of that turn say nothing about the prompt. `read_ms`
-    /// is when the file was read. Only a read after the turn shows that the prompt outlived it.
+    /// Whether a prompt is still open after a later hook. A background agent asks while the main
+    /// agent goes on, and the hooks of the main agent say nothing about the prompt. `read_ms` is
+    /// when the file was read.
     pub fn outlives(self, published_ms: i64, read_ms: i64, session: &Session) -> bool {
-        self == Self::Waiting
-            && published_ms > 0
-            && matches!(session.state, State::Idle | State::Starting)
-            && session.blocking.is_empty()
-            && supersedes(read_ms, session.phase_time())
+        if self != Self::Waiting || published_ms <= 0 {
+            return false;
+        }
+        // Claude Code leaves this status at once after the answer. A read from before the last
+        // hook can thus only show a closed prompt of the main agent, and that one has its own
+        // hook. A wait for the next read would change the row for a moment at each hook.
+        let open = supersedes(read_ms, session.phase_time()) || !prompted(published_ms, session);
+        match session.state {
+            State::Idle | State::Starting => open && session.blocking.is_empty(),
+            State::Running => open,
+            _ => false,
+        }
     }
 
     /// The number of background tasks to show. The hook counts them only when a turn ends. This
@@ -96,7 +110,13 @@ mod tests {
         session.phase_at = Some(200);
         let outlives = |session: &Session, read| Official::Waiting.outlives(100_000, read, session);
         assert!(outlives(&session, 210_000));
-        assert!(!outlives(&session, 195_000), "read before the turn ended");
+        assert!(outlives(&session, 195_000), "the turn ended a moment ago");
+        session.prompted_at = Some(100);
+        assert!(
+            !outlives(&session, 195_000),
+            "the main agent asked, and it ended"
+        );
+        session.prompted_at = None;
         assert!(!Official::Busy.outlives(100_000, 210_000, &session));
         assert!(!Official::Waiting.outlives(0, 210_000, &session), "no time");
         session.state = State::Starting;
@@ -104,10 +124,32 @@ mod tests {
         session.blocking = "permission".into();
         assert!(!outlives(&session, 210_000), "the log has the prompt");
         session.blocking.clear();
-        for state in [State::Running, State::Ended] {
-            session.state = state;
-            assert!(!outlives(&session, 210_000), "{state:?}");
-        }
+        session.state = State::Ended;
+        assert!(!outlives(&session, 210_000));
+    }
+
+    #[test]
+    fn a_prompt_of_a_background_agent_shows_while_the_main_agent_works() {
+        let mut session = Session::default();
+        session.state = State::Running;
+        session.phase_at = Some(200);
+        let outlives = |session: &Session, read| Official::Waiting.outlives(100_400, read, session);
+        assert!(
+            outlives(&session, 195_000),
+            "each hook of the main agent is later"
+        );
+        session.blocking = "permission".into();
+        assert!(
+            outlives(&session, 195_000),
+            "the reminder names the same prompt"
+        );
+        // The main agent asked at 100, and the person answered.
+        session.prompted_at = Some(100);
+        assert!(!outlives(&session, 195_000), "an old read");
+        assert!(outlives(&session, 210_000), "a new read still shows one");
+        session.prompted_at = Some(90);
+        assert!(outlives(&session, 195_000), "an earlier question");
+        assert!(!Official::Busy.outlives(100_400, 210_000, &session));
     }
 
     #[test]

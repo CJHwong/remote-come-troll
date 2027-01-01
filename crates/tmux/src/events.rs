@@ -362,11 +362,7 @@ fn valid(
     let Some(process) = processes.get(&pid) else {
         return false;
     };
-    (session.started.is_empty()
-        || session
-            .started
-            .split_whitespace()
-            .eq(process.started.split_whitespace()))
+    (session.started.is_empty() || rc_troll_session::same_start(&session.started, &process.started))
         && belongs(pid, root, processes)
 }
 
@@ -648,7 +644,10 @@ mod tests {
         assert_eq!(parent(&reader).state(prompt, 110), "waiting");
         assert_eq!(parent(&reader).state(None, 110), "done");
         put(&mut reader, json!({"event":"UserPromptSubmit","ts":120}));
-        assert_eq!(parent(&reader).state(prompt, 130), "working");
+        assert_eq!(parent(&reader).state(prompt, 120), "waiting", "still open");
+        assert_eq!(parent(&reader).state(prompt, 130), "waiting");
+        let answered = Some((Official::Busy, 131_000));
+        assert_eq!(parent(&reader).state(answered, 131), "working");
     }
 
     #[test]

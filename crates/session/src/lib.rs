@@ -10,6 +10,8 @@ mod session;
 pub use session::{Accent, Event, Session, duration};
 mod official;
 pub use official::{Official, supersedes};
+mod start;
+pub use start::same_start;
 mod store;
 pub use store::{Action, FileCursor, LiveRow, Memory, Receipt, Store, Visible};
 

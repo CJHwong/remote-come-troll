@@ -163,7 +163,11 @@ fn open(runner: &Runner, target: &Target) -> Result {
             .next()
             .ok_or_else(|| t("cannot verify that session process"))?;
         if stat.starts_with('Z')
-            || (!target.started.is_empty() && fields.ne(target.started.split_whitespace()))
+            || (!target.started.is_empty()
+                && !rc_troll_session::same_start(
+                    &target.started,
+                    &fields.collect::<Vec<_>>().join(" "),
+                ))
         {
             return Err("that session process has ended or changed".into());
         }
