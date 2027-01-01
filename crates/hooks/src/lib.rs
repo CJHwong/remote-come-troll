@@ -7,7 +7,7 @@ use std::{
     ffi::CStr,
     fs::{DirBuilder, File, OpenOptions},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -43,27 +43,61 @@ fn state_directory() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("no events directory"))
 }
 
-fn clock() -> io::Result<(i64, String)> {
+fn clock() -> io::Result<i64> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
-        .as_secs() as libc::time_t;
+        .as_secs();
+    Ok(now as i64)
+}
+
+/// The calendar date in the time zone of this machine.
+fn local_date(ts: i64) -> io::Result<String> {
+    let time = ts as libc::time_t;
     let mut tm = std::mem::MaybeUninit::uninit();
-    // SAFETY: now and the MaybeUninit pointer are valid for the call.
-    if unsafe { libc::localtime_r(&now, tm.as_mut_ptr()) }.is_null() {
+    // SAFETY: time and the MaybeUninit pointer are valid for the call.
+    if unsafe { libc::localtime_r(&time, tm.as_mut_ptr()) }.is_null() {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: localtime_r returned a non-null pointer, so tm is initialized.
     let tm = unsafe { tm.assume_init() };
-    Ok((
-        now as i64,
-        format!(
-            "{:04}-{:02}-{:02}",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday
-        ),
+    Ok(format!(
+        "{:04}-{:02}-{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday
     ))
+}
+
+/// Two places on Earth are never more than two dates apart.
+const ZONE_SPAN_SECONDS: i64 = 2 * 86400;
+
+/// The day whose log takes an event of `host` now. The readers order events by file name first,
+/// so after a trip to an earlier time zone the newest log goes on until the date catches up.
+/// A log from further ahead comes from a wrong clock, and it must not hold every later event.
+pub fn log_day(hosts: &Path, host: &str, now: i64) -> io::Result<String> {
+    let today = local_date(now)?;
+    let latest = local_date(now + ZONE_SPAN_SECONDS)?;
+    let prefix = format!("{host}-");
+    let day_of = |name: &str| {
+        let day = name.strip_prefix(&prefix)?.strip_suffix(".jsonl")?;
+        is_date(day).then(|| day.to_owned())
+    };
+    let newest = std::fs::read_dir(hosts)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| day_of(entry.ok()?.file_name().to_str()?))
+        .filter(|day| *day <= latest)
+        .max();
+    Ok(newest.map_or(today.clone(), |day| day.max(today)))
+}
+
+fn is_date(text: &str) -> bool {
+    let fits = |(at, byte): (usize, u8)| match at {
+        4 | 7 => byte == b'-',
+        _ => byte.is_ascii_digit(),
+    };
+    text.len() == 10 && text.bytes().enumerate().all(fits)
 }
 
 fn hostname() -> io::Result<String> {
@@ -90,6 +124,7 @@ fn append(root: &Path, host: &str, day: &str, record: &Value) -> io::Result<()> 
         .mode(0o700)
         .create(&hosts)?;
     let mut file = OpenOptions::new()
+        .read(true)
         .append(true)
         .create(true)
         .mode(0o600)
@@ -98,7 +133,13 @@ fn append(root: &Path, host: &str, day: &str, record: &Value) -> io::Result<()> 
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("event log is not a regular file"));
     }
-    let mut bytes = serde_json::to_vec(record)?;
+    // A crash or a full disk can cut the last line. Close it, or it takes this record with it.
+    let mut bytes = if ends_inside_a_line(&file)? {
+        vec![b'\n']
+    } else {
+        Vec::new()
+    };
+    serde_json::to_writer(&mut bytes, record)?;
     bytes.push(b'\n');
     // One O_APPEND write keeps this JSON line together beside independent hook processes.
     if file.write(&bytes)? != bytes.len() {
@@ -108,6 +149,21 @@ fn append(root: &Path, host: &str, day: &str, record: &Value) -> io::Result<()> 
         ));
     }
     Ok(())
+}
+
+fn ends_inside_a_line(file: &File) -> io::Result<bool> {
+    let size = file.metadata()?.len();
+    let mut last = [b'\n'];
+    if size > 0 {
+        file.read_exact_at(&mut last, size - 1)?;
+    }
+    Ok(last[0] != b'\n')
+}
+
+fn save(ts: i64, record: &Value) -> io::Result<()> {
+    let (root, host) = (state_directory()?, hostname()?);
+    let day = log_day(&root.join("hosts"), &host, ts)?;
+    append(&root, &host, &day, record)
 }
 
 fn one_line(text: &str, limit: usize) -> String {
@@ -400,7 +456,7 @@ fn capture(agent: &str, input: impl Read) -> io::Result<bool> {
     } else {
         agent
     };
-    let (ts, day) = clock()?;
+    let ts = clock()?;
     // A non-exec wrapper supplies the agent PID. A direct hook uses its actual parent.
     // SAFETY: getppid has no preconditions.
     let parent = unsafe { libc::getppid() };
@@ -408,7 +464,7 @@ fn capture(agent: &str, input: impl Read) -> io::Result<bool> {
     let Some(record) = hook_record(agent, payload, ts, pid) else {
         return Ok(false);
     };
-    append(&state_directory()?, &hostname()?, &day, &record)?;
+    save(ts, &record)?;
     let in_a_pane = record["tmux"].is_string() && record["tty"].is_string();
     Ok(record["event"] == "SessionStart" && in_a_pane)
 }
@@ -443,13 +499,8 @@ pub fn run_end(session: &str) -> Result<(), String> {
         ));
     }
     let write = || -> io::Result<()> {
-        let (ts, day) = clock()?;
-        append(
-            &state_directory()?,
-            &hostname()?,
-            &day,
-            &json!({"ts":ts,"event":"RunEnd","session":session}),
-        )
+        let ts = clock()?;
+        save(ts, &json!({"ts":ts,"event":"RunEnd","session":session}))
     };
     write().map_err(|e| format!("{prefix}: {e}"))
 }
@@ -597,6 +648,32 @@ mod tests {
             Some(one_line(&desired, 200))
         );
         assert_eq!(index_title(&mut stream, "absent").unwrap(), None);
+    }
+
+    #[test]
+    fn the_newest_log_of_this_host_takes_the_event_unless_its_date_is_impossible() {
+        let hosts = tempfile::tempdir().unwrap();
+        let now = clock().unwrap();
+        let (today, tomorrow) = (local_date(now), local_date(now + 86400));
+        let (today, tomorrow) = (today.unwrap(), tomorrow.unwrap());
+        let day = || log_day(hosts.path(), "desk", now).unwrap();
+        let add = |name: String| fs::write(hosts.path().join(name), "").unwrap();
+        assert_eq!(
+            log_day(&hosts.path().join("none"), "desk", now).unwrap(),
+            today
+        );
+        for other in [
+            "desk-2000-01-01",
+            "desk-2099-01-01",
+            "desk-9",
+            "desk-zzzz-zz-zz",
+        ] {
+            add(format!("{other}.jsonl"));
+        }
+        add(format!("desk-two-{tomorrow}.jsonl"));
+        assert_eq!(day(), today);
+        add(format!("desk-{tomorrow}.jsonl"));
+        assert_eq!(day(), tomorrow);
     }
 
     #[test]

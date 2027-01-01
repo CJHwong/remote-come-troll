@@ -451,12 +451,18 @@ class StreamEventsTests(unittest.TestCase):
     def test_foreign_cursor_is_rejected(self):
         self.assert_error(self.start({"../secret": cursor(b"")}), "invalid filename")
 
-    def test_malformed_record_is_rejected_before_transmission(self):
-        self.write(content=b"not json\n")
+    def test_malformed_lines_arrive_but_never_reach_the_session_state(self):
+        # A crash or a full disk can cut a line. The receiver keeps the same bytes, because the
+        # offsets count them, and every reader skips the line.
+        torn = b'{"session":"torn","ts":1' + record("lost")
+        content = b"not json\n[1]\n\0\0\n" + torn + record("sample")
+        self.write(content=content)
         consumer = self.start()
-        consumer.next("hello")
-        self.assertEqual(consumer.next()["type"], "error")
-        self.assertEqual(consumer.process.wait(timeout=3), 1)
+        chunk = consumer.next("chunk")
+        self.assertEqual(base64.b64decode(chunk["content"]), content)
+        self.assertEqual(consumer.next("status")["alive"], {"sample": True})
+        resumed = self.start({TODAY: cursor(content)})
+        self.assertEqual(resumed.next("status")["alive"], {"sample": True})
 
     def test_source_truncation_is_rejected(self):
         path = self.write()

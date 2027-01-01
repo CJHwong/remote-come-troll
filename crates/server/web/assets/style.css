@@ -2664,8 +2664,42 @@ body::-webkit-scrollbar,
   transition: transform 0.15s ease;
 }
 
-.tools[open] .chev {
+.tools[open] .chev,
+.compacted[open] .chev {
   transform: rotate(90deg);
+}
+
+.compacted {
+  margin: 14px 0;
+}
+
+.compacted summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  color: var(--muted);
+  font-size: 13px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.compacted summary::-webkit-details-marker {
+  display: none;
+}
+
+.compacted summary::after {
+  flex: 1;
+  border-top: 1px solid var(--line);
+  content: "";
+}
+
+.compacted-text {
+  margin-top: 6px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  padding: 10px;
 }
 
 .tool-list {
