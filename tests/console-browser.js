@@ -485,6 +485,31 @@ async (page) => {
     await tablet.close();
   }
 
+  // Each tool keeps its icon. The names need a wide header, so the title keeps its room.
+  async function checkToolNames() {
+    const tools = ["search", "tasks", "files", "screen"];
+    for (const [viewport, touch, named] of [
+      [DESKTOP, false, true], [{ width: 820, height: 800 }, false, false], [FOLDABLE, true, false], [{ width: 930, height: 1033 }, true, false], [{ width: 1200, height: 900 }, true, true],
+    ]) {
+      const { tab, close } = await open(viewport, touch);
+      await choose(tab, "needle");
+      const seen = await tab.evaluate((names) => {
+        const shown = (node) => Boolean(node?.getClientRects().length);
+        const bar = document.querySelector(".topbar");
+        return {
+          icons: names.filter((name) => shown(document.querySelector(`#${name}-btn svg`))).length,
+          labels: names.filter((name) => shown(document.querySelector(`#${name}-btn .tool-label`))).length,
+          title: document.querySelector(".head").getBoundingClientRect().width,
+          fits: names.every((name) => document.querySelector(`#${name}-btn`).getBoundingClientRect().right <= bar.getBoundingClientRect().right),
+        };
+      }, tools);
+      const words = `${viewport.width} px: ${JSON.stringify(seen)}`;
+      expect(seen.icons === 4 && seen.labels === (named ? 4 : 0), `the tools show the wrong parts at ${words}`);
+      expect(seen.fits && seen.title >= 150, `the tools leave too little room at ${words}`);
+      await close();
+    }
+  }
+
   // A new order moves the open session out of sight, and the list follows it.
   async function checkFollow() {
     const { tab, close } = await open({ width: 1280, height: 520 }, false);
@@ -3122,7 +3147,7 @@ async (page) => {
     await checkFocusClear();
     await checkJumpPalette();
     await Promise.all([
-      checkKeys(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
+      checkKeys(), checkToolNames(), checkAgents(), checkNewSession(), checkNewSessionCancel(), checkNewSessionHostChange(),
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);

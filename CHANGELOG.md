@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The session tools in the header always show their icons. Search has a name too when
+  the header is wide enough.
+
 ## [0.21.0] - 2027-01-01
 
 ### Added
