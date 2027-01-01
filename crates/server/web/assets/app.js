@@ -157,6 +157,13 @@ const storage = {
       /* private mode */
     }
   },
+  keys() {
+    try {
+      return Object.keys(localStorage);
+    } catch {
+      return [];
+    }
+  },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -1018,7 +1025,8 @@ function turnMarker(index) {
 
 function waitingTurnHtml(entry) {
   const bubble = entry.shown ? `<div class="bubble">${escapeHtml(entry.shown)}</div>` : "";
-  const edit = ["failed", "unsure"].includes(entry.state) ? `<button class="plain" type="button" data-edit>${escapeHtml(t("Edit"))}</button>` : "";
+  const edit = ["failed", "unsure"].includes(entry.state)
+    ? `<button class="plain" type="button" data-edit>${escapeHtml(t("Edit"))}</button><button class="plain" type="button" data-discard>${escapeHtml(t("Discard"))}</button>` : "";
   const note = outbox.noteOf(entry);
   const delivery = note ? `<p class="delivery" role="status">${escapeHtml(note)}${edit}</p>` : "";
   const content = `${userImagesHtml(entry.images)}${bubble}`;
@@ -2355,8 +2363,40 @@ function loadComposerDraft() {
   if (ui.draftKey === key) return;
   ui.draftKey = key;
   composerEl.value = key ? storedDraft(key) : "";
-  if (key) attachments.restore(key);
+  if (key) {
+    attachments.restore(key);
+    void restoreUnsent(key);
+  }
   resizeComposer();
+}
+
+// A sent message leaves the box, so a copy stays on the device until the server has it.
+const restoredUnsent = new Set();
+const unsentPrefix = (key) => `rct.unsent.${encodeURIComponent(key)}/`;
+
+function keepUnsent(key, { requestId, text, shown, after, command, state: progress, reason, ts, attached }) {
+  const copy = { requestId, text, shown, after, command, state: progress, reason, ts, parts: attached.length };
+  storage.set(unsentPrefix(key) + requestId, JSON.stringify(copy));
+}
+
+function forgetUnsent(key, entry) {
+  storage.remove(unsentPrefix(key) + entry.requestId);
+  if (entry.attached.length) attachments.forget(entry.requestId);
+}
+
+/** Shows what the last page could not confirm. It is never sent again by itself. */
+async function restoreUnsent(key) {
+  if (restoredUnsent.has(key)) return;
+  restoredUnsent.add(key);
+  const copies = storage.keys().filter((name) => name.startsWith(unsentPrefix(key)))
+    .map((name) => JSON.parse(storage.get(name)))
+    .sort((one, other) => one.ts.localeCompare(other.ts));
+  for (const copy of copies) {
+    outbox.restore(key, copy, copy.parts ? await attachments.kept(key, copy.requestId) : []);
+  }
+  if (!copies.length || selectionKey() !== key) return;
+  if (ui.messagesSessionId === key) settleOutbox(key, ui.messages);
+  refreshOutbox();
 }
 
 function persistComposerDraft() {
@@ -2400,7 +2440,10 @@ function applyMessages(selected) {
 }
 
 function settleOutbox(key, messages) {
-  for (const entry of outbox.settle(key, messages)) attachments.release(entry.attached);
+  for (const entry of outbox.settle(key, messages)) {
+    attachments.release(entry.attached);
+    forgetUnsent(key, entry);
+  }
 }
 
 function apply(data) {
@@ -2836,7 +2879,18 @@ function editUnsent(id) {
   composerEl.value = [entry.text, composerEl.value].filter(Boolean).join("\n");
   saveDraft(key, composerEl.value);
   attachments.putBack(key, entry.attached);
+  forgetUnsent(key, entry);
   resizeComposer();
+  refreshOutbox();
+  composerEl.focus();
+}
+
+function discardUnsent(id) {
+  const key = selectionKey();
+  const entry = outbox.take(key, id);
+  if (!entry) return;
+  attachments.release(entry.attached);
+  forgetUnsent(key, entry);
   refreshOutbox();
   composerEl.focus();
 }
@@ -2882,10 +2936,10 @@ async function deliverMessage(session, text, options = {}) {
     shown = text.trim(),
     draftKey = sessionKey(session.id, session.host),
     command = false,
+    // One id per click. The server remembers recent ids, so a replay of this request
+    // cannot paste twice. A new click is a new request.
+    requestId = newRequestId(),
   } = options;
-  // One id per click. The server remembers recent ids, so a replay of this request
-  // cannot paste twice. A new click is a new request.
-  const requestId = newRequestId();
   const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId, requestId };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
@@ -2894,6 +2948,7 @@ async function deliverMessage(session, text, options = {}) {
   if (terminalView) terminalView.refusal = "";
   const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
   const entry = outbox.post(draftKey, { requestId, text: text.trim(), shown, images, attached, after: ui.after, command });
+  keepUnsent(draftKey, entry);
   ui.anchorUser = true;
   ui.scrollBottom = false;
   refreshOutbox();
@@ -2912,6 +2967,7 @@ async function deliverMessage(session, text, options = {}) {
       error.code = response.ok ? "unconfirmed" : data.code;
       throw error;
     }
+    forgetUnsent(draftKey, entry);
     outbox.arrived(draftKey, entry, data.queued === true, refreshOutbox);
     // An echo can arrive before the HTTP response, even as the user switches hosts.
     const transcript = ui.messagesSessionId === draftKey ? ui.messages : recent.get(draftKey)?.messages;
@@ -2923,6 +2979,8 @@ async function deliverMessage(session, text, options = {}) {
     const unsure = controller.signal.aborted || error instanceof TypeError || ["unconfirmed", "draft_only"].includes(error.code);
     entry.state = unsure ? "unsure" : "failed";
     entry.reason = error.message;
+    // The conversation can show the message before its request fails.
+    if (outbox.waiting(draftKey).includes(entry)) keepUnsent(draftKey, entry);
     const here = selectionKey() === draftKey;
     if (!here) toast(t("A message to {session} was not confirmed. Open that session to see it.", { session: session.title || t("another session") }), "negative");
     else if (unsure || ["permission_prompt", "thread_unknown", "status_unavailable"].includes(error.code)) {
@@ -2944,14 +3002,15 @@ async function sendMessage() {
   if (hostOffline(session) || composerEl.disabled || (!text.trim() && !count)
       || attachments.busy() || !sameSelection(session) || sendBtn.disabled) return;
   const draftKey = sessionKey(session.id, session.host);
-  const attached = attachments.take(draftKey);
+  const requestId = newRequestId();
+  const attached = attachments.take(draftKey, requestId);
   const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
   const pastes = count - images.length;
   const summary = pastes > 1 ? t("{count} text pastes", { count: pastes }) : pastes ? t("Pasted text") : "";
   composerEl.value = "";
   saveDraft(draftKey, "");
   resizeComposer();
-  await deliverMessage(session, text, { attached, shown: text.trim() || summary, draftKey });
+  await deliverMessage(session, text, { attached, shown: text.trim() || summary, draftKey, requestId });
 }
 
 /* Dialogs */
@@ -5224,6 +5283,11 @@ function bind() {
     const edit = event.target.closest("[data-edit]");
     if (edit) {
       editUnsent(edit.closest(".turn").dataset.id);
+      return;
+    }
+    const discard = event.target.closest("[data-discard]");
+    if (discard) {
+      discardUnsent(discard.closest(".turn").dataset.id);
       return;
     }
     const copy = event.target.closest(".code-copy");

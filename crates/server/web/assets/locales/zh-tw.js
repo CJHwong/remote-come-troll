@@ -81,6 +81,7 @@ export default {
   "Could not start the session (HTTP {status}).": "無法啟動工作階段（HTTP {status}）。",
   "Could not verify session files.": "無法驗證工作階段檔案。",
   "Dark": "深色",
+  "Discard": "捨棄",
   "Done": "完成",
   "Drag to change the width. Double-click to reset it.": "拖曳以變更寬度。按兩下即可重設。",
   "Drop it": "捨棄",

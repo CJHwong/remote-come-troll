@@ -2751,6 +2751,75 @@ async (page) => {
     await close();
   }
 
+  // A reload must not lose a message that the server did not confirm, and must not send it.
+  async function checkUnsent() {
+    const { tab, close } = await open(DESKTOP, false);
+    const sent = [];
+    let answer = () => ({ status: 409, json: { error: "The agent is busy." } });
+    await tab.route(/sessions\/[^/]+\/(messages|attachments)$/, (route) => {
+      sent.push(route.request().url());
+      const reply = answer();
+      return reply && route.fulfill(reply);
+    });
+    const box = tab.locator("#composer");
+    const waits = tab.locator(".turn.user.pending");
+    const again = async () => {
+      await tab.reload();
+      await tab.waitForFunction(() => document.querySelector("#title")?.textContent.includes("needle")
+        && document.querySelector(".chat .turn:not(.pending)"));
+    };
+    await choose(tab, "needle");
+    await box.fill("A careful message");
+    await tab.locator("#send").click();
+    await tab.locator(".turn.user.failed").waitFor();
+    await again();
+    await waits.waitFor();
+    expect((await waits.innerText()).includes("A careful message") && (await waits.innerText()).includes("The agent is busy."), `a reload shows ${await waits.innerText()}`);
+    await waits.locator("[data-edit]").click();
+    expect((await box.inputValue()) === "A careful message" && !(await waits.count()), "Edit did not bring the message back");
+    await again();
+    expect((await box.inputValue()) === "A careful message" && !(await waits.count()), "an edited message came back twice");
+
+    // The page closes while the message, with a long paste, is on its way.
+    await box.evaluate((input) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "pasted line\n".repeat(12));
+      input.dispatchEvent(new ClipboardEvent("paste", { cancelable: true, bubbles: true, clipboardData: data }));
+    });
+    answer = () => null;
+    await tab.locator("#send").click();
+    await tab.locator(".turn.user.sending").waitFor();
+    await until(tab, () => sent.length === 2, "the message did not leave");
+    await tab.waitForTimeout(200);
+    await again();
+    await tab.locator(".turn.user.unsure").waitFor();
+    await choose(tab, "done-1");
+    expect(!(await waits.count()), "another session shows the message");
+    await choose(tab, "needle");
+    expect((await waits.count()) === 1, "a return shows the message twice");
+    await waits.locator("[data-edit]").click();
+    expect((await tab.locator("#attachments .paste-review").count()) === 1, "Edit lost the paste");
+    answer = () => ({ status: 409, json: { error: "The agent is busy." } });
+    await tab.locator("#send").click();
+    await tab.locator(".turn.user.failed").waitFor();
+    await waits.locator("[data-discard]").click();
+    expect(!(await waits.count()) && !(await box.inputValue()), "Discard kept the message");
+    await again();
+    await tab.waitForTimeout(300);
+    expect(!(await waits.count()), "a discarded message came back");
+    expect(sent.length === 3, `a reload sent the message again: ${sent.length} requests`);
+
+    // A confirmed message needs no copy.
+    answer = () => ({ json: { ok: true } });
+    await box.fill("Arrives");
+    await tab.locator("#send").click();
+    await tab.locator(".turn.user.sent").waitFor();
+    await again();
+    await tab.waitForTimeout(300);
+    expect(!(await waits.count()), "a confirmed message came back");
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2770,7 +2839,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(), checkOnce(),
+      checkComposing(), checkOnce(), checkUnsent(),
     ]);
     await checkLargeScreen();
     return "";

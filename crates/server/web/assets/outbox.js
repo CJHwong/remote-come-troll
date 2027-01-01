@@ -21,11 +21,20 @@ export function noteOf(message) {
   return note ? t(note) : "";
 }
 
+const newId = () => `out-${crypto.getRandomValues(new Uint32Array(1))[0]}`;
+
 /** `message` holds the text, what the bubble shows, the images and the attached items. */
 export function post(key, message) {
-  const entry = { ...message, id: `out-${crypto.getRandomValues(new Uint32Array(1))[0]}`, state: "sending", reason: "", ts: new Date().toISOString() };
+  const entry = { ...message, id: newId(), state: "sending", reason: "", ts: new Date().toISOString() };
   lists.set(key, [...waiting(key), entry]);
   return entry;
+}
+
+/** A message that an earlier page sent. If that page closed first, nobody knows what came of it. */
+export function restore(key, saved, attached) {
+  const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
+  const state = saved.state === "failed" ? "failed" : "unsure";
+  lists.set(key, [...waiting(key), { ...saved, state, attached, images, id: newId() }]);
 }
 
 export function take(key, id) {
