@@ -253,6 +253,8 @@
   "Remote Come Troll Settings": "遠端來戳設定",
   "Remote Come Troll version {version}": "遠端來戳版本 {version}",
   "Remote Come Troll {version} diagnostic report": "遠端來戳 {version} 診斷報告",
+  "Remote access stopped because its identity file is missing. Turn it on again to make a new address, then pair each phone again.": "遠端存取已停止，因為找不到身分檔案。請重新開啟以建立新位址，然後重新配對每支手機。",
+  "Remote access stopped unexpectedly. The server is starting it again.": "遠端存取意外停止。伺服器正在重新啟動它。",
   "Remove": "移除",
   "Remove the old direct Codex registrations in /hooks, then migrate in Details.": "在 /hooks 移除舊的直接 Codex 註冊，然後在「詳細資訊」移轉。",
   "Remove {name}?": "要移除 {name} 嗎？",

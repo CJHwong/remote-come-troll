@@ -2280,6 +2280,16 @@ fn check_fixtures(c: &Controller) {
     stopped["running"] = Value::Bool(false);
     c.server_updated(owned.clone(), Some(stopped));
     shoot("PhoneStopped");
+    let mut restarting = fixture_phone(vec![fixture_device(4, "paired", Some(3600))], false);
+    restarting["running"] = Value::Bool(false);
+    restarting["restarting"] = Value::Bool(true);
+    c.server_updated(owned.clone(), Some(restarting));
+    let phone = |wanted: fn(&PhoneAction) -> bool| {
+        w.has_action(|a| matches!(a, Action::Server(server::Action::Phone(a)) if wanted(a)))
+    };
+    assert!(phone(|a| matches!(a, PhoneAction::Stop)));
+    assert!(!phone(|a| matches!(a, PhoneAction::Start)));
+    shoot("PhoneRestarting");
     let mut external = server::Snapshot::new(server::Status::External, "127.0.0.1:8787");
     external.console = Some(format!(
         "The process listening on the server port (pid 4242) is not an rc-troll binary. {}",

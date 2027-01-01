@@ -435,6 +435,27 @@ pub(super) fn prompt_for(action: &crate::server::Action) -> Option<Prompt> {
     }
 }
 
+/// Whether the owner has remote access on. It can be down for a moment while the server
+/// starts it again. An older server does not send that field.
+pub(super) fn sharing_wanted(phone: &serde_json::Value) -> bool {
+    phone["running"] == true || phone["restarting"] == true
+}
+
+/// What is wrong with remote access, in the language of the app.
+pub(super) fn sharing_error(phone: &serde_json::Value) -> Option<String> {
+    const STOPPED: &str = "Remote access stopped unexpectedly. The server is starting it again.";
+    const NO_IDENTITY: &str = "Remote access stopped because its identity file is missing. Turn it on again to make a new address, then pair each phone again.";
+    let error = phone["error"].as_str().unwrap_or_default();
+    match error {
+        NO_IDENTITY => return Some(t(NO_IDENTITY).into()),
+        "" | STOPPED => (),
+        // A failed new start has its own reason. The server still tries again.
+        reason if phone["restarting"] == true => return Some(format!("{}\n{reason}", t(STOPPED))),
+        reason => return Some(reason.into()),
+    }
+    (error == STOPPED || phone["restarting"] == true).then(|| t(STOPPED).into())
+}
+
 /// The sentence shown while a server action runs. Inspect is a silent read.
 pub(super) fn progress_for(action: &crate::server::Action) -> Option<&'static str> {
     use crate::server::Action as S;
@@ -595,6 +616,25 @@ mod tests {
         );
         assert!(seconds("fast", 0.5, "idle").unwrap_err().contains("idle"));
         assert!(seconds("NaN", 0.5, "idle").is_err());
+    }
+
+    #[test]
+    fn a_restart_of_remote_access_shows_as_on_with_its_reason() {
+        let off = serde_json::json!({"running": false, "error": ""});
+        assert!(!sharing_wanted(&off), "an older server sends no field");
+        assert_eq!(sharing_error(&off), None);
+        let stopped = "Remote access stopped unexpectedly. The server is starting it again.";
+        for (error, shown) in [
+            ("", stopped.to_owned()),
+            (stopped, stopped.to_owned()),
+            ("no relay", format!("{stopped}\nno relay")),
+        ] {
+            let phone = serde_json::json!({"running": false, "restarting": true, "error": error});
+            assert!(sharing_wanted(&phone));
+            assert_eq!(sharing_error(&phone), Some(shown));
+        }
+        let failed = serde_json::json!({"running": false, "error": "no relay"});
+        assert_eq!(sharing_error(&failed).as_deref(), Some("no relay"));
     }
 
     #[test]

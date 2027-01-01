@@ -231,11 +231,9 @@ pub(super) fn summary_of(data: &Value, name: &str) -> (&'static str, bool) {
 /// The text under the pairing area, from the server's state and expiry.
 fn pair_note(phone: &Value) -> String {
     if phone["running"] != true {
-        return phone["error"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(t("Start sharing to show a private pairing code. Anyone with the code can connect. Keep it private."))
-            .to_owned();
+        return state::sharing_error(phone).unwrap_or_else(|| {
+            t("Start sharing to show a private pairing code. Anyone with the code can connect. Keep it private.").into()
+        });
     }
     let remaining = state::remaining_seconds(
         phone["pairExpires"].as_u64().unwrap_or_default(),
@@ -324,7 +322,7 @@ fn forwarding_health(server: Option<&server::Snapshot>, phone: &Value) -> Health
             None,
         );
     }
-    if let Some(error) = phone["error"].as_str().filter(|e| !e.is_empty()) {
+    if let Some(error) = state::sharing_error(phone) {
         return Health::new(t("Phone forwarding"), error, false, open);
     }
     let detail = if phone["running"] == true {
@@ -2224,13 +2222,15 @@ impl<'a> Layout<'a> {
         let phone = self.w.phone.borrow();
         let active = phone["running"] == true;
         let idle = self.w.pending.borrow().is_none();
-        let a = if active {
+        // Stop also ends the tries of the server to start remote access again.
+        let wanted = state::sharing_wanted(&phone);
+        let a = if wanted {
             PhoneAction::Stop
         } else {
             PhoneAction::Start
         };
         self.button(
-            if active {
+            if wanted {
                 t("Stop Sharing")
             } else {
                 t("Start Sharing")
