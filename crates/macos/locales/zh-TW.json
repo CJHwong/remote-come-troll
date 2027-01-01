@@ -434,7 +434,7 @@
   "idle": "閒置",
   "idle interval": "閒置間隔",
   "macOS asks you to allow the login item.": "macOS 會要求你允許登入項目。",
-  "macOS blocks control of Ghostty, so a jump finds no tab.": "macOS 阻擋控制 Ghostty，因此跳轉找不到分頁。",
+  "macOS blocks control of Ghostty.": "macOS 阻擋控制 Ghostty。",
   "macOS blocks control of Ghostty. Allow it in System Settings, Privacy & Security, Automation.": "macOS 阻擋控制 Ghostty。請在「系統設定」的「隱私權與安全性」的「自動化」中允許。",
   "multiple panes match {title} on {host}": "{host} 上有多個窗格符合 {title}",
   "needs update": "需要更新",

@@ -1550,7 +1550,7 @@ impl<'a> Layout<'a> {
         if crate::navigation::control_refused() {
             rows.push(Health::new(
                 t("Ghostty tabs"),
-                t("macOS blocks control of Ghostty, so a jump finds no tab."),
+                t("macOS blocks control of Ghostty."),
                 false,
                 Some((t("Allow…"), Action::Automation)),
             ));
