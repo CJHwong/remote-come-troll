@@ -47,6 +47,8 @@ async (page) => {
     await showList(tab);
     await row(tab, id).click();
     await tab.locator(".main:not(.is-loading)").waitFor();
+    // A session that was open before shows at once. Made-up news needs its stream first.
+    await tab.waitForFunction((open) => !window.lastState || window.lastState.selected?.id === open, id);
     await tab.waitForTimeout(450);
   }
 
