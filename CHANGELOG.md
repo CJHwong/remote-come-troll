@@ -6,16 +6,48 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Stop an agent from the chat with the new Stop button.
+- A message that was not confirmed stays after a reload, and you can edit or discard
+  it.
+- Search a whole conversation from the web console, including messages that are not
+  loaded, and jump to a result.
+
 ### Changed
 
 - The Peeked mark appears as soon as the agent receives a user message, with the
   receipt time, and stays on every message the agent received.
 - The zh-TW response duration reads 出洞穴花了 N 秒, 出洞穴花了 N 分 or 出洞穴花了 N 小時.
+- A compaction summary shows as a closed "Context compacted" divider.
+- Connect shows when remote access starts again after a crash, and you can turn it
+  off.
+- Long chats redraw less, and an open text selection stays.
+- The rotate dialog says that each phone needs a new code.
 
 ### Fixed
 
 - A session press in the menu bar switches the open web console window to that
   session. It also brings back a window whose session has ended.
+- A message from a phone is sent even if the phone loses its connection midway.
+- A new session that fails leaves no window behind when the phone disconnects.
+- Remote access starts again by itself after its pipe stops.
+- A phone in the background no longer makes the plan usage reads more frequent.
+- The audit log no longer fills with status reads.
+- Events no longer go missing after travel to an earlier time zone. A remote machine
+  needs the new helper.
+- One damaged log line no longer stops updates.
+- A Claude session stays running while it compacts.
+- Earlier messages show how their tools ended.
+- Enter that picks a word in an input method no longer sends the message.
+- A message no longer shows twice when two updates overlap.
+- File links keep working when one machine fails.
+- The terminal opens on the right machine when two machines share a session id.
+- The scroll keys work while your message is pinned.
+- The session list keeps the keyboard position and updates its times.
+- The chat says when the conversation cannot be read.
+- A waiting message is no longer marked as delivered because an older message has
+  the same words.
 
 ## [0.20.1] - 2027-01-01
 

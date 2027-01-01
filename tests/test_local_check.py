@@ -140,6 +140,20 @@ class LocalCheck(unittest.TestCase):
         self.assertEqual(self.posted(), [])
         self.assertIn("not posted", result.stderr)
 
+    def test_an_untracked_file_posts_nothing_because_the_commit_lacks_it(self):
+        (self.repo / "forgotten.rs").write_text("pub fn used() {}\n")
+        result = self.run_check("true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.posted(), [])
+        self.assertIn("not posted", result.stderr)
+
+    def test_an_ignored_file_does_not_stop_the_status(self):
+        (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
+        (self.repo / "build").mkdir()
+        (self.repo / "build" / "output").write_text("x\n")
+        result = self.run_check("true")
+        self.assertEqual(len(self.posted()), 1, result.stderr)
+
     def test_a_push_of_another_commit_than_head_posts_nothing(self):
         result = self.run_check("true", to_ref="0" * 40)
         self.assertEqual(result.returncode, 0, result.stderr)
