@@ -230,13 +230,22 @@ impl Session {
         if self.questions.pending() && self.blocking.is_empty() {
             self.blocking = "Waiting for your answer".into();
         }
-        if e.event != "Notification" || !self.blocking.is_empty() {
+        // Claude Code also starts the session again when it compacts inside a turn. The turn goes
+        // on, and this says nothing about its phase, so a status that Claude published since the
+        // last real hook still counts.
+        let goes_on = self.state == State::Running
+            && self.agent == "claude"
+            && e.event == "SessionStart"
+            && e.source.as_deref() == Some("compact");
+        if !goes_on && (e.event != "Notification" || !self.blocking.is_empty()) {
             self.phase_at = Some(e.ts);
         }
         self.kind.clone_from(&e.event);
         let previous = self.state;
         self.state = if self.questions.pending() {
             State::Waiting
+        } else if goes_on {
+            previous
         } else {
             previous.after(&e.event, &self.agent, self.activity)
         };
@@ -502,6 +511,42 @@ mod tests {
                 },
             );
             assert_eq!(session.visible(101), expected, "{kind}");
+        }
+    }
+
+    /// Claude Code compacts a full context in the middle of a turn and goes on with the work.
+    #[test]
+    fn only_a_compaction_inside_a_claude_turn_keeps_it_running() {
+        let after = |agent: &str, before: &str, source: &str| {
+            let mut session = Session::default();
+            let events = [
+                serde_json::json!({"event":before,"agent":agent,"ts":100}),
+                serde_json::json!({"event":"SessionStart","agent":agent,"ts":200,"source":source}),
+            ];
+            for (offset, event) in (1..).zip(events) {
+                let file = "day".into();
+                session.apply(
+                    serde_json::from_value(event).unwrap(),
+                    Position { file, offset },
+                );
+            }
+            session
+        };
+        let session = after("claude", "UserPromptSubmit", "compact");
+        assert_eq!(session.state, State::Running);
+        assert_eq!(session.detail(200), "thinking");
+        // No hook tells about an interruption. A later compaction by hand must not hide the
+        // idle status that Claude Code published in between.
+        assert_eq!(session.phase_time(), 100);
+        for (agent, before, source) in [
+            ("claude", "Stop", "compact"),
+            ("claude", "UserPromptSubmit", "resume"),
+            // The recorder of Pi reports only a compaction by hand, which ends its work.
+            ("pi", "PreToolUse", "compact"),
+        ] {
+            let session = after(agent, before, source);
+            assert_eq!(session.state, State::Starting, "{agent} {before} {source}");
+            assert_eq!(session.phase_time(), 200);
         }
     }
 

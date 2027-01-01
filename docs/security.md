@@ -64,8 +64,10 @@ affected. One device holds at most 8 browser sessions and the server at most
 Each session's unsent text field draft, pasted text cards and images stay in the
 browser until you send them or clear them. Text field drafts use `localStorage`
 under `rct.draft.*`. Draft attachments use the `rc-troll-drafts` IndexedDB
-database. They never reach the server before Send. Clear the site data to remove
-them. The session cookie and tokens are not stored there.
+database. They never reach the server before Send. A sent message keeps a copy
+there, its text under `rct.unsent.*`, until the server confirms it or you edit or
+discard it. Clear the site data to remove them. The session cookie and tokens are
+not stored there.
 
 A device session belongs to the exact device token that opened it. The server
 creates the session while it holds the same lock a revocation takes, so a

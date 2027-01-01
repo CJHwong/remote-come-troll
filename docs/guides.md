@@ -157,11 +157,13 @@ To start a session, select the **+** button in the session list. In the phone ap
 
 The console starts with folder trust on. Claude Code accepts its folder trust prompt, and Codex runs with `--dangerously-bypass-hook-trust` for that start. Project settings and hooks can run, so choose only folders that you trust. The audit log records each start, the starter name, the session id and its trust value. Direct requests to the API still default `trust` to false and can ask for trust first.
 
-Each row shows the agent's logo with its state on the corner. **?** in yellow means that the session needs you, **!** in red that its last turn failed, and a turning ring that it works. Sessions that need you come first. Type in **Find a session** to filter by title, project, machine or agent.
+Each row shows the agent's logo with its state on the corner. **?** in yellow means that the session needs you, **!** in red that its last turn failed, and a turning ring that it works. Sessions that need you come first.
 
 A blue dot marks an unread reply. Open the session to clear it. Press the dot to clear it and stay where you are. Focusing the message box also clears it. A permission prompt and a running task notice stay unread. The session the page opens by itself stays unread until you click it or focus the box. A permission prompt still shows **Needs you** after a clear, because the agent still waits. A clear here also clears the Mac panel and the tmux sidebar.
 
-Your messages show their time to the left of the bubble. Every message the agent received shows Peeked above the time, and that time is when the agent received it. A pending or unreceived message shows its send time without Peeked. Each agent reply starts with the agent, start time and response duration up to its latest item. The page shows a delivery note only for sending, queued, late, unconfirmed or failed delivery.
+Your messages show their time to the left of the bubble. Every message the agent received shows Peeked above the time, and that time is when the agent received it. A pending or unreceived message shows its send time without Peeked. Each agent reply starts with the agent, start time and response duration up to its latest item. The page shows a delivery note only for sending, queued, late, unconfirmed or failed delivery. An unconfirmed or failed message stays after you close the page: **Edit** puts it back in the message box, and **Discard** removes it. The page never sends it again by itself.
+
+While an agent works, **Stop** is beside Working at the end of the chat. It presses Escape in the terminal of that session, and the agent ends its turn. A message that waits in the queue of the agent can then start the next turn. The button is hidden while the agent waits for an answer or a permission, because Escape would answer it. If a prompt opens at the same moment, the page does not press Escape and opens **Terminal**.
 
 #### Answer a question
 
@@ -174,6 +176,10 @@ A permission prompt has no choices here, and neither has a dialog of a Pi extens
 A code block in a message shows its language and a **Copy** button, which copies the code exactly.
 
 Markdown, SVG and HTML files open in **Preview** (the eye icon). **Raw** (the code icon) shows the text of the open file, and a link to a line always opens the text. An HTML preview starts with its scripts off. **Run scripts** turns them on for that file until you close it. The server copies local stylesheets, pictures, fonts and media that the page references into the preview, up to the session limits, so a page in the session folder shows its styles and pictures. The preview loads nothing from the internet. External files stay blocked.
+
+To find an earlier message, select the magnifying glass at the top of the conversation, or press **Cmd+Shift+F** on a Mac and **Ctrl+Shift+F** elsewhere. On a phone, open the **⋯** menu and choose **Search this conversation**. Type some words and press Enter. The search reads the whole transcript, also the part that the page has not loaded, and ignores the difference between capital and small letters. It lists the newest 50 messages that match, with the writer and the time. A summary that the agent wrote when it compacted its context shows as **Context compacted**, and a jump opens it. Select one to go to it. When the message is far back, the page loads only the messages around it. **Load the messages in between** marks the place where newer messages are missing, and each press loads more of them.
+
+The search covers your words and the agent's words. It does not cover the output of tools, the commands that an agent ran, or teammate notices. In a very long transcript it reads the newest 256 MB, or 64 MB on a remote machine, and says so. It needs a connection to the machine of the session. The browser's own find still works, and sees only the loaded messages.
 
 To rename a session, tap its name at the top of the page, write the new one and press Enter. Escape keeps the old name. The page sends `/rename` to Claude Code and Codex, and `/name` to Pi, so the name also changes there. This is off while the agent waits for an answer or a permission. The message box sends only one slash command to Codex, `/rename` with a name. To Pi it sends `/name` with a name and `/skill:NAME`.
 

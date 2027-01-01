@@ -10,9 +10,10 @@ import * as outbox from "./outbox.js";
 import { startCushions } from "./cushion.js";
 import * as panelMotion from "./panel-motion.js";
 import { largeScreen, panelBorder } from "./panel-border.js";
-import { questionPanel } from "./question.js";
+import { isComposing, questionPanel } from "./question.js";
 import { heldPanel, LAST_STEP } from "./held.js";
 import { sessionName } from "./session-name.js";
+import { conversationSearch, gapHtml, turnsAroundGap } from "./search.js";
 import { besideFile, fileView } from "./file-view.js";
 import { face, figure, gamePad, peek } from "./troll.js";
 import { currentLanguage, initLanguage, languagePreference, setLanguagePreference, t } from "./i18n.js";
@@ -88,7 +89,6 @@ const ui = {
   loaded: false,
   selectedThreadId: null,
   chatStructure: "",
-  chatToolState: "",
   scrollBottom: false,
   anchorUser: false,
   railTurns: [],
@@ -106,6 +106,12 @@ const ui = {
   earliest: 0,
   hasEarlier: false,
   earlierLoading: false,
+  // The last message before a gap: a search result was far above the loaded messages.
+  gapAfter: null,
+  // The stream brought the messages from here on. Older ones never confirm a send.
+  liveFrom: 0,
+  // After a failure only the button asks again, because each scroll step would repeat the toast.
+  earlierFailed: false,
   renderedSessionKey: null,
   renderedMessages: [],
   renderedTurnCount: 0,
@@ -114,7 +120,7 @@ const ui = {
   fileRequest: 0,
   fileChecks: new Map(),
   fileCheckTimer: null,
-  fileCheckAvailable: null,
+  fileCheckFailures: new Map(),
   fileCheckInFlight: false,
   filePrefetching: false,
   filePrefetchSession: null,
@@ -155,6 +161,13 @@ const storage = {
       localStorage.removeItem(key);
     } catch {
       /* private mode */
+    }
+  },
+  keys() {
+    try {
+      return Object.keys(localStorage);
+    } catch {
+      return [];
     }
   },
 };
@@ -586,8 +599,10 @@ const chatEl = $("#chat");
 const chatInner = $("#chat-inner");
 const workingIndicator = $("#working-indicator");
 const taskLine = $("#task-line");
+const stopBtn = $("#stop-agent");
 workingIndicator.prepend(gamePad());
 const msgRail = $("#msg-rail");
+const transcriptNotice = $("#transcript-notice");
 const historyMore = $("#history-more");
 const historyBtn = $("#history-btn");
 const composerEl = $("#composer");
@@ -745,11 +760,16 @@ function renderTeammates(notices) {
   return `<details class="teammates" data-key="teammates-${escapeHtml(notices[0].key)}"><summary><span class="teammate-mark" aria-hidden="true">T</span>${escapeHtml(t(count === 1 ? "{count} teammate message" : "{count} teammate messages", { count }))}</summary><div class="teammate-list">${notices.map(renderTeammate).join("")}</div></details>`;
 }
 
+// The agent writes the summary of a compaction as a user message, inside its own reply.
+function startsTurn(message) {
+  return message.role === "user" && message.kind !== "tool" && message.kind !== "compact";
+}
+
 function buildTurns(messages) {
   const turns = [];
   let turn = null;
   for (const message of messages) {
-    if (message.role === "user" && message.kind !== "tool") {
+    if (startsTurn(message)) {
       const teammates = message.from ? [] : parseTeammates(message.text);
       if (teammates.length) {
         if (!turn) {
@@ -773,6 +793,8 @@ function buildTurns(messages) {
     if (message.kind === "tool") {
       turn.tools.push(message);
       turn.items.push({ kind: "tool", message });
+    } else if (message.kind === "compact") {
+      turn.items.push({ kind: "compact", message });
     } else if (message.role === "assistant") {
       turn.assistant.push(message);
       turn.items.push({ kind: "text", message });
@@ -928,6 +950,13 @@ function syncPeekedMeta(turns) {
   });
 }
 
+function itemHtml(message) {
+  const seq = escapeHtml(String(message.seq ?? ""));
+  const text = richTextHtml(message.text || "", true);
+  if (message.kind !== "compact") return `<div class="message-text" data-seq="${seq}">${text}</div>`;
+  return `<details class="compacted" data-key="compact-${seq}"><summary><svg class="chev" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l6 5-6 5"/></svg>${escapeHtml(t("Context compacted"))}</summary><div class="compacted-text">${text}</div></details>`;
+}
+
 function itemsHtml(messages) {
   const parts = [];
   let pending = [];
@@ -941,7 +970,7 @@ function itemsHtml(messages) {
       pending.push(message);
     } else {
       flush();
-      parts.push(`<div class="message-text" data-seq="${escapeHtml(String(message.seq ?? ""))}">${richTextHtml(message.text || "", true)}</div>`);
+      parts.push(itemHtml(message));
     }
   }
   flush();
@@ -974,6 +1003,7 @@ function assistantArticleHtml(runtime, firstSeq, time, body, duration = "") {
 }
 
 function renderTurn(turn, runtime) {
+  if (turn.gap) return gapHtml();
   const user = turn.user ? userBubbleHtml(turn.user) : "";
   const teammates = renderTeammates(turn.teammates || []);
   const body = itemsHtml((turn.items || []).map((item) => item.message));
@@ -1045,7 +1075,8 @@ function turnMarker(index) {
 
 function waitingTurnHtml(entry) {
   const bubble = entry.shown ? `<div class="bubble">${escapeHtml(entry.shown)}</div>` : "";
-  const edit = ["failed", "unsure"].includes(entry.state) ? `<button class="plain" type="button" data-edit>${escapeHtml(t("Edit"))}</button>` : "";
+  const edit = ["failed", "unsure"].includes(entry.state)
+    ? `<button class="plain" type="button" data-edit>${escapeHtml(t("Edit"))}</button><button class="plain" type="button" data-discard>${escapeHtml(t("Discard"))}</button>` : "";
   const note = outbox.noteOf(entry);
   const delivery = note ? `<p class="delivery" role="status">${escapeHtml(note)}${edit}</p>` : "";
   const content = `${userImagesHtml(entry.images)}${bubble}`;
@@ -1152,16 +1183,13 @@ function appendItemsToBody(body, messages) {
       continue;
     }
     flush();
-    body.insertAdjacentHTML(
-      "beforeend",
-      `<div class="message-text" data-seq="${escapeHtml(String(message.seq ?? ""))}">${richTextHtml(message.text || "", true)}</div>`,
-    );
+    body.insertAdjacentHTML("beforeend", itemHtml(message));
   }
   flush();
 }
 
 function appendChatItems(messages, runtime, turnCount, session, snapshot, turns = []) {
-  if (messages.some((message) => message.role === "user" && message.kind !== "tool")) return false;
+  if (messages.some(startsTurn)) return false;
   if (messages.some((message) => /<teammate-message\b/i.test(String(message.text || "")))) return false;
   const marker = findTurnMarker(turnCount - 1);
   if (!marker) return false;
@@ -1231,7 +1259,6 @@ function showSkeleton() {
   if (ui.renderedSessionKey === null && chatInner.firstElementChild?.className === "skeleton") return;
   chatInner.innerHTML = `<div class="skeleton" aria-label="${escapeHtml(t("Loading the conversation"))}"><i></i><i></i><i></i><i></i></div>`;
   ui.chatStructure = "";
-  ui.chatToolState = "";
   ui.renderedSessionKey = null;
   ui.renderedMessages = [];
   ui.renderedTurnCount = 0;
@@ -1246,7 +1273,6 @@ function renderChat() {
       `<div class="welcome"><h2>${escapeHtml(t("Choose a session"))}</h2><p>${escapeHtml(t("Start Claude Code, Codex or Pi in tmux on this computer or an SSH machine."))}</p><button class="btn welcome-sessions" type="button">${escapeHtml(t("Open sessions"))}</button></div>`;
     chatInner.firstElementChild.prepend(face("asleep"));
     ui.chatStructure = "";
-    ui.chatToolState = "";
     ui.railSignature = "";
     ui.renderedSessionKey = null;
     ui.renderedMessages = [];
@@ -1263,6 +1289,7 @@ function renderChat() {
   const sameSession = ui.renderedSessionKey === sessionKey(session.id, session.host);
   const forced = sameSession && !ui.chatStructure;
   const snapshot = ui.messages.slice();
+  if (sameSession && !forced) updateTools(snapshot);
   const samePrefix = sameSession && snapshot.length >= ui.renderedMessages.length
     && ui.renderedMessages.every((message, index) => sameMessage(message, snapshot[index]));
   const structure = [
@@ -1270,17 +1297,7 @@ function renderChat() {
     hostOffline(session),
     outbox.waiting(selectionKey()).map((entry) => `${entry.id}:${entry.state}`).join(),
   ].join("|");
-  const toolStates = ui.messages
-    .filter((message) => message.kind === "tool" && message.tool)
-    .map((message) => `${message.seq}:${message.tool.status || ""}`)
-    .join(",");
   if (structure === ui.chatStructure && samePrefix && snapshot.length === ui.renderedMessages.length) {
-    let patched = false;
-    if (toolStates !== ui.chatToolState) {
-      ui.chatToolState = toolStates;
-      patchToolStates();
-      patched = true;
-    }
     if (sameSelection(session)) finishSessionLoading();
     if (ui.anchorUser) {
       alignAnchoredUser();
@@ -1288,18 +1305,16 @@ function renderChat() {
       chatEl.scrollTop = chatEl.scrollHeight;
       ui.scrollBottom = false;
     }
-    if (patched) syncMessageRail();
-    else updateMessageRail();
+    updateMessageRail();
     updateJumpUser();
     return;
   }
   ui.chatStructure = structure;
-  ui.chatToolState = toolStates;
   const runtime = session.runtime;
   const openKeys = sameSession
     ? new Set([...chatInner.querySelectorAll("details[open][data-key]")].map((el) => el.dataset.key))
     : new Set();
-  const turns = buildTurns(ui.messages);
+  const turns = turnsAroundGap(ui.messages, ui.gapAfter, buildTurns);
   const appended = samePrefix && ui.renderedMessages.length > 0;
   if (!forced && appended && ui.renderedTurnCount > 0 && ui.renderedTurnCount <= turns.length) {
     const fresh = ui.messages.slice(ui.renderedMessages.length);
@@ -1309,7 +1324,7 @@ function renderChat() {
     }
     const first = fresh[0];
     const teammateFirst = !first.from && /<teammate-message\b/i.test(String(first.text || ""));
-    const userFirst = first.role === "user" && first.kind !== "tool" && !teammateFirst;
+    const userFirst = startsTurn(first) && !teammateFirst;
     if (!userFirst && !teammateFirst && appendChatItems(fresh, runtime, turns.length, session, snapshot, turns)) {
       return;
     }
@@ -1358,29 +1373,28 @@ function renderChat() {
   updateJumpUser();
 }
 
-function patchToolStates() {
-  const rows = new Map();
-  for (const row of chatInner.querySelectorAll(".tool-row[data-seq]")) {
-    rows.set(row.dataset.seq, row);
-  }
-  for (const message of ui.messages) {
-    if (message.kind !== "tool" || !message.tool) continue;
-    const row = rows.get(String(message.seq));
-    if (!row) continue;
-    const status = message.tool.status || "";
-    const label = toolState(status);
-    let state = row.querySelector(".tool-state");
-    if (!label) {
-      if (state) state.remove();
-      continue;
-    }
-    if (!state) {
-      state = document.createElement("span");
-      row.appendChild(state);
-    }
-    state.className = `tool-state ${status}`;
-    state.textContent = label;
-  }
+/** A tool that ends changes only its own group. To draw the whole conversation again is slow in a
+    long one, and it drops your selection. Every other change stays for renderChat(). */
+function updateTools(snapshot) {
+  const changed = ui.renderedMessages.flatMap((message, index) => (sameMessage(message, snapshot[index]) ? [] : [index]));
+  const isTool = (index) => snapshot[index]?.kind === "tool" && ui.renderedMessages[index].seq === snapshot[index].seq;
+  if (!changed.length || !changed.every(isTool)) return;
+  const groups = new Map();
+  for (const row of chatInner.querySelectorAll(".tool-row[data-seq]")) groups.set(row.dataset.seq, row.closest("details.tools"));
+  const stale = new Set(changed.map((index) => groups.get(String(snapshot[index].seq))));
+  if (stale.has(undefined)) return;
+  for (const group of stale) redrawTools(group, snapshot.filter((message) => groups.get(String(message.seq)) === group));
+  ui.renderedMessages = snapshot.slice(0, ui.renderedMessages.length);
+}
+
+function redrawTools(group, tools) {
+  const template = document.createElement("template");
+  template.innerHTML = toolDisclosure(tools);
+  const fresh = template.content.firstElementChild;
+  fresh.open = group.open;
+  const focused = group.contains(document.activeElement);
+  group.replaceWith(fresh);
+  if (focused) fresh.querySelector("summary").focus({ preventScroll: true });
 }
 
 /** The last message of yours. One from another agent must not move the text that you read. */
@@ -1542,7 +1556,7 @@ function renderMessageRail(turns) {
     const label =
       (isUser
         ? turn.querySelector(".user-text")?.textContent || turn.querySelector(".user-images")?.ariaLabel
-        : turn.querySelector(".prose")?.textContent) ||
+        : turn.querySelector(".prose:not(.compacted-text .prose)")?.textContent) ||
       (isUser ? t("Your message") : t("Agent message"));
     tick.title = label.replace(/\s+/g, " ").trim().slice(0, 120);
     msgRail.append(tick);
@@ -1604,6 +1618,14 @@ function markUserScroll() {
   ui.userScrollTimer = setTimeout(() => {
     ui.userScroll = false;
   }, 700);
+}
+
+const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+
+/** After a press on plain text the page itself has the keys, and the conversation scrolls. */
+function scrollsChat({ key, target }) {
+  if (!SCROLL_KEYS.has(key) || (key === " " && target.closest("button, summary, a"))) return false;
+  return target === document.body || chatEl.contains(target);
 }
 
 function setRailFromPointer(event) {
@@ -1685,6 +1707,7 @@ function scheduleThreadScroll() {
 // The light covers this much of a row at each end of the list.
 const LIGHT_COVERS = 56;
 const LIST_RESTS_IN = 2500;
+const TIMES_EVERY = 30_000;
 let focusedPlace = "";
 let listMovedAt = -LIST_RESTS_IN;
 let followTimer = 0;
@@ -1895,6 +1918,27 @@ function renderPorch() {
   brandEl.append(peek(mood));
 }
 
+/** What the keyboard is on: the row of a session, or the heading of an offline machine. */
+function listPlace(node) {
+  const row = node.closest("[data-host]");
+  return row ? sessionKey(row.dataset.session || "", row.dataset.host) : "";
+}
+
+function focusListPlace(place) {
+  const row = [...threadsEl.querySelectorAll("[data-host]")].find((one) => listPlace(one) === place);
+  (row?.querySelector("summary") || row)?.focus({ preventScroll: true });
+}
+
+/** The time of a row goes on while nothing else in the list changes. */
+function showThreadTimes() {
+  const times = new Map(state.sessions.map((session) => [sessionKey(session.id, session.host), relativeTime(session.updatedAt)]));
+  for (const row of threadsEl.querySelectorAll(".thread")) {
+    const shown = row.querySelector(".thread-time");
+    const time = times.get(listPlace(row)) ?? shown.textContent;
+    if (shown.textContent !== time) shown.textContent = time;
+  }
+}
+
 function renderThreads() {
   $("#menu-btn").classList.toggle("waiting", state.sessions.some((session) => waitsForYou(session) && !sameSelection(session)));
   const signature = JSON.stringify([
@@ -1916,6 +1960,7 @@ function renderThreads() {
     ]),
   ]);
   if (signature === ui.sessionsSignature) {
+    showThreadTimes();
     showSelectedThread();
     return;
   }
@@ -1939,7 +1984,9 @@ function renderThreads() {
     ...["Local", ...remote].flatMap((group) => machineGroup(group, rest, expanded, group === caveHost)),
   ];
   const shown = !ui.loaded ? [connectingList()] : rows.length ? rows : [el("p", "threads-empty", t("No tmux sessions."))];
+  const focused = threadsEl.contains(document.activeElement) ? listPlace(document.activeElement) : "";
   threadsEl.replaceChildren(...shown);
+  if (focused) focusListPlace(focused);
   placeFocusGlide();
   followFocusedRow();
   updateThreadScroll();
@@ -1963,7 +2010,77 @@ function renderTaskLine(session) {
   taskLine.querySelector("span").textContent = started ? t(" for {time}", { time: started }) : "";
 }
 
+/** Escape stops the turn in Claude Code, Codex and Pi. In a prompt it would answer, and in an
+    idle agent a second one opens the older messages, so Stop needs a turn that runs. */
+function stoppable() {
+  const row = state.sessions.find(sameSelection);
+  const works = row && ui.confirmed && dotState(row) === "working" && !needsTerminalInput(row);
+  return works && row.paneId && agentKind(row.runtime) && !hostOffline(row) ? row : null;
+}
+
+/** The agent needs a moment to stop. Until then a second Escape could reach it while idle. */
+const STOPS_IN = 6000;
+const stopping = { key: "", timer: 0 };
+
+function renderStop() {
+  const row = stoppable();
+  if (!row && stopping.key === selectionKey()) stopping.key = "";
+  const waits = stopping.key === selectionKey();
+  stopBtn.hidden = !row;
+  stopBtn.disabled = waits || terminalOffline;
+  const label = waits ? t("Stopping") : t("Stop");
+  if (stopBtn.textContent !== label) stopBtn.textContent = label;
+}
+
+async function stopAgent() {
+  const row = stoppable();
+  if (!row || stopBtn.disabled) return;
+  const key = selectionKey();
+  const free = () => {
+    if (stopping.key === key) stopping.key = "";
+    renderStop();
+  };
+  clearTimeout(stopping.timer);
+  stopping.key = key;
+  renderStop();
+  try {
+    if (await pressStop(row)) stopping.timer = setTimeout(free, STOPS_IN);
+    else free();
+  } catch (error) {
+    free();
+    const lost = !error.message || error instanceof TypeError || error instanceof DOMException;
+    toast(lost ? t("The stop may not have arrived. Check the terminal.") : error.message, "negative");
+  }
+}
+
+/** True when the terminal of this session got the key. */
+async function pressStop(row) {
+  // The news of a prompt can be late, so look at the terminal before the key.
+  const prompt = await promptIn(row);
+  const now = stoppable();
+  const same = now && ["id", "host", "runtime", "paneId"].every((name) => now[name] === row[name]);
+  if (!same) return false;
+  if (prompt) {
+    toast(t("The agent waits for an answer now, so nothing was stopped."), "negative");
+    openScreen();
+    return false;
+  }
+  const { response, reply } = await sessionRequest(row, "keys", { key: "Escape" }, 15000);
+  if (!response.ok || reply?.ok !== true) throw new Error(reply?.error);
+  return true;
+}
+
+/** The words of an open prompt in the terminal of a session, or nothing. */
+async function promptIn(session) {
+  const query = new URLSearchParams({ host: session.host, expectedPaneId: session.paneId });
+  const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}/screen?${query}`, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+  const screen = await response.json();
+  if (!response.ok) throw new Error(screen.error);
+  return screen.prompt;
+}
+
 function renderHeader() {
+  search.sync();
   const selected = state.selected;
   const listed = ui.selectedId
     ? state.sessions.find((item) => sameSelection(item))
@@ -2202,6 +2319,7 @@ function renderComposer() {
       : t("Enter to send. Shift+Enter for a new line.");
   }
   renderHeld();
+  renderStop();
 }
 
 function captureEarlierAnchor() {
@@ -2264,6 +2382,18 @@ function renderHistoryMore() {
   historyBtn.textContent = ui.earlierLoading ? t("Loading earlier messages") : t("Load earlier messages");
 }
 
+/** The messages on the page stay, so this says that they can be old. */
+function renderTranscriptNotice() {
+  const error = state.selected?.transcriptError || "";
+  const words = error && t(error);
+  const span = transcriptNotice.querySelector("span");
+  if (transcriptNotice.hidden === !error && span.textContent === words) return;
+  const stick = nearBottom();
+  transcriptNotice.hidden = !error;
+  span.textContent = words;
+  if (stick && !ui.anchorUser) chatEl.scrollTop = chatEl.scrollHeight;
+}
+
 async function loadEarlier() {
   if (!ui.selectedId || !ui.hasEarlier || ui.earlierLoading) return;
   ui.anchorUser = false;
@@ -2288,18 +2418,26 @@ async function loadEarlier() {
         ui.earlierAnchor = captureEarlierAnchor();
         ui.messages = fresh.concat(ui.messages);
         ui.chatStructure = "";
-        ui.chatToolState = "";
       }
     }
     if (typeof data.earliestSeq === "number") ui.earliest = data.earliestSeq;
     ui.hasEarlier = Boolean(data.hasEarlier);
+    ui.earlierFailed = false;
   } catch (error) {
-    toast(error.message || t("Could not load earlier messages."), "negative");
+    if (sessionKey(ui.selectedId, ui.selectedHost) !== started) return;
+    ui.earlierFailed = true;
+    toast(t(error.message || "Could not load earlier messages."), "negative");
   } finally {
     ui.earlierLoading = false;
     scheduleRender();
   }
 }
+
+const search = conversationSearch({
+  ui, chat: chatEl, main: mainEl, menu: toolsPopover, selectionKey, hostQuery, messagesReady, nearBottom, captureEarlierAnchor, render, clock, agentName,
+  session: () => state.sessions.find(sameSelection) || (sameSelection(state.selected) ? state.selected : null),
+  offline: hostOffline,
+});
 
 let renderQueued = false;
 
@@ -2316,6 +2454,7 @@ function render() {
   renderThreads();
   renderHeader();
   renderHistoryMore();
+  renderTranscriptNotice();
   renderChat();
   linkSenders();
   updateToolBadges();
@@ -2382,8 +2521,40 @@ function loadComposerDraft() {
   if (ui.draftKey === key) return;
   ui.draftKey = key;
   composerEl.value = key ? storedDraft(key) : "";
-  if (key) attachments.restore(key);
+  if (key) {
+    attachments.restore(key);
+    void restoreUnsent(key);
+  }
   resizeComposer();
+}
+
+// A sent message leaves the box, so a copy stays on the device until the server has it.
+const restoredUnsent = new Set();
+const unsentPrefix = (key) => `rct.unsent.${encodeURIComponent(key)}/`;
+
+function keepUnsent(key, { requestId, text, shown, after, command, state: progress, reason, ts, attached }) {
+  const copy = { requestId, text, shown, after, command, state: progress, reason, ts, parts: attached.length };
+  storage.set(unsentPrefix(key) + requestId, JSON.stringify(copy));
+}
+
+function forgetUnsent(key, entry) {
+  storage.remove(unsentPrefix(key) + entry.requestId);
+  if (entry.attached.length) attachments.forget(entry.requestId);
+}
+
+/** Shows what the last page could not confirm. It is never sent again by itself. */
+async function restoreUnsent(key) {
+  if (restoredUnsent.has(key)) return;
+  restoredUnsent.add(key);
+  const copies = storage.keys().filter((name) => name.startsWith(unsentPrefix(key)))
+    .map((name) => JSON.parse(storage.get(name)))
+    .sort((one, other) => one.ts.localeCompare(other.ts));
+  for (const copy of copies) {
+    outbox.restore(key, copy, copy.parts ? await attachments.kept(key, copy.requestId) : []);
+  }
+  if (!copies.length || selectionKey() !== key) return;
+  settleOutbox(key);
+  refreshOutbox();
 }
 
 function persistComposerDraft() {
@@ -2413,19 +2584,30 @@ function applyMessages(selected) {
     ui.anchorUser = false;
     ui.earliest = typeof selected.earliestSeq === "number" ? selected.earliestSeq : 0;
     ui.hasEarlier = Boolean(selected.hasEarlier);
+    ui.gapAfter = null;
+    ui.liveFrom = ui.earliest;
     if (selected.nextSeq < ui.after) outbox.restart(key);
   }
-  for (const message of selected.messages || []) ui.messages.push(message);
+  // A poll and the stream can overlap, and then both bring the same message.
+  const known = new Set(ui.messages.map((message) => message.seq));
+  for (const message of selected.messages || []) if (!known.has(message.seq)) ui.messages.push(message);
   for (const update of selected.toolUpdates || []) {
     const index = ui.messages.findIndex((message) => message.seq === update.seq);
     if (index >= 0) ui.messages[index] = update;
   }
   ui.after = typeof selected.nextSeq === "number" ? selected.nextSeq : ui.after;
-  settleOutbox(key, ui.messages);
+  settleOutbox(key);
 }
 
-function settleOutbox(key, messages) {
-  for (const entry of outbox.settle(key, messages)) attachments.release(entry.attached);
+function settleOutbox(key) {
+  const kept = ui.messagesSessionId === key ? ui : recent.get(key);
+  if (!kept) return;
+  // A search or an older page can load the same words from long ago.
+  const live = kept.messages.filter((message) => message.seq >= kept.liveFrom);
+  for (const entry of outbox.settle(key, live)) {
+    attachments.release(entry.attached);
+    forgetUnsent(key, entry);
+  }
 }
 
 function apply(data) {
@@ -2514,7 +2696,7 @@ function apply(data) {
       .slice(0, 300);
     const token = (ui.filePrefetchToken += 1);
     ui.filePrefetching = false;
-    if (!hostOffline(state.selected) && paths.length && ui.fileCheckAvailable !== false) {
+    if (!hostOffline(state.selected) && paths.length && !fileChecksRest(selectionKey())) {
       ui.filePrefetching = true;
       ui.filePrefetchSession = sessionId;
       fetchFileExistence(sessionId, paths).finally(() => {
@@ -2640,7 +2822,6 @@ window.rcTrollAuthenticate = async (token) => {
   if (calledFor) selectSession(calledFor.id, calledFor.host);
   // Nothing pending is sent again. A send that failed with 401 kept its text.
   startEvents();
-  schedule(0);
   postToPhone({ type: "auth-ok" });
   return true;
 };
@@ -2827,7 +3008,7 @@ function rememberConversation() {
   if (!sameSelection(selected) || !messagesReady(selected.id)) return;
   const key = selectionKey();
   recent.delete(key);
-  recent.set(key, { selected, messages: ui.messages, after: ui.after, since: ui.since, earliest: ui.earliest, hasEarlier: ui.hasEarlier });
+  recent.set(key, { selected, messages: ui.messages, after: ui.after, since: ui.since, earliest: ui.earliest, hasEarlier: ui.hasEarlier, gapAfter: ui.gapAfter, liveFrom: ui.liveFrom });
   if (recent.size > RECENT_CONVERSATIONS) recent.delete(recent.keys().next().value);
 }
 
@@ -2837,7 +3018,7 @@ function recallConversation() {
   const row = state.sessions.find(sameSelection);
   const kept = recent.get(key);
   // The server gives no profile with a conversation, so the line below the title has none.
-  const known = { title: kept?.selected.title || row?.title, profile: "", reset: false };
+  const known = { title: kept?.selected.title || row?.title, profile: "", transcriptError: null, reset: false };
   state.selected = row ? { ...kept?.selected, ...row, ...known } : null;
   ui.confirmed = false;
   ui.messages = kept?.messages || [];
@@ -2846,6 +3027,9 @@ function recallConversation() {
   ui.since = kept?.since || 0;
   ui.earliest = kept?.earliest || 0;
   ui.hasEarlier = Boolean(kept?.hasEarlier);
+  ui.gapAfter = kept?.gapAfter ?? null;
+  ui.liveFrom = kept?.liveFrom || 0;
+  ui.earlierFailed = false;
   return Boolean(kept);
 }
 
@@ -2862,7 +3046,18 @@ function editUnsent(id) {
   composerEl.value = [entry.text, composerEl.value].filter(Boolean).join("\n");
   saveDraft(key, composerEl.value);
   attachments.putBack(key, entry.attached);
+  forgetUnsent(key, entry);
   resizeComposer();
+  refreshOutbox();
+  composerEl.focus();
+}
+
+function discardUnsent(id) {
+  const key = selectionKey();
+  const entry = outbox.take(key, id);
+  if (!entry) return;
+  attachments.release(entry.attached);
+  forgetUnsent(key, entry);
   refreshOutbox();
   composerEl.focus();
 }
@@ -2908,10 +3103,10 @@ async function deliverMessage(session, text, options = {}) {
     shown = text.trim(),
     draftKey = sessionKey(session.id, session.host),
     command = false,
+    // One id per click. The server remembers recent ids, so a replay of this request
+    // cannot paste twice. A new click is a new request.
+    requestId = newRequestId(),
   } = options;
-  // One id per click. The server remembers recent ids, so a replay of this request
-  // cannot paste twice. A new click is a new request.
-  const requestId = newRequestId();
   const payload = { text, expectedHost: session.host, expectedPaneId: session.paneId, requestId };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
@@ -2920,6 +3115,7 @@ async function deliverMessage(session, text, options = {}) {
   if (terminalView) terminalView.refusal = "";
   const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
   const entry = outbox.post(draftKey, { requestId, text: text.trim(), shown, images, attached, after: ui.after, command });
+  keepUnsent(draftKey, entry);
   ui.anchorUser = true;
   ui.scrollBottom = false;
   refreshOutbox();
@@ -2938,10 +3134,10 @@ async function deliverMessage(session, text, options = {}) {
       error.code = response.ok ? "unconfirmed" : data.code;
       throw error;
     }
+    forgetUnsent(draftKey, entry);
     outbox.arrived(draftKey, entry, data.queued === true, refreshOutbox);
     // An echo can arrive before the HTTP response, even as the user switches hosts.
-    const transcript = ui.messagesSessionId === draftKey ? ui.messages : recent.get(draftKey)?.messages;
-    if (transcript) settleOutbox(draftKey, transcript);
+    settleOutbox(draftKey);
     if (!ui.events) schedule(250);
   } catch (error) {
     // Nothing retries on its own. An uncertain or partial delivery needs a look at the
@@ -2949,6 +3145,8 @@ async function deliverMessage(session, text, options = {}) {
     const unsure = controller.signal.aborted || error instanceof TypeError || ["unconfirmed", "draft_only"].includes(error.code);
     entry.state = unsure ? "unsure" : "failed";
     entry.reason = error.message;
+    // The conversation can show the message before its request fails.
+    if (outbox.waiting(draftKey).includes(entry)) keepUnsent(draftKey, entry);
     const here = selectionKey() === draftKey;
     if (!here) toast(t("A message to {session} was not confirmed. Open that session to see it.", { session: session.title || t("another session") }), "negative");
     else if (unsure || ["permission_prompt", "thread_unknown", "status_unavailable"].includes(error.code)) {
@@ -2970,14 +3168,15 @@ async function sendMessage() {
   if (hostOffline(session) || composerEl.disabled || (!text.trim() && !count)
       || attachments.busy() || !sameSelection(session) || sendBtn.disabled) return;
   const draftKey = sessionKey(session.id, session.host);
-  const attached = attachments.take(draftKey);
+  const requestId = newRequestId();
+  const attached = attachments.take(draftKey, requestId);
   const images = attached.filter((item) => item.kind === "image").map((item) => item.url);
   const pastes = count - images.length;
   const summary = pastes > 1 ? t("{count} text pastes", { count: pastes }) : pastes ? t("Pasted text") : "";
   composerEl.value = "";
   saveDraft(draftKey, "");
   resizeComposer();
-  await deliverMessage(session, text, { attached, shown: text.trim() || summary, draftKey });
+  await deliverMessage(session, text, { attached, shown: text.trim() || summary, draftKey, requestId });
 }
 
 /* Dialogs */
@@ -3730,6 +3929,28 @@ window.rcTrollOpen = (id, host) => {
   if (booted && !sessionEnded) answerCall();
 };
 
+/** The phone app gives back a reply from a notification that did not arrive. True when the
+    message box of that session has it, so the phone can delete its copy. */
+window.rcTrollDraft = (id, host, text) => {
+  const listed = state.sessions.some((session) => session.id === id && (session.host || "") === host);
+  if (!booted || sessionEnded || !listed) return false;
+  const key = sessionKey(id, host);
+  const draft = ui.draftKey === key ? composerEl.value : storedDraft(key);
+  // The phone asks again when it stopped before it deleted its copy.
+  const has = draft === text || draft.endsWith(`\n${text}`);
+  const joined = has ? draft : [draft, text].filter(Boolean).join("\n");
+  // A full storage keeps nothing, and then the copy on the phone is the only one.
+  storage.set(draftStorageKey(key), joined);
+  if (storage.get(draftStorageKey(key)) !== joined) return false;
+  saveDraft(key, joined);
+  if (ui.draftKey === key) {
+    composerEl.value = joined;
+    resizeComposer();
+    renderComposer();
+  }
+  return true;
+};
+
 /** A tap on a notification reads the session, as a tap on its row does. */
 function clearCall() {
   if (!calledFor) return;
@@ -3758,6 +3979,8 @@ function onPanelPop(event) {
 let terminalOffline = !navigator.onLine;
 let terminalView = null;
 const terminalWrites = new Set();
+/** One session id can exist on two machines, and each has its own terminal. */
+const terminalKey = ({ target }) => sessionKey(target.id, target.host);
 const keyboard = terminalKeyboard({
   canWrite: () => canTypeIn(terminalView),
   send: queueTerminalInput,
@@ -3887,8 +4110,8 @@ function canTypeIn(view) {
 }
 
 function verifyTerminalTarget(view, capturedPane = view.target.paneId) {
-  const current = state.sessions.find((session) => session.id === view.target.id);
-  if (!hostOffline(current) && current?.host === view.target.host && current?.paneId === view.target.paneId &&
+  const current = state.sessions.find((session) => terminalKey({ target: session }) === terminalKey(view));
+  if (current && !hostOffline(current) && current.paneId === view.target.paneId &&
       capturedPane === view.target.paneId) return true;
   stopTerminal();
   screenText.textContent = t("This terminal moved. Open Terminal again to read it.");
@@ -3926,7 +4149,7 @@ function showTerminal(view, data) {
   const follow = view.text === null || screenText.scrollHeight - screenText.scrollTop - screenText.clientHeight < 2;
   const { scrollTop, scrollLeft } = screenText;
   view.prompt = data.prompt || "";
-  view.ready = !terminalOffline && !terminalWrites.has(view.target.id);
+  view.ready = !terminalOffline && !terminalWrites.has(terminalKey(view));
   keyboard.setReady(view.ready);
   showScreenWarning(view);
   screenKeys.hidden = false;
@@ -3946,7 +4169,7 @@ function showTerminal(view, data) {
 
 async function refreshScreen() {
   const view = terminalView;
-  if (!terminalVisible(view) || terminalOffline || view.read || terminalWrites.has(view.target.id)) return;
+  if (!terminalVisible(view) || terminalOffline || view.read || terminalWrites.has(terminalKey(view))) return;
   clearTimeout(view.timer);
   const controller = new AbortController();
   view.read = controller;
@@ -4027,14 +4250,14 @@ function queueTerminalInput(input) {
 }
 
 async function flushTerminalInput(view) {
-  if (!canTypeIn(view) || terminalWrites.has(view.target.id) || !view.queue.length) return;
+  if (!canTypeIn(view) || terminalWrites.has(terminalKey(view)) || !view.queue.length) return;
   clearTimeout(view.timer);
   view.read?.abort();
   view.read = null;
   const input = view.queue.shift();
   const controller = new AbortController();
   view.sending = true;
-  terminalWrites.add(view.target.id);
+  terminalWrites.add(terminalKey(view));
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
     const action = input.key ? "keys" : "input";
@@ -4056,10 +4279,10 @@ async function flushTerminalInput(view) {
     }
   } finally {
     view.sending = false;
-    terminalWrites.delete(view.target.id);
+    terminalWrites.delete(terminalKey(view));
     clearTimeout(timeout);
     if (canTypeIn(view) && view.queue.length) void flushTerminalInput(view);
-    else if (terminalView?.target.id === view.target.id) void refreshScreen();
+    else if (terminalView && terminalKey(terminalView) === terminalKey(view)) void refreshScreen();
   }
 }
 
@@ -4176,7 +4399,7 @@ async function connectAction(action, button, payload = {}) {
     if (!response.ok) throw new Error((data.error && t(data.error)) || `HTTP ${response.status}`);
     state.connect = data;
     renderConnect();
-    if (action !== "stop" && !data.running) throw new Error(data.error || t("Remote access did not start."));
+    if (action !== "stop" && !data.running) throw new Error(t(data.error || "Remote access did not start."));
   } catch (error) {
     toast(error.message || t("The connection action failed."), "negative");
   } finally {
@@ -4199,6 +4422,16 @@ function connectQr(previous, endpoint, identity, description) {
   card.appendChild(image);
   wrap.appendChild(card);
   return wrap;
+}
+
+/** The pipe died and the server tries again by itself, until the owner turns it off. */
+function renderRestartingConnect() {
+  const actions = el("div", "actions");
+  connectBody.appendChild(el("p", "dialog-note", t("Starting remote access again.")));
+  const stop = actionButton(t("Turn off remote access"));
+  stop.addEventListener("click", () => connectAction("stop", stop));
+  actions.appendChild(stop);
+  connectBody.appendChild(actions);
 }
 
 function renderStoppedConnect() {
@@ -4260,6 +4493,7 @@ function renderConnect() {
   const view = JSON.stringify([
     data?.enabled,
     data?.running,
+    data?.restarting,
     data?.error,
     data?.address,
     data?.pairUri,
@@ -4286,7 +4520,8 @@ function renderConnect() {
   }
 
   if (!data.running) {
-    renderStoppedConnect();
+    if (data.restarting) renderRestartingConnect();
+    else renderStoppedConnect();
     return;
   }
 
@@ -4413,6 +4648,9 @@ function highlightFile(text, path) {
 
 const FILE_CHECK_TTL_MS = 60_000;
 
+/** A machine that did not answer gets no new question for a while. The others still do. */
+const fileChecksRest = (key) => Date.now() - (ui.fileCheckFailures.get(key) ?? 0) < FILE_CHECK_TTL_MS;
+
 function unlinkFile(link) {
   const code = link.querySelector("code");
   if (code) link.replaceWith(code);
@@ -4497,7 +4735,8 @@ function sessionFilePaths() {
 }
 
 async function fetchFileExistence(sessionId, paths, host = sessionHost(sessionId)) {
-  if (ui.fileCheckAvailable === false || !paths.length) return null;
+  const key = sessionKey(sessionId, host);
+  if (fileChecksRest(key) || !paths.length) return null;
   try {
     const response = await fetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/files/exist`,
@@ -4508,22 +4747,22 @@ async function fetchFileExistence(sessionId, paths, host = sessionHost(sessionId
       },
     );
     if (!response.ok) {
-      ui.fileCheckAvailable = false;
+      ui.fileCheckFailures.set(key, Date.now());
       return null;
     }
     const data = await response.json();
     const files = data.files || {};
     const stamp = Date.now();
-    ui.fileCheckAvailable = true;
+    ui.fileCheckFailures.delete(key);
     for (const path of paths) {
-      ui.fileChecks.set(`${sessionKey(sessionId, host)}:${path}`, {
+      ui.fileChecks.set(`${key}:${path}`, {
         exists: Boolean(files[path]),
         at: stamp,
       });
     }
     return files;
   } catch {
-    ui.fileCheckAvailable = false;
+    ui.fileCheckFailures.set(key, Date.now());
     return null;
   }
 }
@@ -4531,7 +4770,7 @@ async function fetchFileExistence(sessionId, paths, host = sessionHost(sessionId
 async function verifyFileLinks() {
   if (hostOffline(state.selected)) return;
   if (!chatInner.querySelector(".file-link")) return;
-  if (ui.fileCheckAvailable === false) {
+  if (fileChecksRest(selectionKey())) {
     unpendFileLinks();
     return;
   }
@@ -4737,7 +4976,7 @@ function renderFiles() {
     return !checked || now - checked.at >= FILE_CHECK_TTL_MS;
   });
   let empty = t("No files in this session.");
-  if (unchecked.length) empty = ui.fileCheckAvailable === false ? t("Could not verify session files.") : t("Checking files");
+  if (unchecked.length) empty = fileChecksRest(selectionKey()) ? t("Could not verify session files.") : t("Checking files");
   const signature = JSON.stringify([sessionId, known, known.length ? "" : empty]);
   if (signature !== fileListSignature) {
     const focusedPath = filesList.contains(document.activeElement) ? document.activeElement.dataset.path : null;
@@ -4759,7 +4998,7 @@ function renderFiles() {
     row.setAttribute("aria-current", String(panelRoute?.view === "preview" && row.dataset.path === panelRoute.path));
   }
   const listKey = selectionKey();
-  if (!unchecked.length || ui.fileCheckAvailable === false || checkingListSession === listKey) return;
+  if (!unchecked.length || fileChecksRest(listKey) || checkingListSession === listKey) return;
   checkingListSession = listKey;
   fetchFileExistence(sessionId, unchecked.slice(0, 300)).finally(() => {
     if (checkingListSession !== listKey) return;
@@ -4797,7 +5036,7 @@ function paintBadge(badge, count) {
 // way. Checks run in the background and the cache serves both views.
 function checkBadgeFiles(sessionId, host, paths) {
   const key = sessionKey(sessionId, host);
-  if (badgeCheckInFlight.has(key) || ui.fileCheckAvailable === false || !paths.length) return;
+  if (badgeCheckInFlight.has(key) || fileChecksRest(key) || !paths.length) return;
   const now = Date.now();
   const unchecked = paths.filter((path) => {
     const checked = ui.fileChecks.get(`${key}:${path}`);
@@ -5077,7 +5316,6 @@ function setLanguage(choice) {
   // Static nodes already changed. Force the rendered parts to draw again in the new language.
   ui.sessionsSignature = "";
   ui.chatStructure = "";
-  ui.chatToolState = "";
   ui.renderedMessages = [];
   renderSettings();
   renderQuestion(null);
@@ -5209,6 +5447,7 @@ function bind() {
   }
   new ResizeObserver(scheduleThreadScroll).observe(threadsScroll);
   new ResizeObserver(placeFocusGlide).observe(threadsEl);
+  setInterval(showThreadTimes, TIMES_EVERY);
   phoneLayout.addEventListener("change", placeUsage);
   placeUsage();
   followQuestion();
@@ -5226,7 +5465,7 @@ function bind() {
   });
   window.addEventListener("pagehide", persistComposerDraft);
   composerEl.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
       event.preventDefault();
       sendMessage();
     }
@@ -5250,6 +5489,11 @@ function bind() {
     const edit = event.target.closest("[data-edit]");
     if (edit) {
       editUnsent(edit.closest(".turn").dataset.id);
+      return;
+    }
+    const discard = event.target.closest("[data-discard]");
+    if (discard) {
+      discardUnsent(discard.closest(".turn").dataset.id);
       return;
     }
     const copy = event.target.closest(".code-copy");
@@ -5281,7 +5525,6 @@ function bind() {
       scheduleFileChecks();
     } else {
       ui.chatStructure = "";
-      ui.chatToolState = "";
       scheduleRender();
     }
   });
@@ -5295,7 +5538,7 @@ function bind() {
   historyBtn.addEventListener("click", loadEarlier);
   jumpUserBtn.addEventListener("click", jumpToUserTurn);
   chatEl.addEventListener("scroll", () => {
-    if (chatEl.scrollTop < 120 && ui.userScroll && !ui.railDrag) loadEarlier();
+    if (chatEl.scrollTop < 120 && ui.userScroll && !ui.railDrag && !ui.earlierFailed) loadEarlier();
     if (!ui.railFrame) {
       ui.railFrame = requestAnimationFrame(() => {
         ui.railFrame = 0;
@@ -5320,6 +5563,12 @@ function bind() {
     markUserScroll();
   }, { passive: true });
   chatEl.addEventListener("pointerdown", () => {
+    ui.anchorUser = false;
+    ui.earlierAnchor = null;
+    markUserScroll();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!scrollsChat(event)) return;
     ui.anchorUser = false;
     ui.earlierAnchor = null;
     markUserScroll();
@@ -5441,6 +5690,7 @@ function bind() {
   $("#files-btn").addEventListener("click", openFiles);
   tasksBtn.addEventListener("click", openTasks);
   taskLine.addEventListener("click", openTasks);
+  stopBtn.addEventListener("click", () => void stopAgent());
   fileMaxBtn.addEventListener("click", toggleFileMax);
   fileCopyPath.addEventListener("click", async () => {
     const path = loadedFilePath || panelRoute?.path || "";
@@ -5508,7 +5758,7 @@ function bind() {
   bindSelect(newSessionHostTrigger, newSessionHostMenu, newSessionHost, () => "#i-machine");
   bindSelect(newSessionRuntimeTrigger, newSessionRuntimeMenu, newSessionRuntime, (value) => AGENT_SYMBOLS[runtimeOf(value)] || AGENT_SYMBOLS.claude);
   newSessionFolder.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.isComposing) return;
+    if (event.key !== "Enter" || isComposing(event)) return;
     event.preventDefault();
     void submitNewSession();
   });

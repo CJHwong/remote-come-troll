@@ -111,6 +111,7 @@ jobs:
           python3 tests/task-running-probe.py target/debug/rc-troll
           python3 tests/usage-panel-probe.py target/debug/rc-troll
           python3 tests/console-probe.py target/debug/rc-troll
+          python3 tests/search-probe.py target/debug/rc-troll
           python3 tests/new-session-probe.py target/debug/rc-troll
       # The connect panel needs the pipe binary. Pairing codes and their countdown run
       # against the real server and pipe, not a mocked stream.

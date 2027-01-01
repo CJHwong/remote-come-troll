@@ -42,6 +42,8 @@ Terminal input still requires a verified live target.
 The app saves session state, acknowledgements, dismissals and complete line offsets
 in `state.json` under the state directory. At startup it resumes each daily log
 after the last complete record. A partial line waits for the next append.
+After a trip to an earlier time zone, the newest log goes on until the local date catches up,
+because the order of the events follows the file names.
 The app checks the live process list before displaying saved sessions.
 
 After publishing the checkpoint, the app retains today and the six preceding calendar days.

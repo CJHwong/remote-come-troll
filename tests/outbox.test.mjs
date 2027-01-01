@@ -44,6 +44,13 @@ test("one transcript sequence cannot confirm two sends across refreshes", () => 
   assert.deepEqual(outbox.settle(key, [...rows, echo(11, "same")]), [second]);
 });
 
+test("a compaction summary never confirms a send", () => {
+  const key = "compacted";
+  const entry = pending(key, "same");
+  assert.deepEqual(outbox.settle(key, [echo(10, "same", { kind: "compact" })]), []);
+  assert.deepEqual(outbox.settle(key, [echo(11, "same")]), [entry]);
+});
+
 test("a request id takes priority over a similar echo", () => {
   const key = "identified";
   const first = pending(key, "same");

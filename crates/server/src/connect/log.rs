@@ -98,6 +98,11 @@ pub(super) async fn read(
             }
         } else if line.starts_with("endpoint") {
             address.send_replace(line.trim().into());
+        } else if !line.trim().is_empty() {
+            // The reason of a crash is here only. The lines above stay out of the log: they
+            // can hold a pairing code or the ticket.
+            let shown: String = line.chars().take(300).collect();
+            tracing::info!(line = %shown, "rc-troll-pipe");
         }
     }
 }
