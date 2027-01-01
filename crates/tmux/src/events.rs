@@ -86,7 +86,8 @@ impl Tracked {
             return "";
         }
         if let Some((status, published)) = official
-            && rc_troll_session::supersedes(published, self.session.phase_time())
+            && (rc_troll_session::supersedes(published, self.session.phase_time())
+                || status.outlives(published, now.saturating_mul(1000), &self.session))
         {
             return status.phase(&self.session).label();
         }
@@ -637,6 +638,17 @@ mod tests {
         );
         assert_eq!(parent(&reader).tasks(idle(260_000)), 0, "the shell ended");
         assert_eq!(parent(&reader).tasks(None), 1);
+    }
+
+    #[test]
+    fn an_open_prompt_of_a_background_agent_survives_a_later_turn() {
+        let mut reader = reader();
+        put(&mut reader, json!({"event":"Stop","ts":100,"tasks":2}));
+        let prompt = Some((Official::Waiting, 90_000));
+        assert_eq!(parent(&reader).state(prompt, 110), "waiting");
+        assert_eq!(parent(&reader).state(None, 110), "done");
+        put(&mut reader, json!({"event":"UserPromptSubmit","ts":120}));
+        assert_eq!(parent(&reader).state(prompt, 130), "working");
     }
 
     #[test]

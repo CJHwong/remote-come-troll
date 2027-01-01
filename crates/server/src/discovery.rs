@@ -466,6 +466,7 @@ impl Discovery {
             &claude_hints,
             events,
         );
+        let read_at = (now_secs() * 1000.) as i64;
         let registries: Vec<_> = homes.iter().map(|p| (p, scan::local_registry(p))).collect();
         let all: Vec<_> = registries
             .iter()
@@ -494,6 +495,7 @@ impl Discovery {
                 &origin, panes, procs, &registry, &official,
             ));
         }
+        scan::stamp(&mut rows, read_at);
         let mut rows = profiles::select_claude(rows, events);
         let home = config.codex_home.to_string_lossy();
         let origin = Origin {
@@ -1256,6 +1258,41 @@ mod freshness_tests {
         overlay(&mut row, &e.latest["s"], 211.);
         assert_eq!(row.dot(), "working");
         assert_eq!(row.updated_at, Some(210000));
+    }
+
+    /// A background agent asks at 90, and the main agent ends a whole turn at 100. The prompt is
+    /// still on the screen, and the hooks never name it again.
+    #[test]
+    fn an_open_prompt_of_a_background_agent_survives_a_later_turn() {
+        let mut e = events::Events::default();
+        e.ingest_at(
+            br#"{"event":"Stop","ts":100,"agent":"claude","session":"s","tasks":2}"#,
+            "day",
+            100,
+        );
+        let row = |official, read_at| {
+            let mut row = Session {
+                runtime: "claude".into(),
+                status: "needs_you".into(),
+                needs_input: true,
+                status_detail: "permission prompt".into(),
+                status_official: true,
+                official: Some(official),
+                status_updated_at: Some(90_000),
+                status_read_at: Some(read_at),
+                seen: "day:100".into(),
+                ..Default::default()
+            };
+            overlay(&mut row, &e.latest["s"], 210.);
+            row
+        };
+        use rc_troll_session::Official::{Busy, Waiting};
+        let open = row(Waiting, 110_000);
+        assert_eq!((open.dot(), open.needs_input), ("attention", true));
+        assert_eq!(open.status_detail, "permission prompt");
+        let stale = row(Waiting, 95_000);
+        assert_eq!((stale.dot(), stale.needs_input), ("ready", false));
+        assert_eq!(row(Busy, 110_000).dot(), "ready");
     }
 
     /// A finished turn with a background shell. Claude Code changes its status when the shell
