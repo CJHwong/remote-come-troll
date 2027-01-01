@@ -10,7 +10,7 @@ import * as outbox from "./outbox.js";
 import { startCushions } from "./cushion.js";
 import * as panelMotion from "./panel-motion.js";
 import { largeScreen, panelBorder } from "./panel-border.js";
-import { questionPanel } from "./question.js";
+import { isComposing, questionPanel } from "./question.js";
 import { heldPanel, LAST_STEP } from "./held.js";
 import { sessionName } from "./session-name.js";
 import { besideFile, fileView } from "./file-view.js";
@@ -5199,7 +5199,7 @@ function bind() {
   });
   window.addEventListener("pagehide", persistComposerDraft);
   composerEl.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
       event.preventDefault();
       sendMessage();
     }
@@ -5481,7 +5481,7 @@ function bind() {
   bindSelect(newSessionHostTrigger, newSessionHostMenu, newSessionHost, () => "#i-machine");
   bindSelect(newSessionRuntimeTrigger, newSessionRuntimeMenu, newSessionRuntime, (value) => AGENT_SYMBOLS[runtimeOf(value)] || AGENT_SYMBOLS.claude);
   newSessionFolder.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.isComposing) return;
+    if (event.key !== "Enter" || isComposing(event)) return;
     event.preventDefault();
     void submitNewSession();
   });

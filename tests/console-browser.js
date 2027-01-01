@@ -2685,6 +2685,51 @@ async (page) => {
     }
   }
 
+  /** Sends a made-up state of the open session. withAgents() gives the page `tell`. */
+  const tellState = (tab, change) => tab.evaluate((news) => {
+    window.tell({ ...window.lastState.selected, messages: [], toolUpdates: [], reset: false, ...news });
+  }, change);
+  const said = (seq, text, more = {}) => ({ seq, role: "assistant", kind: "text", text, ts: "2099-01-01T12:00:00Z", ...more });
+
+  // WebKit ends the composition first. Enter then comes with code 229 and isComposing false.
+  async function checkComposing() {
+    const { tab, close } = await open(DESKTOP, false);
+    const sent = [];
+    await tab.route("**/sessions/*/messages", (route) => {
+      sent.push(route.request().postDataJSON().text);
+      return route.fulfill({ json: { ok: true } });
+    });
+    await tab.route("**/sessions/asks/answer", (route) => {
+      sent.push("answer");
+      return route.fulfill({ json: { ok: true } });
+    });
+    await tab.route("**/api/sessions", (route) => {
+      sent.push("start");
+      return route.fulfill({ status: 409, json: { error: "no" } });
+    });
+    const pick = (selector) => tab.locator(selector).evaluate((field) => {
+      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "好" }));
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    await choose(tab, "asks");
+    await tab.locator(".other-line").fill("你好");
+    await pick(".other-line");
+    expect((await title(tab)) === "Which services should it show?", "a picked word answered the question");
+    await choose(tab, "needle");
+    await tab.locator("#composer").fill("你好");
+    await pick("#composer");
+    await tab.waitForTimeout(200);
+    expect(!sent.length && (await tab.locator("#composer").inputValue()) === "你好", `a picked word was sent: ${sent}`);
+    await tab.locator("#composer").press("Enter");
+    await until(tab, () => sent.length === 1, "Enter does not send");
+    await tab.locator("#new-session-btn").click();
+    await tab.locator("#new-session-folder").fill("/工作");
+    await pick("#new-session-folder");
+    await tab.waitForTimeout(200);
+    expect(sent.length === 1, "a picked word started a session");
+    await close();
+  }
+
   async function checkBehaviour() {
     await checkList();
     await checkConnecting();
@@ -2703,6 +2748,9 @@ async (page) => {
       checkFolderErrors(), checkNewSessionMobile(), checkBrandMenu(), checkSplitPhone(),
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
+    await Promise.all([
+      checkComposing(),
+    ]);
     await checkLargeScreen();
     return "";
   }

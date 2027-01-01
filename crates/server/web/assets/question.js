@@ -31,6 +31,9 @@ export function el(tag, props = {}, ...children) {
   return node;
 }
 export const button = (className, onclick, ...children) => el("button", { type: "button", className, onclick }, ...children);
+/** Enter can also pick a word of an input method. WebKit ends the composition before that
+    key, so there only the code 229 tells. */
+export const isComposing = (event) => event.isComposing || event.keyCode === 229;
 const given = (answer) => answer.picked.size > 0 || Boolean(answer.other.trim());
 
 /** A heading shows the words, not the Markdown around them. */
@@ -386,7 +389,7 @@ export function questionPanel(root, api) {
       changed();
     };
     other.onkeydown = (event) => {
-      if (event.key === "Enter" && !event.isComposing && !next.disabled) next.click();
+      if (event.key === "Enter" && !isComposing(event) && !next.disabled) next.click();
     };
     changed();
     const group = el("div", { className: `choices${question.many ? " many" : ""}`, role: "group", ariaLabel: question.text }, ...choices, other);
