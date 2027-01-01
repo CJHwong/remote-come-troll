@@ -263,7 +263,7 @@ impl App {
         config: &Config,
         refresh: bool,
     ) -> Value {
-        let mut v = json!({"id":s.session_id,"runtime":s.runtime,"title":s.title,"status":s.status,"statusDetail":s.status_detail,"dotState":s.dot(),"needsInput":s.needs_input,"cwd":s.cwd,"paneId":s.pane_id,"tmuxTarget":s.tmux_target,"host":s.host,"hasTranscript":!s.transcript_path.is_empty(),"question":null,"messages":[],"toolUpdates":[],"reset":false,"nextSeq":0,"earliestSeq":0,"titleFromTranscript":""});
+        let mut v = json!({"id":s.session_id,"runtime":s.runtime,"title":s.title,"status":s.status,"statusDetail":s.status_detail,"dotState":s.dot(),"needsInput":s.needs_input,"cwd":s.cwd,"paneId":s.pane_id,"tmuxTarget":s.tmux_target,"host":s.host,"hasTranscript":!s.transcript_path.is_empty(),"question":null,"transcriptError":null,"messages":[],"toolUpdates":[],"reset":false,"nextSeq":0,"earliestSeq":0,"titleFromTranscript":""});
         let limit = if s.host == "Local" {
             0.5
         } else {
@@ -453,8 +453,7 @@ async fn session_get(
                         limit.min(400) as usize
                     },
                 )
-                .await
-                .ok_or_else(|| ApiError::new(409, "transcript", "this session has no transcript"))?
+                .await?
         }
         _ if action.starts_with("tasks/") && action.ends_with("/output") => {
             let task = action

@@ -106,6 +106,27 @@ class HookRecordTests(unittest.TestCase):
         self.assertEqual(record["turn"], "t1")
         self.assertEqual(record["tool"], "Bash")
 
+    def test_a_trip_to_an_earlier_time_zone_stays_in_the_newest_day_file(self):
+        # These two zones never share a date. Positions order by file name, so an event in an
+        # older file would look older than the session already is.
+        for zone in ["Pacific/Kiritimati", "Etc/GMT+12"]:
+            self.environment["TZ"] = zone
+            self.event()
+        [path] = self.files()
+        self.assertEqual(len(path.read_bytes().splitlines()), 2)
+        day = datetime.now(ZoneInfo("Pacific/Kiritimati")).date()
+        self.assertTrue(path.name.endswith(f"-{day}.jsonl"), path.name)
+
+    def test_a_line_cut_by_a_crash_does_not_take_the_next_event(self):
+        self.event()
+        [path] = self.files()
+        with path.open("ab") as log:
+            log.write(b'{"v":1,"ts"')
+        self.event(tool_name="Bash")
+        lines = self.lines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(json.loads(lines[2])["tool"], "Bash")
+
     def test_only_a_new_session_in_a_pane_reads_the_note_while_the_switch_is_on(self):
         config = self.directory / ".config/remote-come-troll/config.toml"
         config.parent.mkdir(parents=True)
@@ -157,7 +178,7 @@ class HookRecordTests(unittest.TestCase):
 
     def test_day_file_follows_the_local_time_zone(self):
         days = []
-        for zone in ["Pacific/Kiritimati", "Etc/GMT+12"]:
+        for zone in ["Etc/GMT+12", "Pacific/Kiritimati"]:
             with self.subTest(zone=zone):
                 self.environment["TZ"] = zone
                 self.event(kind="Stop", session_id=zone)

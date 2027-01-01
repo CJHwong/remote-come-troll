@@ -718,11 +718,16 @@ function renderTeammates(notices) {
   return `<details class="teammates" data-key="teammates-${escapeHtml(notices[0].key)}"><summary><span class="teammate-mark" aria-hidden="true">T</span>${escapeHtml(t(count === 1 ? "{count} teammate message" : "{count} teammate messages", { count }))}</summary><div class="teammate-list">${notices.map(renderTeammate).join("")}</div></details>`;
 }
 
+// The agent writes the summary of a compaction as a user message, inside its own reply.
+function startsTurn(message) {
+  return message.role === "user" && message.kind !== "tool" && message.kind !== "compact";
+}
+
 function buildTurns(messages) {
   const turns = [];
   let turn = null;
   for (const message of messages) {
-    if (message.role === "user" && message.kind !== "tool") {
+    if (startsTurn(message)) {
       const teammates = message.from ? [] : parseTeammates(message.text);
       if (teammates.length) {
         if (!turn) {
@@ -746,6 +751,8 @@ function buildTurns(messages) {
     if (message.kind === "tool") {
       turn.tools.push(message);
       turn.items.push({ kind: "tool", message });
+    } else if (message.kind === "compact") {
+      turn.items.push({ kind: "compact", message });
     } else if (message.role === "assistant") {
       turn.assistant.push(message);
       turn.items.push({ kind: "text", message });
@@ -901,6 +908,13 @@ function syncPeekedMeta(turns) {
   });
 }
 
+function itemHtml(message) {
+  const seq = escapeHtml(String(message.seq ?? ""));
+  const text = richTextHtml(message.text || "", true);
+  if (message.kind !== "compact") return `<div class="message-text" data-seq="${seq}">${text}</div>`;
+  return `<details class="compacted" data-key="compact-${seq}"><summary><svg class="chev" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l6 5-6 5"/></svg>${escapeHtml(t("Context compacted"))}</summary><div class="compacted-text">${text}</div></details>`;
+}
+
 function itemsHtml(messages) {
   const parts = [];
   let pending = [];
@@ -914,7 +928,7 @@ function itemsHtml(messages) {
       pending.push(message);
     } else {
       flush();
-      parts.push(`<div class="message-text" data-seq="${escapeHtml(String(message.seq ?? ""))}">${richTextHtml(message.text || "", true)}</div>`);
+      parts.push(itemHtml(message));
     }
   }
   flush();
@@ -1125,16 +1139,13 @@ function appendItemsToBody(body, messages) {
       continue;
     }
     flush();
-    body.insertAdjacentHTML(
-      "beforeend",
-      `<div class="message-text" data-seq="${escapeHtml(String(message.seq ?? ""))}">${richTextHtml(message.text || "", true)}</div>`,
-    );
+    body.insertAdjacentHTML("beforeend", itemHtml(message));
   }
   flush();
 }
 
 function appendChatItems(messages, runtime, turnCount, session, snapshot, turns = []) {
-  if (messages.some((message) => message.role === "user" && message.kind !== "tool")) return false;
+  if (messages.some(startsTurn)) return false;
   if (messages.some((message) => /<teammate-message\b/i.test(String(message.text || "")))) return false;
   const marker = findTurnMarker(turnCount - 1);
   if (!marker) return false;
@@ -1282,7 +1293,7 @@ function renderChat() {
     }
     const first = fresh[0];
     const teammateFirst = !first.from && /<teammate-message\b/i.test(String(first.text || ""));
-    const userFirst = first.role === "user" && first.kind !== "tool" && !teammateFirst;
+    const userFirst = startsTurn(first) && !teammateFirst;
     if (!userFirst && !teammateFirst && appendChatItems(fresh, runtime, turns.length, session, snapshot, turns)) {
       return;
     }
