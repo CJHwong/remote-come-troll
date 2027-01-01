@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A session press in the menu bar switches the open web console window to that
+  session. It also brings back a window whose session has ended.
+
 ## [0.20.1] - 2027-01-01
 
 ### Changed

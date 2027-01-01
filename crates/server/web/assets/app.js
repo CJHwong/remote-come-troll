@@ -5212,7 +5212,6 @@ function bind() {
     if (session) void acknowledgeSession(session.id, session.host, { fromFocus: true });
   });
   window.addEventListener("pagehide", persistComposerDraft);
-  window.addEventListener("hashchange", () => { void followLaunchLink(); });
   composerEl.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -5603,6 +5602,12 @@ async function login(token) {
 }
 
 async function followLaunchLink() {
+  // A refused or ended page has no console left to update. A reload keeps the
+  // launch link in the URL, so boot reads it.
+  if (!booted || sessionEnded) {
+    location.reload();
+    return;
+  }
   const launch = takeLaunchHash();
   if (!launch.token && !launch.session) return;
   try {
@@ -5611,7 +5616,7 @@ async function followLaunchLink() {
     toast(error.message || t("This page is not authorized."), "negative");
     return;
   }
-  if (booted && launch.session) selectSession(launch.session, launch.host);
+  if (launch.session) selectSession(launch.session, launch.host);
 }
 
 async function authenticate() {
@@ -5670,4 +5675,6 @@ async function boot() {
   else schedule(0);
 }
 
+// Boot can stop before bind(), and a later launch link must still work then.
+window.addEventListener("hashchange", () => { void followLaunchLink(); });
 void boot();

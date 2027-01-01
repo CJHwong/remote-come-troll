@@ -2520,6 +2520,16 @@ async (page) => {
     await tab.waitForFunction(() => document.querySelector("#title")?.textContent.includes("done-2"));
     await tab.locator('.thread[data-session="done-2"][aria-current="true"]').waitFor({ state: "attached" });
     expect((await tab.evaluate(() => location.hash)) === "", "the launch token stayed in the URL");
+    // A lost session replaces the page with a notice. The next menu press must bring it back.
+    // Let the switch paint first, so no late paint meets the notice.
+    await tab.locator(".main:not(.is-loading) .chat .turn").first().waitFor();
+    await tab.waitForTimeout(450);
+    await context.clearCookies();
+    await tab.evaluate(() => window.dispatchEvent(new Event("online")));
+    await tab.locator("#title").waitFor({ state: "detached" });
+    await tab.evaluate(() => { location.hash = "#token=TOKEN&session=done-1&host=Local"; });
+    await tab.locator('.thread[data-session="done-1"][aria-current="true"]').waitFor({ state: "attached" });
+    expect((await tab.evaluate(() => location.hash)) === "", "the launch token stayed in the URL after recovery");
     expect(!errors.length, errors.join("\n"));
     await context.close();
   }
