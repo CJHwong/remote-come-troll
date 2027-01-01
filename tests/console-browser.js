@@ -508,20 +508,21 @@ async (page) => {
       const list = document.querySelector("#threads-scroll").getBoundingClientRect();
       return Math.round(Math.max(list.top - row.top, row.bottom - list.bottom, 0));
     });
+    const isLast = () => tab.evaluate(() => [...document.querySelectorAll(".thread")].at(-1).ariaCurrent === "true");
     // The press on the row counts as a touch, so the list rests first.
     await tab.waitForTimeout(2600);
     for (const last of [true, false, true]) {
       await tab.evaluate((end) => window.place("done-3", end), last);
-      await tab.waitForTimeout(700);
-      expect((await hidden()) === 0, `the open session is ${await hidden()} px out of sight at the ${last ? "end" : "start"}`);
+      // The list draws the new order a moment later. Before that, the old place is still in sight.
+      await until(tab, async () => (await isLast()) === last, "the list kept the old order");
+      await until(tab, async () => (await hidden()) === 0, `the open session is out of sight at the ${last ? "end" : "start"}`);
     }
     await tab.locator("#threads-scroll").hover();
     await tab.mouse.wheel(0, 5);
     await tab.evaluate(() => window.place("done-3", false));
     await tab.waitForTimeout(500);
     expect((await hidden()) > 0, "the list moved while a person scrolled it");
-    await tab.waitForTimeout(3000);
-    expect((await hidden()) === 0, "the list did not follow after the scroll");
+    await until(tab, async () => (await hidden()) === 0, "the list did not follow after the scroll");
     await close();
   }
 
