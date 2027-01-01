@@ -134,7 +134,6 @@ pub async fn serve(arguments: Vec<String>) -> Result<(), String> {
     tokio::spawn(usage::run(usage::Reader {
         runtime: app.runtime.subscribe(),
         usage: app.usage.clone(),
-        streams: app.streams.clone(),
         stop: app.stop.clone(),
     }));
     auth::set_bound_port(&app.bound_port, address);
