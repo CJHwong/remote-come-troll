@@ -54,7 +54,7 @@ status the stream sent, and a tmux restart there can give its pane to another ru
 | session starts | `ready` |
 | Claude session resumes | `resumed` |
 | Claude session clears | `cleared` |
-| Claude compaction completes | `context compacted` |
+| Claude compaction completes between turns | `context compacted` |
 | Codex has an open question | `Waiting for your answer` |
 | idle turn, nothing under it | its last message |
 | idle turn, 2 subagents running | `2 subagents, turn finished` |
