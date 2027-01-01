@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.21.2] - 2027-01-02
+
 ### Added
 
 - The phone app's own screens, such as the one that connects to the computer, follow
