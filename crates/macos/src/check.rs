@@ -1,6 +1,5 @@
 //! Exercise the actual controls against the private tmux server created by Try.command.
 use super::*;
-use objc2::Message;
 use objc2::runtime::Sel;
 use std::{thread, time::Duration};
 
@@ -128,6 +127,69 @@ fn console_window() -> Option<(usize, u64, bool)> {
     .flatten()
 }
 
+fn panel_open() -> bool {
+    main_call(|c| c.state().panel.isVisible()).unwrap_or(false)
+}
+
+/// Queue one click for a window of this app. The pointer of the owner stays where it is.
+fn post_click(c: &Controller, window: &NSWindow, point: NSPoint) {
+    for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            point,
+            NSEventModifierFlags::empty(),
+            0.,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.,
+        )
+        .expect("mouse event");
+        NSApplication::sharedApplication(c.mtm()).postEvent_atStart(&event, false);
+    }
+}
+
+/// A press in the console closes the open panel. A press in the panel does not.
+fn check_console_press() -> Result<(), String> {
+    main_call(|c| {
+        c.open();
+        c.open();
+        assert_eq!(
+            c.state().monitors.borrow().len(),
+            2,
+            "one monitor per place"
+        );
+        // A real click in another app during this check must not close the panel.
+        let others = c.state().monitors.borrow_mut().remove(0);
+        // SAFETY: The monitor came from open(), and nothing else holds it now.
+        unsafe { NSEvent::removeMonitor(&others) };
+    })
+    .ok_or("the panel did not open once")?;
+    until(panel_open, "the panel over the console")?;
+    // The middle of the panel header has no control.
+    main_call(|c| {
+        let panel = &c.state().panel;
+        let top = panel.frame().size.height;
+        post_click(c, panel, NSPoint::new(WIDTH / 2., top - 20.));
+    });
+    thread::sleep(Duration::from_millis(300));
+    assert!(panel_open(), "a press in the panel closed it");
+    main_call(|c| {
+        let window = &c.state().console.get().expect("console").window;
+        let middle = window.frame().size.height / 2.;
+        post_click(c, window, NSPoint::new(8., middle));
+    });
+    until(
+        || !panel_open(),
+        "a press in the console to close the panel",
+    )?;
+    let left = main_call(|c| c.state().monitors.borrow().len());
+    assert_eq!(left, Some(0), "a monitor outlived the panel");
+    println!("Verified that a press in the console closes the panel.");
+    Ok(())
+}
+
 /// A jump finds no tab while the web server is off. The panel must keep the reason of the
 /// jump beside the reason of the server, and a later look must not show either again.
 fn check_failed_jump() -> Result<(), String> {
@@ -186,6 +248,7 @@ fn check_console_window() -> Result<(), String> {
     )?;
     let (second, _, _) = console_window().ok_or("console window vanished")?;
     assert_eq!(first, second, "the console opened a second window");
+    check_console_press()?;
     main_call(|c| {
         if let Some(w) = c.state().console.get() {
             w.window.close();

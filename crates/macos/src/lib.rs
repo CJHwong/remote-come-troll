@@ -22,13 +22,14 @@ use i18n::{t, tf};
 use model::{Row, Snapshot};
 use navigation::{Choice, Outcome};
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
+    DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, rc::Retained,
     runtime::AnyObject, sel,
 };
 use objc2_app_kit::*;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    ptr::NonNull,
     sync::mpsc,
 };
 
@@ -103,6 +104,19 @@ fn on_main(action: impl FnOnce(&Controller) + Send + 'static) {
     });
 }
 
+/// Pass one press to the controller, with its place on the screen.
+fn pressed(event: &NSEvent) {
+    UI.with(|ui| {
+        let Some(controller) = ui.get() else { return };
+        let window = event.window(controller.mtm());
+        // An event of another app has no window here and already uses screen coordinates.
+        let point = window.as_ref().map_or(event.locationInWindow(), |window| {
+            window.convertPointToScreen(event.locationInWindow())
+        });
+        controller.press(window.as_deref(), point);
+    });
+}
+
 const WIDTH: f64 = 380.;
 fn panel_x(item: NSRect, visible: NSRect) -> f64 {
     let right = visible.origin.x + visible.size.width - 8.;
@@ -133,7 +147,8 @@ struct State {
     status: RefCell<Option<String>>,
     config_error: RefCell<Option<String>>,
     picker: RefCell<Option<PickerChoices>>,
-    monitor: RefCell<Option<Retained<AnyObject>>>,
+    /// Both watch for a press outside the open panel: one in other apps, one in this app.
+    monitors: RefCell<Vec<Retained<AnyObject>>>,
     worker: mpsc::Sender<worker::Request>,
     jumps: mpsc::Sender<(u64, Navigation)>,
     generation: Cell<u64>,
@@ -407,11 +422,45 @@ impl Controller {
         // The worker always replies to Open, including for an unchanged list.
         // Display that fresh snapshot instead of briefly painting the old one.
         self.request(worker::Request::Open(true));
-        let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
-            NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown,
-            &RcBlock::new(|_| on_main(|controller| controller.close())),
+        let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
+        // A global monitor sees only the presses in other apps.
+        let others = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            mask,
+            // SAFETY: AppKit passes a live event for the time of the call.
+            &RcBlock::new(|event: NonNull<NSEvent>| pressed(unsafe { event.as_ref() })),
         );
-        state.monitor.replace(monitor);
+        // The console and Settings belong to this app, so their presses need a local one. It
+        // returns each event, and the window still gets the click.
+        let handler = RcBlock::new(|event: NonNull<NSEvent>| {
+            // SAFETY: AppKit passes a live event for the time of the call.
+            pressed(unsafe { event.as_ref() });
+            event.as_ptr()
+        });
+        // SAFETY: The handler returns the valid event that it received.
+        let own = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) };
+        state
+            .monitors
+            .borrow_mut()
+            .extend(others.into_iter().chain(own));
+    }
+    /// A press outside the panel closes it.
+    fn press(&self, window: Option<&NSWindow>, _point: NSPoint) {
+        if window.is_some_and(|window| self.in_panel(window)) {
+            return;
+        }
+        // AppKit must not lose a monitor while the monitor runs.
+        on_main(|controller| controller.close());
+    }
+    /// The panel, or a window that it opened above itself.
+    fn in_panel(&self, window: &NSWindow) -> bool {
+        let mut current = Some(window.retain());
+        while let Some(window) = current {
+            if *window == **self.state().panel {
+                return true;
+            }
+            current = window.parentWindow();
+        }
+        false
     }
     fn close(&self) {
         let s = self.state();
@@ -421,8 +470,8 @@ impl Controller {
         s.panel.orderOut(None);
         // The next look starts clean. An old failure says nothing about the present.
         s.status.take();
-        if let Some(monitor) = s.monitor.take() {
-            // SAFETY: The monitor came from addGlobalMonitorForEvents and is removed once.
+        for monitor in s.monitors.take() {
+            // SAFETY: The monitor came from open(), and take() lets each one go only once.
             unsafe {
                 NSEvent::removeMonitor(&monitor);
             }
@@ -745,7 +794,7 @@ pub fn run(options: MenuOptions) -> Result<(), String> {
             status: Default::default(),
             config_error: Default::default(),
             picker: Default::default(),
-            monitor: Default::default(),
+            monitors: Default::default(),
             worker,
             jumps,
             generation: Default::default(),
