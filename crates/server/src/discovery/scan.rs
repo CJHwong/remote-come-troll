@@ -150,6 +150,13 @@ pub(super) struct Origin<'a> {
     pub profile: &'a str,
     pub config: &'a str,
 }
+/// Note when the scan began to read the files behind these rows. An earlier time is safe, because
+/// it only delays a prompt until the next scan.
+pub(super) fn stamp(rows: &mut [Session], read_at: i64) {
+    for row in rows {
+        row.status_read_at = Some(read_at);
+    }
+}
 pub(super) fn claude_rows(
     origin: &Origin,
     panes: &Panes,

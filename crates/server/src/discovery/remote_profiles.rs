@@ -157,6 +157,7 @@ for d in {explicit}; do emit "$d"; done
             }
         }
         body.push_str("\n:");
+        let read_at = (super::now_secs() * 1000.) as i64;
         let data = script(host, &body, 10).await?;
         let mut parts = data.split(|b| *b == 0);
         let mut grouped = HashMap::<String, Vec<Value>>::new();
@@ -229,6 +230,7 @@ for d in {explicit}; do emit "$d"; done
                 &official,
             ));
         }
+        scan::stamp(&mut rows, read_at);
         self.claude_paths(host, &mut rows, events).await?;
         Ok(super::profiles::select_claude(rows, events))
     }

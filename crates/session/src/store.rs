@@ -26,6 +26,8 @@ pub struct LiveRow {
     /// What Claude Code itself says. `status` has no word for an idle agent with a running shell.
     pub official: Option<crate::Official>,
     pub status_updated_at: Option<i64>,
+    /// When the scan read the published status.
+    pub status_read_at: Option<i64>,
     pub seen: String,
     pub cwd: String,
     pub pane_id: String,
@@ -90,9 +92,18 @@ impl LiveRow {
                 .status_updated_at
                 .is_some_and(|ts| crate::supersedes(ts, hook_seconds))
     }
+    fn prompt_outlives(&self, session: &Session) -> bool {
+        self.official
+            .zip(self.status_updated_at)
+            .zip(self.status_read_at)
+            .is_some_and(|((official, since), read)| official.outlives(since, read, session))
+    }
     /// Whether the published status replaces the state in the log. A finished turn keeps its
     /// own state when the agent only stays idle, also after a background task ends.
     pub fn superseded(&self, session: &Session) -> bool {
+        if self.prompt_outlives(session) {
+            return true;
+        }
         let rests = self.official.is_some_and(crate::Official::rests);
         self.newer_status_than(session.phase_time()) && !(rests && session.state == State::Idle)
     }

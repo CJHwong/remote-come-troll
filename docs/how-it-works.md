@@ -74,7 +74,7 @@ It saves conversation recovery data separately from the shared event history.
 Clearing a row in the sidebar also clears it in the panel. A press on the status dot and a selection of the content pane both count.
 The panel and the web console share one record, so a clear in one shows in the other.
 A clear in the panel or the web console also clears the sidebar. The server writes the place of the cleared reply to the `@window_sidebar_seen` option of the tmux pane, on this machine or over SSH. The app or the server must run for this.
-All three use one reducer, `crates/session`, for the state of a session. They also apply the status that Claude Code publishes in its own session file, when it is later than the last hook event.
+All three use one reducer, `crates/session`, for the state of a session. They also apply the status that Claude Code publishes in its own session file, when it is later than the last hook event. A prompt of a background agent is the exception: it can stay open while the main agent runs and ends a turn, so a status that still says `waiting` after that turn counts.
 See the [terminal explanation](../crates/tmux/docs/explanation.md) for layout and recovery behavior.
 See the [terminal reference](../crates/tmux/docs/reference.md) for supported hosts, controls, and recovery limits.
 

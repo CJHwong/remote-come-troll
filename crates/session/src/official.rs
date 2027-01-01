@@ -35,6 +35,17 @@ impl Official {
         matches!(self, Self::Idle | Self::Shell)
     }
 
+    /// Whether a prompt is still open after a turn that ended later. A background agent asks while
+    /// the main agent goes on, and the hooks of that turn say nothing about the prompt. `read_ms`
+    /// is when the file was read. Only a read after the turn shows that the prompt outlived it.
+    pub fn outlives(self, published_ms: i64, read_ms: i64, session: &Session) -> bool {
+        self == Self::Waiting
+            && published_ms > 0
+            && matches!(session.state, State::Idle | State::Starting)
+            && session.blocking.is_empty()
+            && supersedes(read_ms, session.phase_time())
+    }
+
     /// The number of background tasks to show. The hook counts them only when a turn ends. This
     /// status also knows that a shell runs, and later that the last one ended.
     pub fn tasks(self, session: &Session, published_ms: i64) -> u32 {
@@ -76,6 +87,27 @@ mod tests {
         assert_eq!(Official::Idle.tasks(&session, 130_000), 0);
         session.tasks = 0;
         assert_eq!(Official::Shell.tasks(&session, 100_400), 1);
+    }
+
+    #[test]
+    fn a_prompt_of_a_background_agent_outlives_a_later_turn() {
+        let mut session = Session::default();
+        session.state = State::Idle;
+        session.phase_at = Some(200);
+        let outlives = |session: &Session, read| Official::Waiting.outlives(100_000, read, session);
+        assert!(outlives(&session, 210_000));
+        assert!(!outlives(&session, 195_000), "read before the turn ended");
+        assert!(!Official::Busy.outlives(100_000, 210_000, &session));
+        assert!(!Official::Waiting.outlives(0, 210_000, &session), "no time");
+        session.state = State::Starting;
+        assert!(outlives(&session, 210_000), "compacted while idle");
+        session.blocking = "permission".into();
+        assert!(!outlives(&session, 210_000), "the log has the prompt");
+        session.blocking.clear();
+        for state in [State::Running, State::Ended] {
+            session.state = state;
+            assert!(!outlives(&session, 210_000), "{state:?}");
+        }
     }
 
     #[test]
