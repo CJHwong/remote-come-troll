@@ -130,6 +130,7 @@ def wait_for(what, ready, seconds=15):
     raise AssertionError(f"timed out: {what}")
 
 
+SLOW_STARTERS = ("claude-slow", "claude-slow-expired")
 APP = "io.github.cjhwong.remotecometroll"
 JOB = f"{APP}.tmux."
 
@@ -186,6 +187,11 @@ def check(binary):
         "#!/bin/sh\nprintf 'claude-expired: credential expired\\n' >&2\nexit 11\n"
     )
     failing.chmod(0o755)
+    # Both give the client time to go away before the agent starts or fails.
+    for name, then in zip(SLOW_STARTERS, ("claude", "claude-expired")):
+        script = bin_dir / name
+        script.write_text(f'#!/bin/sh\nsleep 3\nexec "$(dirname "$0")/{then}" "$@"\n')
+        script.chmod(0o755)
     slow_tmux = bin_dir / "tmux"
     slow_tmux.write_text(SLOW_TMUX.format(tmux=shutil.which("tmux"), root=root))
     slow_tmux.chmod(0o755)
@@ -195,6 +201,10 @@ def check(binary):
         '[[starter]]\nname="claude-expired"\nruntime="claude"\ncommand="claude-expired"\n',
         '[[starter]]\nname="claude-office"\nruntime="claude"\ncommand="claude-extra"\n'
         'hosts=["office"]\n',
+        *(
+            f'[[starter]]\nname="{name}"\nruntime="claude"\ncommand="{name}"\n'
+            for name in SLOW_STARTERS
+        ),
     ]
     if has_zsh:
         (home / ".zshrc").write_text(
@@ -420,6 +430,10 @@ def check(binary):
                 "runtime": "claude",
                 "hosts": ["office"],
             },
+            *(
+                {"name": name, "label": "", "runtime": "claude", "hosts": []}
+                for name in SLOW_STARTERS
+            ),
         ]
         if has_zsh:
             expected.append(
@@ -558,6 +572,37 @@ def check_lost_client(env, root, port, owner, pi):
         lambda: recorded("terminal.messages", pi["id"], "code=ok"),
     )
     print("ok     a message is submitted after its client went away")
+
+    def start(starter):
+        before = tmux_windows(env)
+        body = {
+            "host": "Local",
+            "runtime": "claude",
+            "starter": starter,
+            "cwd": str(root / "project"),
+            "trust": True,
+        }
+        leave_after("/api/sessions", body, lambda: tmux_windows(env) != before)
+        return before
+
+    before = start("claude-slow")
+    wait_for(
+        "the audit line of a lost start",
+        lambda: recorded("session.start", "starter=claude-slow "),
+        seconds=30,
+    )
+    assert len(tmux_windows(env)) == len(before) + 1, tmux_windows(env)
+    kept = subprocess.check_output(
+        ["tmux", "list-windows", "-a", "-F", "#{remain-on-exit}"], env=env, text=True
+    )
+    assert "on" not in kept.split(), f"a started window keeps its dead pane: {kept}"
+    before = start("claude-slow-expired")
+    wait_for(
+        "the end of a lost failed start",
+        lambda: tmux_windows(env) == before,
+        seconds=30,
+    )
+    print("ok     a start ends cleanly after its client went away")
 
 
 def health(port):
