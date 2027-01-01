@@ -92,7 +92,7 @@ export default {
   "Enlarge panel": "放大面板",
   "Enter the absolute path of a folder.": "請輸入資料夾的絕對路徑。",
   "Enter to send. Shift+Enter for a new line.": "Enter 傳送。Shift+Enter 換行。",
-  "Every client using the old address is disconnected. Paired phones scan a new code from Pair New Device. Their saved pairing stays.": "每部使用舊位址的用戶端都會中斷連線。已配對的手機會從「配對新裝置」掃描新配對碼。原本的配對會保留。",
+  "Every client using the old address is disconnected. Each paired phone needs a new code from Pair New Device.": "每部使用舊位址的用戶端都會中斷連線。每部已配對的手機都要從「配對新裝置」取得新配對碼。",
   "Expires in {minutes}:{seconds}": "剩餘時間 {minutes}:{seconds}",
   "Failed": "失敗",
   "File contents": "檔案內容",
