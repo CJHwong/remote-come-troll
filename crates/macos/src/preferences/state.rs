@@ -427,7 +427,7 @@ pub(super) fn prompt_for(action: &crate::server::Action) -> Option<Prompt> {
         S::Phone(PhoneAction::Rotate) => Some(Prompt {
             title: t("Rotate the address?"),
             body: t(
-                "Every client using the old address is disconnected. Paired phones scan a new code from Pair New Device. Their saved pairing stays.",
+                "Every client using the old address is disconnected. Each paired phone needs a new code from Pair New Device.",
             ),
             button: t("Rotate Address"),
         }),

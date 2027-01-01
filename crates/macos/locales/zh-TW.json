@@ -114,7 +114,7 @@
   "Enter a port between 1 and 65535.": "請輸入 1 到 65535 之間的連接埠。",
   "Enter the SSH alias or host. The name stays the same. A custom route in the configuration file keeps its own command.": "輸入 SSH 別名或主機。名稱不會變更。組態檔中的自訂路由會保留自己的命令。",
   "Enter {name} seconds, at least {minimum}.": "請輸入 {name} 秒數，至少 {minimum}。",
-  "Every client using the old address is disconnected. Paired phones scan a new code from Pair New Device. Their saved pairing stays.": "每部使用舊位址的用戶端都會中斷連線。已配對的手機會從「配對新裝置」掃描新配對碼。原本的配對會保留。",
+  "Every client using the old address is disconnected. Each paired phone needs a new code from Pair New Device.": "每部使用舊位址的用戶端都會中斷連線。每部已配對的手機都要從「配對新裝置」取得新配對碼。",
   "Every required step is done.": "所有必要步驟都已完成。",
   "External server": "外部伺服器",
   "File Previews": "檔案預覽",
