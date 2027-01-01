@@ -3791,6 +3791,8 @@ function onPanelPop(event) {
 let terminalOffline = !navigator.onLine;
 let terminalView = null;
 const terminalWrites = new Set();
+/** One session id can exist on two machines, and each has its own terminal. */
+const terminalKey = ({ target }) => sessionKey(target.id, target.host);
 const keyboard = terminalKeyboard({
   canWrite: () => canTypeIn(terminalView),
   send: queueTerminalInput,
@@ -3920,8 +3922,8 @@ function canTypeIn(view) {
 }
 
 function verifyTerminalTarget(view, capturedPane = view.target.paneId) {
-  const current = state.sessions.find((session) => session.id === view.target.id);
-  if (!hostOffline(current) && current?.host === view.target.host && current?.paneId === view.target.paneId &&
+  const current = state.sessions.find((session) => terminalKey({ target: session }) === terminalKey(view));
+  if (current && !hostOffline(current) && current.paneId === view.target.paneId &&
       capturedPane === view.target.paneId) return true;
   stopTerminal();
   screenText.textContent = t("This terminal moved. Open Terminal again to read it.");
@@ -3959,7 +3961,7 @@ function showTerminal(view, data) {
   const follow = view.text === null || screenText.scrollHeight - screenText.scrollTop - screenText.clientHeight < 2;
   const { scrollTop, scrollLeft } = screenText;
   view.prompt = data.prompt || "";
-  view.ready = !terminalOffline && !terminalWrites.has(view.target.id);
+  view.ready = !terminalOffline && !terminalWrites.has(terminalKey(view));
   keyboard.setReady(view.ready);
   showScreenWarning(view);
   screenKeys.hidden = false;
@@ -3979,7 +3981,7 @@ function showTerminal(view, data) {
 
 async function refreshScreen() {
   const view = terminalView;
-  if (!terminalVisible(view) || terminalOffline || view.read || terminalWrites.has(view.target.id)) return;
+  if (!terminalVisible(view) || terminalOffline || view.read || terminalWrites.has(terminalKey(view))) return;
   clearTimeout(view.timer);
   const controller = new AbortController();
   view.read = controller;
@@ -4060,14 +4062,14 @@ function queueTerminalInput(input) {
 }
 
 async function flushTerminalInput(view) {
-  if (!canTypeIn(view) || terminalWrites.has(view.target.id) || !view.queue.length) return;
+  if (!canTypeIn(view) || terminalWrites.has(terminalKey(view)) || !view.queue.length) return;
   clearTimeout(view.timer);
   view.read?.abort();
   view.read = null;
   const input = view.queue.shift();
   const controller = new AbortController();
   view.sending = true;
-  terminalWrites.add(view.target.id);
+  terminalWrites.add(terminalKey(view));
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
     const action = input.key ? "keys" : "input";
@@ -4089,10 +4091,10 @@ async function flushTerminalInput(view) {
     }
   } finally {
     view.sending = false;
-    terminalWrites.delete(view.target.id);
+    terminalWrites.delete(terminalKey(view));
     clearTimeout(timeout);
     if (canTypeIn(view) && view.queue.length) void flushTerminalInput(view);
-    else if (terminalView?.target.id === view.target.id) void refreshScreen();
+    else if (terminalView && terminalKey(terminalView) === terminalKey(view)) void refreshScreen();
   }
 }
 

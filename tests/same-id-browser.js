@@ -16,8 +16,8 @@ async (page) => {
   });
   await tab.addInitScript(() => {
     const rows = [
-      { id: "dup", host: "Local", title: "Local copy", runtime: "codex", status: "idle" },
-      { id: "dup", host: "office", title: "Office copy", runtime: "claude", status: "busy" },
+      { id: "dup", host: "Local", title: "Local copy", runtime: "codex", status: "idle", paneId: "%1" },
+      { id: "dup", host: "office", title: "Office copy", runtime: "claude", status: "busy", paneId: "%2" },
     ];
     window.fixtureRows = rows;
     window.eventSources = [];
@@ -206,6 +206,28 @@ async (page) => {
     await rowNamed("Local copy").click();
     await tab.waitForFunction(() => document.querySelector("#title")?.textContent === "Local copy");
     await preview("Local", "local copy");
+
+    // The terminal follows the host too, in both directions, and so do its keys.
+    const keys = [];
+    await tab.route("**/sessions/dup/screen?*", route => {
+      const query = new URL(route.request().url()).searchParams;
+      const host = query.get("host");
+      return route.fulfill({ json: { id: "dup", host, paneId: query.get("expectedPaneId"), text: `the ${host} screen`, prompt: "" } });
+    });
+    await tab.route("**/sessions/dup/keys", route => {
+      const body = route.request().postDataJSON();
+      keys.push(`${body.expectedHost} ${body.expectedPaneId}`);
+      return route.fulfill({ json: { ok: true } });
+    });
+    for (const [title, host] of [["Local copy", "Local"], ["Office copy", "office"]]) {
+      await rowNamed(title).click();
+      await tab.waitForFunction(wanted => document.querySelector("#title")?.textContent === wanted, title);
+      await tab.locator("#screen-btn").click();
+      await tab.locator("#screen-text").filter({ hasText: `the ${host} screen` }).waitFor();
+      await tab.locator('#screen-keys [data-key="Escape"]').click();
+    }
+    await waitUntil(() => keys.length === 2, `The keys did not leave: ${keys}`);
+    check(keys.join() === "Local %1,office %2", `The keys went to ${keys}`);
     check(errors.length === 0, errors.join("\n"));
   } finally {
     releaseHeld();
