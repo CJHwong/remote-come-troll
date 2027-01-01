@@ -28,8 +28,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 rust-embed = "8"
 mime_guess = "2"
-html5ever = "0.27"
-markup5ever_rcdom = "0.3"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
 libc = "0.2"
 shellexpand = "3"
 rustix = { version = "1", features = ["fs"] }
