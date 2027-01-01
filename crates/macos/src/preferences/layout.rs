@@ -1547,6 +1547,14 @@ impl<'a> Layout<'a> {
             Some((t("Machines"), Action::Show(Machines))),
         ));
         rows.push(integration_health(&w.report("").data));
+        if crate::navigation::control_refused() {
+            rows.push(Health::new(
+                t("Ghostty tabs"),
+                t("macOS blocks control of Ghostty, so a jump finds no tab."),
+                false,
+                Some((t("Allow…"), Action::Automation)),
+            ));
+        }
         let (sessions, attention) = c.state().snapshot.borrow().as_ref().map_or((0, 0), |s| {
             (s.groups.iter().map(|g| g.rows.len()).sum(), s.attention)
         });

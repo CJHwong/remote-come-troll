@@ -68,7 +68,18 @@ pub(super) fn hostname(ssh: &str) -> std::result::Result<String, String> {
 }
 
 pub fn tabs() -> Vec<Tab> {
-    ghostty::enumerate(&Runner::new())
+    // The names only decorate the list. Diagnostics reports a refusal by macOS.
+    ghostty::enumerate(&Runner::new()).unwrap_or_default()
+}
+
+/// For the check, which cannot change a permission of the owner.
+pub fn refuse_control(refused: bool) {
+    ghostty::REFUSED.store(refused, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether macOS refuses to let this app control Ghostty.
+pub fn control_refused() -> bool {
+    ghostty::REFUSED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn tab_label(target: &Target, tabs: &[Tab]) -> Option<String> {
@@ -178,7 +189,7 @@ fn open(runner: &Runner, target: &Target) -> Result {
         _ => "Ghostty",
     };
     if app == "Ghostty" {
-        let all_tabs = ghostty::enumerate(runner);
+        let all_tabs = ghostty::enumerate(runner)?;
         let (folder, matches) = ghostty::matching(&local, &all_tabs);
         if !target.title.is_empty()
             && (matches.is_empty()
@@ -440,7 +451,7 @@ fn select_pane(runner: &Runner, route: &Route, target: &Target, tabs: Option<Vec
             )
         })));
     }
-    let tabs = tabs.unwrap_or_else(|| ghostty::enumerate(runner));
+    let tabs = tabs.map_or_else(|| ghostty::enumerate(runner), Ok)?;
     if local {
         return focus_client(runner, route, id, pane.session, &tabs);
     }
@@ -498,7 +509,7 @@ fn switch_client(runner: &Runner, route: &Route, session: &str, name: &str, pane
     route
         .tmux(runner, &["switch-client", "-t", session])
         .map_err(|_| tf("no tmux client could switch to {name}", &[("name", name)]))?;
-    let tabs = ghostty::enumerate(runner);
+    let tabs = ghostty::enumerate(runner)?;
     if route.host.is_empty() {
         return focus_client(runner, route, pane, session, &tabs);
     }
