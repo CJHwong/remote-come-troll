@@ -13,6 +13,7 @@ import { largeScreen, panelBorder } from "./panel-border.js";
 import { isComposing, questionPanel } from "./question.js";
 import { heldPanel, LAST_STEP } from "./held.js";
 import { sessionName } from "./session-name.js";
+import { keepSelectionInside } from "./selection.js";
 import { conversationSearch, gapHtml, turnsAroundGap } from "./search.js";
 import { besideFile, fileView } from "./file-view.js";
 import { face, figure, miner, peek } from "./troll.js";
@@ -3747,7 +3748,10 @@ function layOutFiles() {
   const beside = largeScreen.matches;
   fileMeta.hidden = !reading;
   fileCopyPath.hidden = !reading;
-  panelBack.hidden = beside || !panelRoute.fromList;
+  const { from } = panelRoute;
+  panelBack.hidden = !from && (beside || !panelRoute.fromList);
+  panelBack.title = from ? t("Back to {name}", { name: from.path.split("/").pop() }) : t("Back to files");
+  panelBack.setAttribute("aria-label", panelBack.title);
   if (tabOf(panelRoute) !== "files") return;
   filePreview.hidden = !reading;
   fileIndex.hidden = reading && !beside;
@@ -3827,7 +3831,7 @@ function showPanel(route, trigger, { fromHistory = false, quiet = false } = {}) 
   if (tab === "files" && !fileIndex.hidden) renderFiles();
   if (tab === "tasks") renderTasks();
   if (tab === "terminal" && previous?.view !== "terminal") startTerminal();
-  if (preview) readPanelFile(route.path, route.line);
+  if (preview) readPanelFile(route.path, route.line, route.scroll);
   if (quiet || (largeScreen.matches && route.fromList)) return;
   if (previous?.fromList && route.view === "files") {
     fileIndex.scrollTop = listPosition;
@@ -3859,6 +3863,15 @@ function openFile(path, line = 0, trigger = document.activeElement) {
   const target = splitFilePath(path);
   showPanel({ view: "preview", path: target.path, line: line || target.line,
     fromList: filesList.contains(trigger) }, trigger);
+}
+
+/** A link in a file. Back returns to that file, at the place where you left it. */
+function openFileFromFile(link) {
+  const target = splitFilePath(link.dataset.path);
+  // The link was in the preview, so the file opens as a preview again, not at a line.
+  const from = { ...panelRoute, line: 0, scroll: filePreview.scrollTop };
+  showPanel({ view: "preview", path: target.path, line: Number(link.dataset.line) || target.line,
+    fromList: from.fromList, from }, null);
 }
 
 function hidePanel(restoreFocus = true) {
@@ -3900,7 +3913,8 @@ function dismissPanel() {
 }
 
 function backWithinPanel() {
-  if (panelRoute?.fromList && !largeScreen.matches) showPanel({ view: "files" });
+  if (panelRoute?.from) showPanel(panelRoute.from);
+  else if (panelRoute?.fromList && !largeScreen.matches) showPanel({ view: "files" });
   else dismissPanel();
 }
 
@@ -3990,6 +4004,7 @@ function onPanelPop(event) {
   }
   const route = event.state?.rctPanel;
   if (route && route.sessionId === ui.selectedId && (route.host || "") === ui.selectedHost) showPanel(route, null, { fromHistory: true });
+  else if (panelRoute?.from) showPanel(panelRoute.from);
   else if (panelRoute?.fromList) showPanel({ view: "files" });
   else hidePanel();
 }
@@ -4875,7 +4890,7 @@ const reader = fileView({
   },
 });
 
-async function readPanelFile(target, targetLine) {
+async function readPanelFile(target, targetLine, scroll = 0) {
   const request = ui.fileRequest;
   const asked = signIns;
   loadedFilePath = target;
@@ -4906,7 +4921,10 @@ async function readPanelFile(target, targetLine) {
       fileMeta.textContent = `${data.path} / ${formatBytes(data.size)} / ${t("image")}`;
     } else {
       fileMeta.textContent = t("{path} / {count} lines", { path: `${data.path}${targetLine ? `:${targetLine}` : ""}`, count: Math.max(1, String(text || "").split("\n").length) });
-      if (reader.handles()) return;
+      if (reader.handles()) {
+        if (scroll) filePreview.scrollTop = scroll;
+        return;
+      }
       highlightFile(text || t("(empty)"), data.path || target);
       scrollFileToLine(targetLine);
     }
@@ -5550,7 +5568,7 @@ function bind() {
   });
   $("#file-prose").addEventListener("click", (event) => {
     const link = event.target.closest(".file-link:not(.pending)");
-    if (link) openFile(link.dataset.path, Number(link.dataset.line) || 0, filesList);
+    if (link) openFileFromFile(link);
     const copy = event.target.closest(".code-copy");
     if (copy) void copyFrom(copy, copy.closest(".code-block")?.querySelector("code")?.textContent);
   });
@@ -5678,6 +5696,7 @@ function bind() {
     fileSplitBtn.focus();
   });
   window.addEventListener("popstate", onPanelPop);
+  keepSelectionInside({ chat: chatInner, panel: filePanel, readers: [filePreview, screenText, tasksList] });
   document.addEventListener("keydown", cyclePanelFocus);
   panelTabs.forEach((tab, index) => {
     tab.addEventListener("click", () => showTab(tab.dataset.view, tab));

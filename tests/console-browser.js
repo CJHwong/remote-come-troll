@@ -367,6 +367,9 @@ async (page) => {
     const panel = tab.locator("#file-panel");
     await tab.locator('.chat .file-link[data-path="docs/notes.md"][data-line=""]').last().click();
     await panel.waitFor();
+    await tab.locator("#file-prose").getByRole("button", { name: "the other page" }).click();
+    await tab.locator("#file-prose").getByText("Other").waitFor();
+    await backTo(() => tab.locator("#file-prose blockquote").first().isVisible(), "Back did not return to the file with the link");
     await backTo(() => gone(panel), "Back did not close the file");
     expect(!(await list.count()), "Back from a file went to the sessions");
     await tab.locator("#tools-toggle").click();
@@ -1038,8 +1041,23 @@ async (page) => {
     expect(await tab.evaluate(() => document.querySelector("#file-prose").scrollWidth <= document.querySelector("#file-preview").clientWidth), "the page is too wide");
     expect((await prose.locator('.file-link:not(.pending)').allInnerTexts()).join() === "the other page,models.py,the code", "the links of the page are wrong");
     const problems = await tab.evaluate(inspect, touch);
+    // Back goes through the files you came from, and then does what it did before.
+    const back = tab.locator("#panel-back");
+    const hadBack = await back.isVisible();
+    const body = tab.locator("#file-preview");
+    const left = await body.evaluate((node) => { node.scrollTop = 90; return node.scrollTop; });
+    expect(left > 0, "the page is too short to scroll");
     await prose.getByRole("button", { name: "the other page" }).click();
     await prose.getByText("Other").waitFor();
+    await prose.getByRole("button", { name: "the dot" }).click();
+    await tab.locator("#file-image-el").waitFor();
+    expect((await back.getAttribute("aria-label")) === "Back to other.md", `Back says ${await back.getAttribute("aria-label")}`);
+    await back.click();
+    await prose.getByText("Other").waitFor();
+    await back.click();
+    await prose.locator("blockquote").first().waitFor();
+    await until(tab, async () => Math.abs((await body.evaluate((node) => node.scrollTop)) - left) < 2, "Back lost the place in the file");
+    expect((await back.isVisible()) === hadBack, "Back of the first file changed");
     await show("docs/notes.md", "9");
     expect(await raw.isVisible(), "a link to a line did not open the text");
     expect((await tab.locator("#file-preview").evaluate((body) => body.scrollTop)) > 0, "the text is not at the line");
@@ -3029,6 +3047,55 @@ async (page) => {
     await close();
   }
 
+  // Select All stays in the part that you read, without the draft and the headers.
+  async function checkSelectAll() {
+    const { tab, close } = await open(DESKTOP, false);
+    await withAgents(tab);
+    await choose(tab, "needle");
+    const draft = tab.locator("#composer");
+    await draft.fill("my draft");
+    await draft.evaluate((box) => box.blur());
+    // The range can look right while the browser still draws the draft as selected.
+    const picture = async () => (await draft.screenshot()).toString("base64");
+    const alone = await picture();
+    await tab.keyboard.press("ControlOrMeta+a");
+    await until(tab, () => tab.evaluate(() => getSelection().toString().length > 20), "Select All takes nothing");
+    expect((await picture()) === alone, "Select All marks the draft");
+    await tab.locator('.chat .file-link[data-path="docs/notes.md"][data-line=""]').last().click();
+    await tab.locator("#file-prose blockquote").first().waitFor();
+    await tab.waitForTimeout(450);
+    const plain = await picture();
+    const unmarked = async () => (await picture()) === plain;
+    const touched = () => tab.evaluate(() => ["#chat-inner", "#file-preview", "#composer", "header", ".panel-tabs", ".sidebar"]
+      .filter((part) => [...document.querySelectorAll(part)].some((node) => getSelection().rangeCount && getSelection().getRangeAt(0).intersectsNode(node))).join());
+    const all = async (part) => {
+      await tab.keyboard.press("ControlOrMeta+a");
+      await until(tab, async () => (await touched()) === part, `Select All takes more than ${part}`);
+      expect((await tab.evaluate(() => getSelection().toString().length)) > 20, `Select All takes nothing of ${part}`);
+      await tab.mouse.move(0, 0);
+      await until(tab, unmarked, `Select All of ${part} marks the draft`);
+    };
+    await tab.locator("#chat .message-text p").last().click({ position: { x: 2, y: 2 } });
+    await all("#chat-inner");
+    await tab.locator("#file-prose blockquote").first().click();
+    await all("#file-preview");
+    // A drag from a message to the message box stops at the end of the conversation.
+    const from = await tab.locator("#chat .message-text").last().boundingBox();
+    const to = await draft.boundingBox();
+    await tab.mouse.move(from.x + 5, Math.max(from.y + 5, 200));
+    await tab.mouse.down();
+    await tab.mouse.move(to.x + 40, to.y + 10, { steps: 8 });
+    await until(tab, async () => (await touched()) === "#chat-inner", "a drag reached the draft");
+    await tab.mouse.up();
+    await tab.mouse.move(0, 0);
+    await until(tab, unmarked, "a drag marks the draft");
+    await draft.click();
+    await tab.keyboard.press("ControlOrMeta+a");
+    const own = await draft.evaluate((box) => box.value.slice(box.selectionStart, box.selectionEnd));
+    expect(own === "my draft", `Select All in the message box takes "${own}"`);
+    await close();
+  }
+
   // Your message stays at the top while the agent works, until you scroll.
   async function checkScrollKeys() {
     const { tab, close } = await open(DESKTOP, false);
@@ -3187,7 +3254,7 @@ async (page) => {
     ]);
     await Promise.all([checkFoldable(), checkSheet(), checkMaterials(), checkPanelMotion(), checkFollow(), checkInstant(), checkRefusal(), checkRename(), checkBrand(), checkSystemBar(), checkBack()]);
     await Promise.all([
-      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkInterrupted(), checkBackground(), checkToolUpdate(), checkScrollKeys(), checkListKeeps(), checkStop(), checkUnreadable(),
+      checkComposing(), checkOnce(), checkUnsent(), checkFileChecks(), checkInterrupted(), checkBackground(), checkToolUpdate(), checkSelectAll(), checkScrollKeys(), checkListKeeps(), checkStop(), checkUnreadable(),
     ]);
     await checkLargeScreen();
     return "";
