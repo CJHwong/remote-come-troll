@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.22.1] - 2027-01-02
+
 ### Fixed
 
 - Select All takes only the conversation, the file or the terminal that you read. It no
