@@ -3120,7 +3120,7 @@ async (page) => {
   // A transcript that cannot be read says so, and a failed page of earlier messages says it once.
   async function checkUnreadable() {
     const { tab, close } = await open(DESKTOP, false);
-    await withAgents(tab);
+    const server = await withAgents(tab);
     const words = "Could not read the session's transcript.";
     const pages = [];
     await tab.route("**/earlier?*", (route) => {
@@ -3133,16 +3133,14 @@ async (page) => {
     expect(!(await notice.isVisible()), "a readable transcript shows the notice");
     const bottom = () => tab.locator("#chat").evaluate((chat) => chat.scrollHeight - chat.clientHeight - chat.scrollTop);
     await tab.locator("#chat").evaluate((chat) => { chat.scrollTop = chat.scrollHeight; });
-    const tell = (news) => tab.evaluate((change) => {
-      const { selected } = window.lastState;
-      window.tell({ ...selected, messages: [], toolUpdates: [], reset: false, ...change });
-    }, news);
-    await tell({ transcriptError: words });
+    // A real update can arrive at any moment, so the failure must outlast it.
+    await server.tell("busy", { transcriptError: words });
     await notice.waitFor();
     await until(tab, async () => (await bottom()) < 2, "the notice is below the end of the chat");
     expect((await tab.locator("#chat .turn.user").count()) > 0, "the notice took the messages away");
     await choose(tab, "done-1");
     await notice.waitFor({ state: "hidden" });
+    await server.tell("busy", { transcriptError: null });
     await choose(tab, "busy");
     expect(!(await notice.isVisible()), "the notice came back from memory");
 
