@@ -6011,10 +6011,12 @@ fn shortcut_observer_rests_until_a_terminal_attaches() {
     let log = sandbox.root.join("control-input");
     fs::write(&log, "").unwrap();
     let wrapper = bin.join("tmux");
+    // Only tmux may hold the output. A shell that keeps it open while it waits
+    // for tee hides the end of tmux, and the observer then waits forever.
     let (input, real) = (quote(log.to_str().unwrap()), quote(&real_tmux));
     fs::write(
         &wrapper,
-        format!("#!/bin/sh\n[ \"$3\" = -C ] && {{ tee -a {input} | {real} \"$@\"; exit; }}\nexec {real} \"$@\"\n"),
+        format!("#!/bin/sh\n[ \"$3\" = -C ] || exec {real} \"$@\"\nexec 3<&0\ntee -a {input} <&3 | {real} \"$@\" &\nexec >&-\nwait\n"),
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
@@ -6048,7 +6050,15 @@ fn shortcut_observer_rests_until_a_terminal_attaches() {
     let detached = in_one_second();
     assert!(detached <= 6, "Polls after the detach: {detached}");
     sandbox.tmux(&["kill-session", "-t", "quiet"]);
-    monitor.wait().unwrap();
+    let deadline = std::time::Instant::now() + SETTLE;
+    while monitor.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            monitor.kill().unwrap();
+            monitor.wait().unwrap();
+            panic!("The monitor outlived its session");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn monitor_polling(control: bool) {
