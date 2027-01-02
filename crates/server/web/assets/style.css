@@ -439,6 +439,7 @@ textarea,
 
 /* Controls that sit inside content. */
 .code-head,
+.prose-picture,
 .held-text time {
   -webkit-user-select: none;
   user-select: none;

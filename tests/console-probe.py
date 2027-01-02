@@ -190,7 +190,7 @@ See [the other page](other.md), `models.py`, [the code](../models.py) and [nothi
 )
 FILES = {
     "docs/notes.md": NOTES,
-    "docs/other.md": "# Other\n",
+    "docs/other.md": "# Other\n\nSee [the dot](pic.svg).\n",
     "docs/pic.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="18"/></svg>',
     "docs/report.css": '@import "report-more.css";\n#linked { color: rgb(4, 5, 6); }\n#bg { width: 10px; height: 10px; background-image: url("pic.svg"); }\n',
     "docs/report-more.css": "#more { color: rgb(7, 8, 9); }\n",

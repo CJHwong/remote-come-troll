@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Select All takes only the conversation, the file or the terminal that you read. It no
+  longer takes the text in the message box, or the conversation and a file together.
+- Back in a file that you opened from a link in another file returns to that file, at the
+  place where you left it.
+
 ## [0.22.0] - 2027-01-02
 
 ### Changed

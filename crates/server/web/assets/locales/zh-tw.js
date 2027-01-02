@@ -27,6 +27,7 @@ export default {
   "Back": "返回",
   "Back online": "已恢復連線",
   "Back to files": "返回檔案",
+  "Back to {name}": "返回 {name}",
   "Back to the choices": "返回選項",
   "Browse": "瀏覽",
   "Cancel": "取消",
